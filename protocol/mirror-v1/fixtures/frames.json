@@ -1,0 +1,330 @@
+{
+  "version": 1,
+  "headerSizeBytes": 8,
+  "agentIdPattern": "^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$",
+  "defaultRelayRepo": "leoninew/dotrack-mirror",
+  "limits": {
+    "maxChunkBytes": 65536,
+    "streamWindowBytes": 524288,
+    "windowReplenishThresholdBytes": 262144,
+    "maxConcurrentStreams": 64,
+    "maxWsMessageSize": 1048576,
+    "heartbeatIntervalSeconds": 20,
+    "heartbeatTimeoutSeconds": 10
+  },
+  "flags": {
+    "none": 0,
+    "fin": 1,
+    "binary": 2
+  },
+  "exitCodes": {
+    "success": 0,
+    "runtimeError": 1,
+    "usageError": 2,
+    "commandNotFound": 127,
+    "cancelled": 130,
+    "transportError": 255
+  },
+  "frameTypes": {
+    "authHello": 1,
+    "authOk": 2,
+    "authError": 3,
+    "ping": 4,
+    "pong": 5,
+    "execOpen": 20,
+    "execStarted": 21,
+    "stdinData": 22,
+    "stdoutData": 23,
+    "stderrData": 24,
+    "execSignal": 25,
+    "execExit": 26,
+    "streamWindow": 40,
+    "streamReset": 41
+  },
+  "errorCodes": [
+    "auth_failed",
+    "caller_auth_failed",
+    "agent_offline",
+    "invalid_agent_id",
+    "invalid_request",
+    "max_streams_reached",
+    "exec_start_failed",
+    "stream_overflow",
+    "tunnel_disconnected",
+    "unauthorized",
+    "internal_error"
+  ],
+  "validAgentIds": [
+    "a1",
+    "build-linux-01",
+    "win_dev.box-02",
+    "A234567890123456789012345678901234567890123456789012345678901234"
+  ],
+  "invalidAgentIds": [
+    "",
+    "a",
+    "-bad-prefix",
+    ".dot-prefix",
+    "_underscore-prefix",
+    "bad space",
+    "bad/slash",
+    "A2345678901234567890123456789012345678901234567890123456789012345"
+  ],
+  "jsonSamples": [
+    {
+      "name": "auth_hello",
+      "version": 1,
+      "type": 1,
+      "streamId": 0,
+      "flags": 1,
+      "headerHex": "0101000000000001",
+      "payload": {
+        "agentId": "build-linux-01",
+        "agentSecret": "sec_fixture_secret_0123456789",
+        "os": "linux",
+        "arch": "amd64",
+        "hostname": "dev-box",
+        "workDir": "/workspace",
+        "agentVersion": "0.1.0",
+        "protocolVersion": 1
+      }
+    },
+    {
+      "name": "auth_ok",
+      "version": 1,
+      "type": 2,
+      "streamId": 0,
+      "flags": 1,
+      "headerHex": "0102000000000001",
+      "payload": {
+        "agentId": "build-linux-01",
+        "generation": 7,
+        "heartbeatIntervalSec": 20,
+        "heartbeatTimeoutSec": 10,
+        "streamWindowBytes": 524288,
+        "maxChunkBytes": 65536
+      }
+    },
+    {
+      "name": "auth_error",
+      "version": 1,
+      "type": 3,
+      "streamId": 0,
+      "flags": 1,
+      "headerHex": "0103000000000001",
+      "payload": {
+        "code": "auth_failed",
+        "message": "Invalid agent credentials"
+      }
+    },
+    {
+      "name": "ping_probe",
+      "version": 1,
+      "type": 4,
+      "streamId": 0,
+      "flags": 1,
+      "headerHex": "0104000000000001",
+      "payload": {
+        "agentId": "build-linux-01",
+        "clientTsMs": 1765947600000
+      }
+    },
+    {
+      "name": "pong_probe",
+      "version": 1,
+      "type": 5,
+      "streamId": 0,
+      "flags": 1,
+      "headerHex": "0105000000000001",
+      "payload": {
+        "agentId": "build-linux-01",
+        "agentOnline": true,
+        "generation": 7,
+        "relayRttMs": 3,
+        "clientTsMs": 1765947600000
+      }
+    },
+    {
+      "name": "exec_open",
+      "version": 1,
+      "type": 20,
+      "streamId": 1,
+      "flags": 0,
+      "headerHex": "0114000000010000",
+      "payload": {
+        "agentId": "build-linux-01",
+        "requestId": "req_01",
+        "callerToken": "tok_fixture_caller_token",
+        "argv": ["git", "status", "--short"],
+        "shell": false,
+        "cwd": "/workspace",
+        "env": {
+          "LC_ALL": "C.UTF-8"
+        },
+        "timeoutSec": 60,
+        "hasStdin": true
+      }
+    },
+    {
+      "name": "exec_started",
+      "version": 1,
+      "type": 21,
+      "streamId": 1,
+      "flags": 0,
+      "headerHex": "0115000000010000",
+      "payload": {
+        "requestId": "req_01",
+        "pid": 4242,
+        "startedAt": "2026-12-17T05:00:00Z"
+      }
+    },
+    {
+      "name": "exec_signal",
+      "version": 1,
+      "type": 25,
+      "streamId": 42,
+      "flags": 0,
+      "headerHex": "01190000002a0000",
+      "payload": {
+        "signal": "SIGINT"
+      }
+    },
+    {
+      "name": "exec_exit",
+      "version": 1,
+      "type": 26,
+      "streamId": 42,
+      "flags": 1,
+      "headerHex": "011a0000002a0001",
+      "payload": {
+        "requestId": "req_01",
+        "exitCode": 42,
+        "timedOut": false,
+        "cancelled": false,
+        "durationMs": 128
+      }
+    },
+    {
+      "name": "stream_window",
+      "version": 1,
+      "type": 40,
+      "streamId": 42,
+      "flags": 0,
+      "headerHex": "01280000002a0000",
+      "payload": {
+        "deltaBytes": 262144
+      }
+    },
+    {
+      "name": "stream_window_high_stream_id",
+      "version": 1,
+      "type": 40,
+      "streamId": 16909060,
+      "flags": 0,
+      "headerHex": "0128010203040000",
+      "payload": {
+        "deltaBytes": 65536
+      }
+    },
+    {
+      "name": "stream_reset",
+      "version": 1,
+      "type": 41,
+      "streamId": 42,
+      "flags": 1,
+      "headerHex": "01290000002a0001",
+      "payload": {
+        "code": "caller_auth_failed",
+        "reason": "Invalid caller token"
+      }
+    }
+  ],
+  "binarySamples": [
+    {
+      "name": "stdin_data_chunk",
+      "version": 1,
+      "type": 22,
+      "streamId": 1,
+      "flags": 2,
+      "wireHex": "01160000000100020001027f80c0feff0d0a",
+      "payloadHex": "0001027f80c0feff0d0a"
+    },
+    {
+      "name": "stdin_data_eof_empty",
+      "version": 1,
+      "type": 22,
+      "streamId": 1,
+      "flags": 3,
+      "wireHex": "0116000000010003",
+      "payloadHex": ""
+    },
+    {
+      "name": "stdout_data_binary",
+      "version": 1,
+      "type": 23,
+      "streamId": 42,
+      "flags": 2,
+      "wireHex": "01170000002a0002deadbeef00ff",
+      "payloadHex": "deadbeef00ff"
+    },
+    {
+      "name": "stderr_data_final",
+      "version": 1,
+      "type": 24,
+      "streamId": 42,
+      "flags": 3,
+      "wireHex": "01180000002a00036572720a",
+      "payloadHex": "6572720a"
+    },
+    {
+      "name": "ping_empty_control",
+      "version": 1,
+      "type": 4,
+      "streamId": 0,
+      "flags": 1,
+      "wireHex": "0104000000000001",
+      "payloadHex": ""
+    },
+    {
+      "name": "pong_opaque_nonce",
+      "version": 1,
+      "type": 5,
+      "streamId": 0,
+      "flags": 1,
+      "wireHex": "010500000000000170726f62653a31",
+      "payloadHex": "70726f62653a31"
+    }
+  ],
+  "invalidFrames": [
+    {
+      "name": "too_short_empty",
+      "wireHex": "",
+      "expectedError": "frame_too_short"
+    },
+    {
+      "name": "too_short_7_bytes",
+      "wireHex": "01010000000000",
+      "expectedError": "frame_too_short"
+    },
+    {
+      "name": "unsupported_version_0",
+      "wireHex": "0001000000000001",
+      "expectedError": "unsupported_version"
+    },
+    {
+      "name": "unsupported_version_2",
+      "wireHex": "0201000000000001",
+      "expectedError": "unsupported_version"
+    },
+    {
+      "name": "unknown_frame_type_0",
+      "wireHex": "0100000000000001",
+      "expectedError": "unknown_frame_type"
+    },
+    {
+      "name": "unknown_frame_type_99",
+      "wireHex": "0163000000000001",
+      "expectedError": "unknown_frame_type"
+    }
+  ]
+}

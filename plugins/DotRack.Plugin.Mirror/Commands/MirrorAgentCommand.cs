@@ -1,0 +1,119 @@
+using DotRack.Abstractions.Commands;
+using DotRack.Plugin.Mirror.Agent;
+using DotRack.Plugin.Mirror.Configuration;
+using DotRack.Plugin.Mirror.Protocol;
+using DotRack.Plugin.Mirror.Security;
+
+namespace DotRack.Plugin.Mirror.Commands;
+
+/// <summary>
+/// Connects outbound to <c>mirror-relay</c> (<c>/tunnel/v1</c>) and executes authorized remote CLI commands.
+/// </summary>
+[Command("agent", Description = "Run a mirror agent connected outbound to mirror-relay to serve remote CLI executions.")]
+public sealed class MirrorAgentCommand(
+    MirrorAgentRunner agentRunner,
+    MirrorCredentialResolver credentialResolver) : CommandBase<MirrorRootCommand>
+{
+    private readonly MirrorAgentRunner _agentRunner = agentRunner ?? throw new ArgumentNullException(nameof(agentRunner));
+    private readonly MirrorCredentialResolver _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
+
+    [Option("-r|--relay", Description = "Relay base URL (overrides mirror:relayUrl).")]
+    public string? Relay { get; set; }
+
+    [Option("-a|--agent-id", Description = "Unique agent identifier matching ^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$.", Required = true)]
+    public string AgentId { get; set; } = string.Empty;
+
+    [Option("--workdir", Description = "Default working directory for executed commands (defaults to current directory).")]
+    public string? WorkDir { get; set; }
+
+    [Option("--max-concurrent", Description = "Maximum concurrent command executions permitted (default: 8).")]
+    public int MaxConcurrent { get; set; } = 8;
+
+    [Option("--max-timeout", Description = "Maximum allowed command timeout in seconds (default: 3600).")]
+    public int MaxTimeoutSeconds { get; set; } = 3600;
+
+    [Option("--reconnect-min-ms", Description = "Initial reconnect backoff in milliseconds (default: 500).")]
+    public int ReconnectMinMs { get; set; } = 500;
+
+    [Option("--reconnect-max-ms", Description = "Maximum reconnect backoff in milliseconds (default: 30000).")]
+    public int ReconnectMaxMs { get; set; } = 30000;
+
+    [Option("--allow-no-caller-token", Description = "Explicitly allow remote executions without callerToken verification (default: false, fail-closed).")]
+    public bool AllowNoCallerToken { get; set; }
+
+    /// <inheritdoc />
+    public override async Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        var settings = MirrorSettings.FromConfiguration(context.Configuration);
+        var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror agent");
+        var validatedAgentId = AgentIdValidator.ValidateOrThrow(AgentId, "mirror agent", "--agent-id");
+
+        if (MaxConcurrent <= 0)
+        {
+            throw new CommandUsageException("--max-concurrent must be a positive integer.", "mirror agent", "--max-concurrent");
+        }
+
+        if (MaxTimeoutSeconds <= 0)
+        {
+            throw new CommandUsageException("--max-timeout must be a positive integer.", "mirror agent", "--max-timeout");
+        }
+
+        if (ReconnectMinMs <= 0)
+        {
+            throw new CommandUsageException("--reconnect-min-ms must be a positive integer.", "mirror agent", "--reconnect-min-ms");
+        }
+
+        if (ReconnectMaxMs < ReconnectMinMs)
+        {
+            throw new CommandUsageException("--reconnect-max-ms must be greater than or equal to --reconnect-min-ms.", "mirror agent", "--reconnect-max-ms");
+        }
+
+        var resolvedWorkDir = string.IsNullOrWhiteSpace(WorkDir)
+            ? Environment.CurrentDirectory
+            : Path.GetFullPath(WorkDir.Trim());
+
+        if (!Directory.Exists(resolvedWorkDir))
+        {
+            throw new CommandUsageException($"Working directory does not exist: '{resolvedWorkDir}'.", "mirror agent", "--workdir");
+        }
+
+        var agentSecret = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.AgentSecret, validatedAgentId);
+        if (!agentSecret.HasValue)
+        {
+            throw new CommandUsageException(
+                $"Agent secret is required for '{validatedAgentId}'. Store one with 'dotrack mirror auth set agent-secret --agent-id {validatedAgentId} --token-stdin' or set {MirrorSecretKeys.EnvAgentSecret}.",
+                "mirror agent");
+        }
+
+        var callerToken = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.CallerToken, validatedAgentId);
+        if (!AllowNoCallerToken && !callerToken.HasValue)
+        {
+            throw new CommandUsageException(
+                $"Caller token is required by default (fail-closed) for '{validatedAgentId}'. Store one with 'dotrack mirror auth set caller-token --agent-id {validatedAgentId} --token-stdin', set {MirrorSecretKeys.EnvCallerToken}, or pass --allow-no-caller-token explicitly.",
+                "mirror agent",
+                "--allow-no-caller-token");
+        }
+
+        var runnerOptions = new AgentRunnerOptions
+        {
+            RelayBaseUri = relayBaseUri,
+            AgentId = validatedAgentId,
+            AgentSecret = agentSecret.Value!,
+            WorkDir = resolvedWorkDir,
+            ExpectedCallerToken = callerToken.Value,
+            AllowNoCallerToken = AllowNoCallerToken,
+            MaxConcurrent = MaxConcurrent,
+            MaxTimeoutSeconds = MaxTimeoutSeconds,
+            ReconnectMinMs = ReconnectMinMs,
+            ReconnectMaxMs = ReconnectMaxMs,
+            AgentVersion = MirrorProtocolConstants.DefaultRelayVersion,
+            DataDirectory = context.Paths.DataDirectory,
+        };
+
+        return await _agentRunner
+            .RunAsync(runnerOptions, context.Output.StandardError, cancellationToken)
+            .ConfigureAwait(false);
+    }
+}

@@ -1,0 +1,82 @@
+using System.Net.Http.Headers;
+using DotRack.Abstractions.Commands;
+using DotRack.Abstractions.Plugins;
+using DotRack.Plugin.Mirror.Agent;
+using DotRack.Plugin.Mirror.Commands;
+using DotRack.Plugin.Mirror.Exec;
+using DotRack.Plugin.Mirror.Protocol;
+using DotRack.Plugin.Mirror.Relay;
+using DotRack.Plugin.Mirror.Security;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace DotRack.Plugin.Mirror;
+
+/// <summary>
+/// Entry point for the DotRack Mirror plugin.
+/// </summary>
+[PluginMetadata(
+    "DotRack.Plugin.Mirror",
+    DisplayName = "DotRack Mirror",
+    Description = "Cross-network CLI command mirroring plugin for DotRack.",
+    HostApiVersion = "0.2",
+    MinHostVersion = "0.0.2")]
+public sealed class MirrorPlugin : IDotRackPlugin
+{
+    /// <inheritdoc />
+    public void Configure(IPluginBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+
+        builder.Services.TryAddSingleton<IEnvironmentVariableProvider, SystemEnvironmentVariableProvider>();
+        builder.Services.TryAddSingleton<MirrorCredentialResolver>();
+        builder.Services.TryAddSingleton<HttpClient>(static _ => CreateDefaultHttpClient());
+        builder.Services.TryAddSingleton<IRelayBinaryManager, RelayBinaryManager>();
+        builder.Services.TryAddSingleton<IRelayProcessRunner, RelayProcessRunner>();
+        builder.Services.TryAddSingleton<IRelayHttpClient, RelayHttpClient>();
+        builder.Services.TryAddSingleton<IMirrorWebSocketConnector, ClientWebSocketConnector>();
+        builder.Services.TryAddSingleton<MirrorAgentRunner>(static sp =>
+            new MirrorAgentRunner(sp.GetRequiredService<IMirrorWebSocketConnector>()));
+        builder.Services.TryAddSingleton<MirrorExecRunner>();
+
+        builder.AddCommand<MirrorRootCommand>();
+
+        builder.AddCommand<MirrorRelayCommand>();
+        builder.AddCommand<MirrorRelayDownloadCommand>();
+        builder.AddCommand<MirrorRelayPathCommand>();
+        builder.AddCommand<MirrorRelayStartCommand>();
+        builder.AddCommand<MirrorRelayStatusCommand>();
+
+        builder.AddCommand<MirrorAuthCommand>();
+        builder.AddCommand<MirrorAuthSetCommand>();
+        builder.AddCommand<MirrorAuthShowCommand>();
+        builder.AddCommand<MirrorAuthClearCommand>();
+
+        builder.AddCommand<MirrorTargetsCommand>();
+        builder.AddCommand<MirrorPingCommand>();
+        builder.AddCommand<MirrorAgentCommand>();
+        builder.AddCommand<MirrorExecCommand>();
+    }
+
+    private static HttpClient CreateDefaultHttpClient()
+    {
+        var handler = new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            AutomaticDecompression = System.Net.DecompressionMethods.All,
+        };
+
+        var client = new HttpClient(handler, disposeHandler: true);
+        client.DefaultRequestHeaders.UserAgent.Add(
+            new ProductInfoHeaderValue("DotRack.Plugin.Mirror", MirrorProtocolConstants.DefaultRelayVersion));
+        return client;
+    }
+}
+
+/// <summary>
+/// Top-level command group for CLI mirroring (<c>dotrack mirror</c>).
+/// </summary>
+[Command("mirror", Description = "Mirror and execute CLI commands across NAT/firewalls via mirror-relay.")]
+public sealed class MirrorRootCommand : CommandBase
+{
+}

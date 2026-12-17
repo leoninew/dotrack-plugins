@@ -1,0 +1,425 @@
+using System.Net.WebSockets;
+using DotRack.Abstractions.Commands;
+using DotRack.Plugin.Mirror.Configuration;
+using DotRack.Plugin.Mirror.Protocol;
+using DotRack.Plugin.Mirror.Relay;
+
+namespace DotRack.Plugin.Mirror.Agent;
+
+/// <summary>
+/// Runtime configuration for <see cref="MirrorAgentRunner"/>.
+/// </summary>
+public sealed record AgentRunnerOptions
+{
+    /// <summary>Relay base URI (<c>http(s)://</c> or <c>ws(s)://</c>).</summary>
+    public required Uri RelayBaseUri { get; init; }
+
+    /// <summary>Validated <c>agentId</c> identifying this node.</summary>
+    public required string AgentId { get; init; }
+
+    /// <summary>Agent tunnel authentication secret presented in <c>AUTH_HELLO</c>.</summary>
+    public required string AgentSecret { get; init; }
+
+    /// <summary>Default working directory reported to the relay and used for remote commands.</summary>
+    public string WorkDir { get; init; } = Environment.CurrentDirectory;
+
+    /// <summary>Expected caller token verified locally on incoming <c>EXEC_OPEN</c> requests.</summary>
+    public string? ExpectedCallerToken { get; init; }
+
+    /// <summary>When <see langword="true"/>, allows execution without caller token verification.</summary>
+    public bool AllowNoCallerToken { get; init; }
+
+    /// <summary>Maximum number of concurrent executions allowed on this agent.</summary>
+    public int MaxConcurrent { get; init; } = 8;
+
+    /// <summary>Maximum execution timeout in seconds permitted on this agent.</summary>
+    public int MaxTimeoutSeconds { get; init; } = 3600;
+
+    /// <summary>Initial reconnect backoff delay in milliseconds.</summary>
+    public int ReconnectMinMs { get; init; } = 500;
+
+    /// <summary>Maximum reconnect backoff delay in milliseconds.</summary>
+    public int ReconnectMaxMs { get; init; } = 30000;
+
+    /// <summary>Agent version string reported in <c>AUTH_HELLO</c>.</summary>
+    public string AgentVersion { get; init; } = MirrorProtocolConstants.DefaultRelayVersion;
+
+    /// <summary>Host data directory where <c>mirror/audit.jsonl</c> is written.</summary>
+    public required string DataDirectory { get; init; }
+
+    /// <summary>Grace period before force-killing process trees on soft signals.</summary>
+    public TimeSpan SignalGracePeriod { get; init; } = TimeSpan.FromMilliseconds(1500);
+}
+
+/// <summary>
+/// Maintains a persistent outbound WebSocket tunnel to <c>/tunnel/v1</c> with prioritized control-over-data framing,
+/// <c>PING</c>-&gt;<c>PONG</c> echoing, fast-fail on <c>AUTH_ERROR</c>, and exponential backoff with jitter on disconnects.
+/// </summary>
+public sealed class MirrorAgentRunner
+{
+    private readonly IMirrorWebSocketConnector _connector;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
+    private readonly Func<double> _nextJitterSample;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MirrorAgentRunner"/> class.
+    /// </summary>
+    public MirrorAgentRunner(
+        IMirrorWebSocketConnector connector,
+        Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
+        Func<double>? nextJitterSample = null)
+    {
+        ArgumentNullException.ThrowIfNull(connector);
+        _connector = connector;
+        _delayAsync = delayAsync ?? (static (delay, ct) => Task.Delay(delay, ct));
+        _nextJitterSample = nextJitterSample ?? (static () => Random.Shared.NextDouble());
+    }
+
+    /// <summary>
+    /// Computes exponential reconnect backoff with ±25% jitter clamped to <c>[minMs, maxMs]</c>.
+    /// </summary>
+    public static TimeSpan ComputeReconnectDelay(int attempt, int minMs, int maxMs, double jitterUnit0To1)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(minMs, 0);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxMs, minMs);
+
+        var clampedAttempt = Math.Clamp(attempt, 0, 20);
+        var baseMs = (double)minMs * Math.Pow(2.0, clampedAttempt);
+        var cappedMs = Math.Min(baseMs, maxMs);
+
+        // Apply symmetric ±25% jitter while staying within [minMs, maxMs].
+        var jitterFactor = 0.75 + (Math.Clamp(jitterUnit0To1, 0.0, 1.0) * 0.50);
+        var jitteredMs = Math.Clamp(cappedMs * jitterFactor, minMs, maxMs);
+        return TimeSpan.FromMilliseconds(Math.Round(jitteredMs));
+    }
+
+    /// <summary>
+    /// Runs the agent tunnel loop until <paramref name="cancellationToken"/> is cancelled or authentication is rejected.
+    /// </summary>
+    public async Task<int> RunAsync(
+        AgentRunnerOptions options,
+        TextWriter stderrWriter,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(stderrWriter);
+
+        var tunnelUri = MirrorRelayEndpoint.BuildWebSocketUri(options.RelayBaseUri, "/tunnel/v1");
+        var (os, arch) = DetectAgentPlatform();
+        using var auditWriter = new AuditLogWriter(AuditLogWriter.GetDefaultPath(options.DataDirectory));
+
+        var attempt = 0;
+
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            SessionOutcome outcome;
+            try
+            {
+                outcome = await RunSingleSessionAsync(
+                    tunnelUri,
+                    options,
+                    os,
+                    arch,
+                    auditWriter,
+                    stderrWriter,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return ExitCodes.Cancelled;
+            }
+            catch (Exception ex) when (ex is WebSocketException or MirrorProtocolException or IOException or OperationCanceledException)
+            {
+                stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Tunnel connection error: {ex.Message}");
+                stderrWriter.Flush();
+                outcome = SessionOutcome.Disconnected;
+            }
+
+            if (outcome == SessionOutcome.AuthRejected)
+            {
+                return MirrorProtocolConstants.ExitCodeTransportError;
+            }
+
+            if (outcome == SessionOutcome.Cancelled || cancellationToken.IsCancellationRequested)
+            {
+                return ExitCodes.Cancelled;
+            }
+
+            if (outcome == SessionOutcome.ConnectedThenDisconnected)
+            {
+                attempt = 0;
+            }
+
+            var delay = ComputeReconnectDelay(attempt, options.ReconnectMinMs, options.ReconnectMaxMs, _nextJitterSample());
+            attempt++;
+
+            stderrWriter.WriteLine($"[mirror:reconnect] Reconnecting to {tunnelUri} in {(int)delay.TotalMilliseconds}ms (attempt {attempt})...");
+            stderrWriter.Flush();
+
+            try
+            {
+                await _delayAsync(delay, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return ExitCodes.Cancelled;
+            }
+        }
+
+        return ExitCodes.Cancelled;
+    }
+
+    private async Task<SessionOutcome> RunSingleSessionAsync(
+        Uri tunnelUri,
+        AgentRunnerOptions options,
+        string os,
+        string arch,
+        AuditLogWriter auditWriter,
+        TextWriter stderrWriter,
+        CancellationToken cancellationToken)
+    {
+        using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        connectCts.CancelAfter(TimeSpan.FromSeconds(MirrorProtocolConstants.HeartbeatTimeoutSeconds));
+
+        await using var channel = await _connector
+            .ConnectAsync(tunnelUri, connectCts.Token)
+            .ConfigureAwait(false);
+
+        var authHello = MirrorFrame.CreateJson(
+            MirrorFrameType.AuthHello,
+            streamId: 0,
+            MirrorFrameFlags.Fin,
+            new AuthHelloPayload
+            {
+                AgentId = options.AgentId,
+                AgentSecret = options.AgentSecret,
+                Os = os,
+                Arch = arch,
+                Hostname = Environment.MachineName,
+                WorkDir = options.WorkDir,
+                AgentVersion = options.AgentVersion,
+                ProtocolVersion = MirrorProtocolConstants.Version,
+            });
+
+        await channel.SendFrameAsync(authHello, connectCts.Token).ConfigureAwait(false);
+
+        var authResponse = await channel.ReceiveFrameAsync(connectCts.Token).ConfigureAwait(false);
+        if (authResponse is null)
+        {
+            stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Relay closed connection during handshake.");
+            stderrWriter.Flush();
+            return SessionOutcome.Disconnected;
+        }
+
+        if (authResponse.Value.Type == MirrorFrameType.AuthError)
+        {
+            var err = authResponse.Value.DecodeJsonPayload<AuthErrorPayload>();
+            var code = string.IsNullOrWhiteSpace(err.Code) ? MirrorErrorCodes.AuthFailed : err.Code;
+            var message = string.IsNullOrWhiteSpace(err.Message) ? "Agent authentication rejected by relay." : err.Message;
+            stderrWriter.WriteLine($"[mirror:{code}] {message}");
+            stderrWriter.Flush();
+            await channel.CloseGracefullyAsync(WebSocketCloseStatus.NormalClosure, code, CancellationToken.None).ConfigureAwait(false);
+            return SessionOutcome.AuthRejected;
+        }
+
+        if (authResponse.Value.Type != MirrorFrameType.AuthOk)
+        {
+            stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.InvalidRequest}] Expected AUTH_OK after AUTH_HELLO, got {authResponse.Value.Type}.");
+            stderrWriter.Flush();
+            return SessionOutcome.Disconnected;
+        }
+
+        var authOk = authResponse.Value.DecodeJsonPayload<AuthOkPayload>();
+        var windowBytes = authOk.StreamWindowBytes > 0 ? authOk.StreamWindowBytes : MirrorProtocolConstants.StreamWindowBytes;
+        var maxChunkBytes = authOk.MaxChunkBytes > 0 ? authOk.MaxChunkBytes : MirrorProtocolConstants.MaxChunkBytes;
+        var writeTimeout = TimeSpan.FromSeconds(
+            authOk.HeartbeatTimeoutSec > 0 ? authOk.HeartbeatTimeoutSec : MirrorProtocolConstants.HeartbeatTimeoutSeconds);
+
+        stderrWriter.WriteLine(
+            $"[mirror:connected] agentId={options.AgentId} generation={authOk.Generation} relay={options.RelayBaseUri.ToString().TrimEnd('/')} workdir={options.WorkDir}");
+        stderrWriter.Flush();
+
+        using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        await using var sender = new PrioritizedFrameSender(channel, writeTimeout, cancellationToken: sessionCts.Token);
+        await using var executor = new RemoteProcessExecutor(
+            new AgentExecutionOptions
+            {
+                AgentId = options.AgentId,
+                Generation = authOk.Generation,
+                DefaultWorkDir = options.WorkDir,
+                ExpectedCallerToken = options.ExpectedCallerToken,
+                AllowNoCallerToken = options.AllowNoCallerToken,
+                MaxConcurrentStreams = options.MaxConcurrent,
+                MaxTimeoutSeconds = options.MaxTimeoutSeconds,
+                StreamWindowBytes = windowBytes,
+                WindowReplenishThresholdBytes = Math.Max(1, windowBytes / 2),
+                MaxChunkBytes = maxChunkBytes,
+                SignalGracePeriod = options.SignalGracePeriod,
+                AuditWriter = auditWriter,
+            },
+            sender,
+            stderrWriter);
+
+        // If the outbound writer faults, cancel the read loop immediately.
+        var writerWatcher = sender.Completion.ContinueWith(
+            _ =>
+            {
+                try
+                {
+                    sessionCts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Session already ended.
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        try
+        {
+            while (!sessionCts.Token.IsCancellationRequested)
+            {
+                var incoming = await channel.ReceiveFrameAsync(sessionCts.Token).ConfigureAwait(false);
+                if (incoming is null)
+                {
+                    break;
+                }
+
+                DispatchIncomingFrame(incoming.Value, sender, executor, stderrWriter);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await executor.AbortAllStreamsAsync().ConfigureAwait(false);
+            await channel.CloseGracefullyAsync(WebSocketCloseStatus.NormalClosure, "agent stopping", CancellationToken.None).ConfigureAwait(false);
+            return SessionOutcome.Cancelled;
+        }
+        catch (Exception ex) when (ex is WebSocketException or MirrorProtocolException or IOException or OperationCanceledException)
+        {
+            stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Session interrupted: {ex.Message}");
+            stderrWriter.Flush();
+        }
+        finally
+        {
+            await sessionCts.CancelAsync().ConfigureAwait(false);
+            await executor.AbortAllStreamsAsync().ConfigureAwait(false);
+            sender.Abort();
+            try
+            {
+                await writerWatcher.ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore watcher errors.
+            }
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return SessionOutcome.Cancelled;
+        }
+
+        var closeInfo = channel.CloseStatus.HasValue
+            ? $" (close={(int)channel.CloseStatus.Value} {channel.CloseStatusDescription})"
+            : string.Empty;
+        stderrWriter.WriteLine($"[mirror:disconnected] Tunnel closed{closeInfo}.");
+        stderrWriter.Flush();
+        return SessionOutcome.ConnectedThenDisconnected;
+    }
+
+    private static void DispatchIncomingFrame(
+        MirrorFrame frame,
+        PrioritizedFrameSender sender,
+        RemoteProcessExecutor executor,
+        TextWriter stderrWriter)
+    {
+        try
+        {
+            switch (frame.Type)
+            {
+                case MirrorFrameType.Ping:
+                    // Echo exact payload (empty heartbeat or "probe:<n>") via high-priority control queue.
+                    var payloadCopy = frame.Payload.IsEmpty ? ReadOnlyMemory<byte>.Empty : frame.Payload.ToArray();
+                    sender.TryEnqueueControl(MirrorFrame.Create(
+                        MirrorFrameType.Pong,
+                        streamId: 0,
+                        MirrorFrameFlags.Fin,
+                        payloadCopy));
+                    break;
+
+                case MirrorFrameType.Pong:
+                    break;
+
+                case MirrorFrameType.ExecOpen:
+                    var open = frame.DecodeJsonPayload<ExecOpenPayload>();
+                    executor.HandleExecOpen(frame.StreamId, open);
+                    break;
+
+                case MirrorFrameType.StdinData:
+                    executor.HandleStdinData(frame.StreamId, frame.Payload, frame.IsFin);
+                    break;
+
+                case MirrorFrameType.ExecSignal:
+                    var signal = frame.DecodeJsonPayload<ExecSignalPayload>();
+                    executor.HandleExecSignal(frame.StreamId, signal);
+                    break;
+
+                case MirrorFrameType.StreamWindow:
+                    var window = frame.DecodeJsonPayload<StreamWindowPayload>();
+                    executor.HandleStreamWindow(frame.StreamId, window.DeltaBytes);
+                    break;
+
+                case MirrorFrameType.StreamReset:
+                    StreamResetPayload? reset = null;
+                    if (!frame.Payload.IsEmpty)
+                    {
+                        reset = frame.DecodeJsonPayload<StreamResetPayload>();
+                    }
+
+                    executor.HandleStreamReset(frame.StreamId, reset);
+                    break;
+            }
+        }
+        catch (MirrorProtocolException ex)
+        {
+            stderrWriter.WriteLine($"[mirror:{ex.ErrorCode}] Ignoring malformed frame {frame.Type} on stream {frame.StreamId}: {ex.Message}");
+            stderrWriter.Flush();
+            if (frame.StreamId != 0)
+            {
+                sender.TryEnqueueControl(MirrorFrame.CreateJson(
+                    MirrorFrameType.StreamReset,
+                    frame.StreamId,
+                    MirrorFrameFlags.Fin,
+                    new StreamResetPayload
+                    {
+                        Code = MirrorErrorCodes.InvalidRequest,
+                        Reason = ex.Message,
+                    }));
+            }
+        }
+    }
+
+    private static (string Os, string Arch) DetectAgentPlatform()
+    {
+        try
+        {
+            return RelayPlatform.Resolve();
+        }
+        catch
+        {
+            var os = OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "darwin" : "linux";
+            var arch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+            return (os, arch);
+        }
+    }
+
+    private enum SessionOutcome
+    {
+        Disconnected,
+        ConnectedThenDisconnected,
+        AuthRejected,
+        Cancelled,
+    }
+}

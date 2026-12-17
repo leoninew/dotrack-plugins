@@ -1,0 +1,223 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/config"
+	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/registry"
+	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
+)
+
+type RelayServer struct {
+	cfg      config.Config
+	store    *config.AgentStore
+	registry *registry.Registry
+	version  string
+	handler  http.Handler
+}
+
+func New(cfg config.Config, store *config.AgentStore, version string) (*RelayServer, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if store == nil {
+		return nil, errors.New("agent store is required")
+	}
+	if strings.TrimSpace(version) == "" {
+		version = "dev"
+	}
+
+	s := &RelayServer{
+		cfg:     cfg,
+		store:   store,
+		version: version,
+	}
+	s.registry = registry.NewRegistry(
+		store,
+		registry.RegistryConfig{
+			HeartbeatInterval:    cfg.HeartbeatInterval,
+			HeartbeatTimeout:     cfg.HeartbeatTimeout,
+			MaxConcurrentStreams: cfg.MaxConcurrentStreams,
+			StreamWindowBytes:    cfg.StreamWindowBytes,
+			AutoRegister:         cfg.AutoRegister,
+			MaxAgents:            cfg.MaxAgents,
+		},
+	)
+	s.handler = http.HandlerFunc(s.route)
+	return s, nil
+}
+
+func (s *RelayServer) Handler() http.Handler {
+	return s.handler
+}
+
+func (s *RelayServer) Registry() *registry.Registry {
+	return s.registry
+}
+
+func (s *RelayServer) Close() {
+	s.registry.CloseAll()
+}
+
+func (s *RelayServer) ListenAndServe(ctx context.Context) error {
+	return s.ListenAndServeWithReady(ctx, nil)
+}
+
+func (s *RelayServer) ListenAndServeWithReady(ctx context.Context, onReady func(addr string)) error {
+	ln, err := net.Listen("tcp", s.cfg.ListenAddr)
+	if err != nil {
+		return err
+	}
+	actualAddr := ln.Addr().String()
+	slog.Info("mirror-relay listening",
+		"addr", actualAddr,
+		"mode", s.cfg.Mode(),
+		"version", s.version,
+		"publicOrigin", s.cfg.PublicOrigin,
+		"autoRegister", s.cfg.AutoRegister,
+		"maxAgents", s.cfg.MaxAgents,
+	)
+	if onReady != nil {
+		onReady(actualAddr)
+	}
+
+	srv := &http.Server{
+		Handler:           s.handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		var serveErr error
+		if s.cfg.HasDirectTLS() {
+			serveErr = srv.ServeTLS(ln, s.cfg.TLS.CertFile, s.cfg.TLS.KeyFile)
+		} else {
+			serveErr = srv.Serve(ln)
+		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			errCh <- serveErr
+			return
+		}
+		errCh <- nil
+	}()
+
+	select {
+	case serveErr := <-errCh:
+		s.Close()
+		return serveErr
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = srv.Shutdown(shutdownCtx)
+		cancel()
+		s.Close()
+		return <-errCh
+	}
+}
+
+func (s *RelayServer) route(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
+
+	if path == "/healthz" {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
+			return
+		}
+		s.handleHealthz(w, r)
+		return
+	}
+
+	if s.cfg.TrustedProxy && r.TLS == nil {
+		if !s.cfg.IsTrustedPeer(r) {
+			v1.WriteJSONError(w, http.StatusForbidden, v1.CodeUnauthorized, "Request peer is not in trustedProxyCidrs")
+			return
+		}
+		if !s.cfg.IsSecureRequest(r) {
+			v1.WriteJSONError(w, http.StatusForbidden, v1.CodeUnauthorized, "HTTPS is required via trusted proxy")
+			return
+		}
+	}
+
+	switch path {
+	case "/v1/agents":
+		if r.Method != http.MethodGet {
+			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
+			return
+		}
+		s.handleListAgents(w, r)
+	case "/tunnel/v1":
+		if r.Method != http.MethodGet {
+			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
+			return
+		}
+		s.registry.HandleTunnel(w, r)
+	case "/exec/v1":
+		if r.Method != http.MethodGet {
+			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
+			return
+		}
+		s.handleExec(w, r)
+	default:
+		v1.WriteJSONError(w, http.StatusNotFound, v1.CodeInvalidRequest, "Not found")
+	}
+}
+
+type healthzResponse struct {
+	Status       string `json:"status"`
+	Mode         string `json:"mode"`
+	Version      string `json:"version"`
+	OnlineAgents int    `json:"onlineAgents"`
+}
+
+func (s *RelayServer) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(healthzResponse{
+		Status:       "ok",
+		Mode:         s.cfg.Mode(),
+		Version:      s.version,
+		OnlineAgents: s.registry.OnlineCount(),
+	})
+}
+
+type agentsListResponse struct {
+	Agents []registry.AgentSnapshot `json:"agents"`
+}
+
+func (s *RelayServer) handleListAgents(w http.ResponseWriter, r *http.Request) {
+	token, ok := extractBearerToken(r.Header.Get("Authorization"))
+	if !ok || !config.VerifyBearerToken(token, s.cfg.APIToken, s.store) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="mirror-relay"`)
+		v1.WriteJSONError(w, http.StatusUnauthorized, v1.CodeUnauthorized, "Missing or invalid bearer token")
+		return
+	}
+
+	agents := s.registry.ListOnline()
+	if agents == nil {
+		agents = []registry.AgentSnapshot{}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(agentsListResponse{Agents: agents})
+}
+
+func extractBearerToken(header string) (string, bool) {
+	header = strings.TrimSpace(header)
+	if len(header) < len("Bearer ") {
+		return "", false
+	}
+	if !strings.EqualFold(header[:len("Bearer ")], "Bearer ") {
+		return "", false
+	}
+	token := strings.TrimSpace(header[len("Bearer "):])
+	if token == "" {
+		return "", false
+	}
+	return token, true
+}

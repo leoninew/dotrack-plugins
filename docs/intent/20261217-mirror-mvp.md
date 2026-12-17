@@ -1,10 +1,10 @@
 # Intent / 意图：mirror-mvp
 
-最后修改时间: 2026-12-17 12:50:00
+最后修改时间: 2026-12-17 12:56:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Background and goals / 背景与目标
 
@@ -80,13 +80,13 @@ Draft
 1. **仓库名与目录定位（已确认）**：用户于原频道 `<internal-id>` 消息 `#3`、`#5` 拍板新建 `<workspace>/dotrack-mirror`（仓库名 `dotrack-mirror`），内部采用 `plugins/` + `relays/` + `protocol/` 多插件可扩展目录结构。
 2. **中继选型与分发方式（已确认）**：采用方案 A（Go 多平台单二进制 + 多架构 Docker 镜像），默认经 GitHub Releases（5 平台 + `checksums.txt` SHA-256）分发，插件支持按需下载校验运行及自定义镜像/本地路径兜底（消息 `#3`、`#5`）。
 3. **MVP 鉴权与策略边界（已确认）**：MVP 采用轻量预共享凭据过渡，暂不实现受限白名单模式，顶层插件命令名定为 `mirror`；零信任设备标识、Ed25519 密钥生成与确认码配对（用户目录存储可信设备免反复确认）在 MVP 完成后以独立 SpecFlow 阶段 `mirror-device-auth` 实施（消息 `#3`、`#5`）。
-4. **待新房间 Plan 阶段确认的细节**：
-   - 中继 GitHub Releases 默认仓库路径（如 `leoninew/dotrack-mirror`，是否在初始化远程后同步配置）；
-   - B 端 `mirror exec` 发生传输层失败（离线/断连/超时/鉴权拒绝）时默认退出码拟定为 `255`（对齐 SSH 惯例），是否在 Plan 确认。
+4. **Plan 阶段确认的最终细节（已于频道 `<internal-id>` 消息 `#2`、`#3` 确认）**：
+   - 中继 GitHub Releases 默认仓库路径定为 `leoninew/dotrack-mirror`（与 `leoninew/dotrack` 保持一致），并支持配置项、`--repo`、`--base-url` 覆盖及 `--binary <path>` 本地兜底；
+   - B 端 `mirror exec` 退出码契约：远端命令正常结束原样透传退出码（`0–255`）；传输层失败（离线/断连/超时/鉴权拒绝/协议异常）返回 `255`（对齐 SSH 惯例，并在 `stderr` 输出明确错误码，`--output json` 通过 `transportOk: false` + `errorCode` 区分）；参数校验错误返回 `2`；本地 `Ctrl+C` 中断且未取得远端退出码时返回 `130`。
 
 ## Risks and review / 风险与审查记录
 
 - **风险 1（`DotRack.Sdk 0.0.2` 发布时机）**：`dotrack` 主仓已完成 `0.0.2` 代码推送，若尚未打 `v0.0.2` tag 触发 NuGet.org 发布，开发与 CI 阶段可先使用本地 `dotrack` 打包 feed（`RestoreAdditionalProjectSources`）无缝过渡，待 `v0.0.2` 上架 NuGet.org 后切换直连。
 - **风险 2（跨平台控制台编码差异）**：Windows A 端默认代码页（如 CP936/GBK）与 Linux/macOS B 端 UTF-8 间转发文本命令时可能出现编码不一致；MVP 按原始字节透传保真，并在文档与 `--shell` 启动策略中说明 UTF-8 环境变量建议。
 - **风险 3（进程树终止边界）**：Windows 与 Unix 优雅中断信号语义不同（Windows 无针对任意子进程的 SIGINT 组播），需在 `T04` 明确宽限期后统一走 `Process.Kill(entireProcessTree: true)` 兜底并用 E2E 验证无孙进程残留。
-- **审查记录**：本意图文档依据频道 `<internal-id>` 消息 `#3`、`#5`、`#11` 已拍板决策起草，当前状态为 `Draft`，交由 `dotrack-mirror` 独立聊天室复核确认并推进 Plan / Implementation。
+- **审查记录**：本意图文档依据原频道 `<internal-id>` 消息 `#3`、`#5`、`#11` 已拍板决策起草，并于 `dotrack-mirror` 频道 `<internal-id>` 消息 `#2`、`#3` 完成最终 2 项细节确认与连续实施授权，状态更新为 `Accepted`。

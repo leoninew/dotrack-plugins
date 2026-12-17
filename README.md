@@ -1,37 +1,88 @@
 # DotRack Mirror
 
-基于 [DotRack](https://github.com/leoninew/dotrack)（`v0.0.2` / `HostApiVersion 0.2`）构建的首个正式插件仓，提供跨公网与局域网的**命令行镜像（CLI Mirror）**能力：在环境 A 运行 `dotrack mirror agent` 主动出站连接中继，在当前环境 B 通过 `dotrack mirror exec` 透明执行远端命令并实时获取 `stdout`/`stderr` 与精确退出码。
+基于 [DotRack](https://github.com/leoninew/dotrack)（`v0.0.2` / `HostApiVersion 0.2`，双 LTS 目标 `net8.0` 与 `net10.0`）构建的首个正式插件仓，提供跨公网与局域网的**命令行镜像（CLI Mirror）**能力：在环境 A 运行 `dotrack mirror agent` 主动出站连接中继，在当前环境 B 通过 `dotrack mirror exec` 透明执行远端命令并无损流式获取 `stdin`/`stdout`/`stderr` 与精确退出码。
 
-本仓库同时预留了多插件平级扩展结构，后续可继续承接其他 DotRack 官方插件。
+本仓库采用多插件平级扩展结构，后续可在 `plugins/` 下继续承接其他 DotRack 官方插件。
 
-## 仓库目录规划
+## 仓库目录结构
 
 ```text
 dotrack-mirror/
-├── docs/                           # 分阶段 SpecFlow 记录（intent / plan / task / verification）与文档
+├── docs/
+│   ├── guides/mirror-usage.md      # 完整使用与生产运维指南
+│   └── intent|plan|task|verification/  # 分阶段 SpecFlow 文档与验收记录
 ├── protocol/
-│   └── mirror-v1/                  # 跨语言二进制帧协议规范与共享测试夹具（Go & .NET）
+│   └── mirror-v1/                  # 跨语言二进制帧协议规范（SPEC.md）与共享夹具（fixtures/frames.json）
 ├── relays/
-│   └── mirror-relay/               # Go 轻量中继服务（多平台可执行文件 + 多架构 Docker 镜像）
+│   └── mirror-relay/               # 轻量 Go 多平台中继服务（仅依赖 github.com/coder/websocket）+ 多架构 Dockerfile
 ├── plugins/
 │   └── DotRack.Plugin.Mirror/      # 命令行镜像插件（net8.0;net10.0，顶层命令 `mirror`）
-├── tests/                          # 插件单元测试 + Go 中继/.NET 插件真实跨进程 E2E
-├── scripts/                        # 构建、多平台中继打包与本地联调脚本
+├── tests/
+│   ├── DotRack.Plugin.Mirror.Tests/      # 协议夹具与插件单元测试
+│   └── DotRack.Plugin.Mirror.E2E.Tests/  # Go 中继 + DotRack.Host 真实跨进程 E2E 测试
+├── scripts/
+│   ├── build-relay.sh              # 5 平台中继二进制构建与 checksums.txt 生成
+│   └── pack-plugins.sh             # 双目标插件构建、测试与 .nupkg 打包
+├── DotRack.Mirror.sln
 ├── Directory.Build.props
 ├── Directory.Packages.props
 ├── global.json
 └── NuGet.config
 ```
 
+## 快速入口
+
+```bash
+# 1. 启动局域网明文中继（生产环境请使用 --tls-cert/--tls-key 或 --trusted-proxy）
+dotrack mirror relay start --listen 127.0.0.1:8080 --allow-insecure-http --api-token "relay_api_token_demo_01"
+
+# 2. 通过 ISecretStore 写入凭据（严禁写入 config.json）
+printf '%s' 'sec_demo_agent_secret_0123456789' | dotrack mirror auth set agent-secret -a dev-box-01 --token-stdin
+printf '%s' 'tok_demo_caller_token_0123456789' | dotrack mirror auth set caller-token -a dev-box-01 --token-stdin
+printf '%s' 'relay_api_token_demo_01'          | dotrack mirror auth set relay-api-token --token-stdin
+
+# 3. 环境 A 启动出站 Agent
+dotrack mirror agent -r http://127.0.0.1:8080 -a dev-box-01 --workdir /workspace
+
+# 4. 环境 B 查询、探测与透明执行远端命令
+dotrack mirror targets -r http://127.0.0.1:8080
+dotrack mirror ping dev-box-01 -r http://127.0.0.1:8080
+dotrack mirror exec -r http://127.0.0.1:8080 -t dev-box-01 -- git status --short
+```
+
+完整操作步骤、生产三模式（直连 TLS / Nginx & Caddy 反代 / 多架构 Docker）、离线镜像源下载兜底、凭据优先级与退出码表请见 [docs/guides/mirror-usage.md](docs/guides/mirror-usage.md)。
+
+## 构建与测试
+
+```bash
+# Go 中继测试与 5 平台二进制打包
+(cd relays/mirror-relay && go vet ./... && go test -race -count=1 ./...)
+bash scripts/build-relay.sh --version 0.1.0 --output ./artifacts/relay-dist
+
+# 若 DotRack.Sdk 0.0.2 尚未发布至 NuGet.org，先从同级 ../dotrack 生成本地 feed
+bash ../dotrack/scripts/pack-release.sh --skip-tests --output ./artifacts/dotrack-feed
+
+# .NET 双目标（net8.0 + net10.0）构建、全量测试与插件打包
+dotnet build DotRack.Mirror.sln -c Release -p:RestoreAdditionalProjectSources="$(pwd)/artifacts/dotrack-feed"
+dotnet test DotRack.Mirror.sln -c Release --no-build
+bash scripts/pack-plugins.sh --output ./artifacts/packages
+```
+
+## 文档导航
+
+- 使用与运维指南：[docs/guides/mirror-usage.md](docs/guides/mirror-usage.md)
+- 跨语言线协议规范：[protocol/mirror-v1/SPEC.md](protocol/mirror-v1/SPEC.md)
+- 阶段 1 意图与计划：[docs/intent/20261217-mirror-mvp.md](docs/intent/20261217-mirror-mvp.md)、[docs/plan/20261217-mirror-mvp.md](docs/plan/20261217-mirror-mvp.md)
+
 ## 分阶段演进路线
 
 每个阶段按 SpecFlow 独立记录与验收：
 
-1. **阶段 1（`mirror-mvp`，规划中）**：[docs/intent/20261217-mirror-mvp.md](docs/intent/20261217-mirror-mvp.md)
-   - 跨语言 `mirror-v1` 二进制帧复用协议与共享测试夹具；
-   - Go 多平台中继 `mirror-relay`（公网 TLS/反代 + 局域网 HTTP、Docker 镜像、GitHub Releases 多平台发布）；
-   - `DotRack.Plugin.Mirror` 插件（顶层命令 `mirror`：`agent` / `exec` / `relay` / `targets` / `ping`），支持按需下载并运行对应平台中继可执行文件、非交互命令流式镜像（`stdin`/`stdout`/`stderr` 原始字节流、`Ctrl+C` 远端进程树终止、`--output json`、精确退出码）与轻量预共享凭据过渡鉴权。
+1. **阶段 1（`mirror-mvp`，已实现）**：[docs/intent/20261217-mirror-mvp.md](docs/intent/20261217-mirror-mvp.md)
+   - 跨语言 `mirror-v1` 8 字节大端二进制帧协议与 Go/.NET 共享夹具契约测试；
+   - Go 轻量多平台中继 `mirror-relay`（直连 TLS / `--trusted-proxy` / `--allow-insecure-http` 三模式、`agents.json` SHA-256 哈希存储与 CLI、多架构 `Dockerfile`、5 平台单二进制 + `checksums.txt`）；
+   - `DotRack.Plugin.Mirror` 双目标插件（`mirror relay` / `auth` / `agent` / `targets` / `ping` / `exec`），支持按需下载并强校验中继二进制、非交互二进制流式执行、`Ctrl+C` 远端进程树中止、双向滑动窗口背压、`--output json`、精确退出码传播、A 端 fail-closed `callerToken` 校验与 `0600` 本地审计日志。
 2. **阶段 2（`mirror-device-auth`，待排期）**：
    - 零信任双端设备鉴权：设备标识、Ed25519 密钥对生成、首次短确认码配对、用户目录可信设备库持久化（纳入可信列表后免反复确认、支持在线/离线即时撤销）。
-3. **阶段 3（后续增强，待排期）**：
+3. **阶段 3（后续增强，规划中）**：
    - 远端命令策略/受限白名单模式、能力声明与发现、本地命令映射/透传、可选端到端加密（E2EE）与后台 detach 任务等。

@@ -1,0 +1,70 @@
+package v1
+
+import (
+	"encoding/json"
+	"net/http"
+	"regexp"
+)
+
+const AgentIDPattern = `^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`
+
+var AgentIDRegex = regexp.MustCompile(AgentIDPattern)
+
+func IsValidAgentID(id string) bool {
+	return AgentIDRegex.MatchString(id)
+}
+
+func IsValidSignal(signal string) bool {
+	switch signal {
+	case "SIGINT", "SIGTERM", "SIGKILL":
+		return true
+	default:
+		return false
+	}
+}
+
+type ErrorCode string
+
+const (
+	CodeAuthFailed         ErrorCode = "auth_failed"
+	CodeCallerAuthFailed   ErrorCode = "caller_auth_failed"
+	CodeAgentOffline       ErrorCode = "agent_offline"
+	CodeInvalidAgentID     ErrorCode = "invalid_agent_id"
+	CodeInvalidRequest     ErrorCode = "invalid_request"
+	CodeMaxStreamsReached  ErrorCode = "max_streams_reached"
+	CodeExecStartFailed    ErrorCode = "exec_start_failed"
+	CodeStreamOverflow     ErrorCode = "stream_overflow"
+	CodeTunnelDisconnected ErrorCode = "tunnel_disconnected"
+	CodeUnauthorized       ErrorCode = "unauthorized"
+	CodeInternalError      ErrorCode = "internal_error"
+)
+
+func AllErrorCodes() []ErrorCode {
+	return []ErrorCode{
+		CodeAuthFailed,
+		CodeCallerAuthFailed,
+		CodeAgentOffline,
+		CodeInvalidAgentID,
+		CodeInvalidRequest,
+		CodeMaxStreamsReached,
+		CodeExecStartFailed,
+		CodeStreamOverflow,
+		CodeTunnelDisconnected,
+		CodeUnauthorized,
+		CodeInternalError,
+	}
+}
+
+type ErrorResponse struct {
+	Code    ErrorCode `json:"code"`
+	Message string    `json:"message"`
+}
+
+func WriteJSONError(w http.ResponseWriter, status int, code ErrorCode, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(ErrorResponse{
+		Code:    code,
+		Message: message,
+	})
+}

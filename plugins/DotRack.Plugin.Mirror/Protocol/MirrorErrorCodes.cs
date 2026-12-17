@@ -1,0 +1,73 @@
+namespace DotRack.Plugin.Mirror.Protocol;
+
+/// <summary>
+/// Canonical protocol and codec error codes defined by <c>mirror-v1</c>.
+/// </summary>
+public static class MirrorErrorCodes
+{
+    /// <summary>Agent authentication with the relay failed.</summary>
+    public const string AuthFailed = "auth_failed";
+
+    /// <summary>Caller token verification failed on the target agent.</summary>
+    public const string CallerAuthFailed = "caller_auth_failed";
+
+    /// <summary>Target agent is not currently connected to the relay.</summary>
+    public const string AgentOffline = "agent_offline";
+
+    /// <summary>Agent identifier failed syntax validation.</summary>
+    public const string InvalidAgentId = "invalid_agent_id";
+
+    /// <summary>Request payload or protocol sequence is invalid.</summary>
+    public const string InvalidRequest = "invalid_request";
+
+    /// <summary>Target agent or tunnel reached its concurrent stream limit.</summary>
+    public const string MaxStreamsReached = "max_streams_reached";
+
+    /// <summary>Agent failed to start the requested remote process.</summary>
+    public const string ExecStartFailed = "exec_start_failed";
+
+    /// <summary>Stream flow-control window or inbox limit was exceeded.</summary>
+    public const string StreamOverflow = "stream_overflow";
+
+    /// <summary>Relay or agent tunnel disconnected unexpectedly.</summary>
+    public const string TunnelDisconnected = "tunnel_disconnected";
+
+    /// <summary>HTTP API bearer authentication failed.</summary>
+    public const string Unauthorized = "unauthorized";
+
+    /// <summary>Unexpected internal error.</summary>
+    public const string InternalError = "internal_error";
+
+    /// <summary>Wire frame is shorter than the 8-byte fixed header.</summary>
+    public const string FrameTooShort = "frame_too_short";
+
+    /// <summary>Wire frame carries an unsupported protocol version.</summary>
+    public const string UnsupportedVersion = "unsupported_version";
+
+    /// <summary>Wire frame carries an unknown frame type identifier.</summary>
+    public const string UnknownFrameType = "unknown_frame_type";
+
+    /// <summary>Wire frame exceeds <see cref="MirrorProtocolConstants.MaxWsMessageSize"/>.</summary>
+    public const string FrameTooLarge = "frame_too_large";
+
+    /// <summary>Relay endpoint could not be reached or timed out.</summary>
+    public const string RelayUnreachable = "relay_unreachable";
+
+    /// <summary>
+    /// All standard runtime error codes specified in <c>protocol/mirror-v1/SPEC.md</c> Section 5.
+    /// </summary>
+    public static IReadOnlyList<string> StandardErrorCodes { get; } =
+    [
+        AuthFailed,
+        CallerAuthFailed,
+        AgentOffline,
+        InvalidAgentId,
+        InvalidRequest,
+        MaxStreamsReached,
+        ExecStartFailed,
+        StreamOverflow,
+        TunnelDisconnected,
+        Unauthorized,
+        InternalError,
+    ];
+}

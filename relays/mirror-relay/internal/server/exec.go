@@ -1,0 +1,347 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/coder/websocket"
+
+	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/registry"
+	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
+)
+
+func (s *RelayServer) handleExec(w http.ResponseWriter, req *http.Request) {
+	conn, err := websocket.Accept(w, req, &websocket.AcceptOptions{
+		InsecureSkipVerify: true,
+	})
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(v1.MaxWSMessageSize)
+
+	var callerWriteMu sync.Mutex
+	writeCaller := func(ctx context.Context, raw []byte) error {
+		callerWriteMu.Lock()
+		defer callerWriteMu.Unlock()
+		writeCtx, cancel := context.WithTimeout(ctx, s.cfg.HeartbeatTimeout)
+		defer cancel()
+		return conn.Write(writeCtx, websocket.MessageBinary, raw)
+	}
+	sendResetAndClose := func(streamID uint32, code v1.ErrorCode, reason string) {
+		if resetBytes, encErr := v1.EncodeJSONFrame(v1.FrameStreamReset, streamID, v1.FlagFin, v1.StreamResetPayload{
+			Code:   string(code),
+			Reason: reason,
+		}); encErr == nil {
+			_ = writeCaller(req.Context(), resetBytes)
+		}
+		_ = conn.Close(websocket.StatusNormalClosure, string(code))
+	}
+
+	firstCtx, cancelFirst := context.WithTimeout(req.Context(), s.cfg.HeartbeatTimeout)
+	msgType, rawFirst, err := conn.Read(firstCtx)
+	cancelFirst()
+	if err != nil || msgType != websocket.MessageBinary {
+		sendResetAndClose(0, v1.CodeInvalidRequest, "Expected binary mirror-v1 initial frame")
+		return
+	}
+
+	firstFrame, err := v1.DecodeFrame(rawFirst)
+	if err != nil {
+		sendResetAndClose(0, v1.CodeInvalidRequest, "Invalid mirror-v1 frame")
+		return
+	}
+
+	queryAgentID := strings.TrimSpace(req.URL.Query().Get("agent"))
+
+	switch firstFrame.Type {
+	case v1.FramePing:
+		if firstFrame.StreamID != 0 {
+			sendResetAndClose(firstFrame.StreamID, v1.CodeInvalidRequest, "PING frame must use streamId 0")
+			return
+		}
+		s.handleExecPing(req.Context(), conn, writeCaller, sendResetAndClose, firstFrame, queryAgentID)
+
+	case v1.FrameExecOpen:
+		if firstFrame.StreamID == 0 {
+			sendResetAndClose(0, v1.CodeInvalidRequest, "EXEC_OPEN frame must use streamId >= 1")
+			return
+		}
+		s.handleExecOpen(req.Context(), conn, writeCaller, sendResetAndClose, firstFrame, queryAgentID)
+
+	default:
+		sendResetAndClose(firstFrame.StreamID, v1.CodeInvalidRequest, "Initial /exec/v1 frame must be EXEC_OPEN or PING")
+	}
+}
+
+func (s *RelayServer) handleExecPing(
+	ctx context.Context,
+	conn *websocket.Conn,
+	writeCaller func(context.Context, []byte) error,
+	sendResetAndClose func(uint32, v1.ErrorCode, string),
+	firstFrame v1.Frame,
+	queryAgentID string,
+) {
+	var probeReq v1.PingProbePayload
+	if len(firstFrame.Payload) > 0 {
+		trimmed := strings.TrimSpace(string(firstFrame.Payload))
+		if strings.HasPrefix(trimmed, "{") {
+			if err := json.Unmarshal(firstFrame.Payload, &probeReq); err != nil {
+				sendResetAndClose(0, v1.CodeInvalidRequest, "Malformed PING JSON payload")
+				return
+			}
+		}
+	}
+
+	agentID := strings.TrimSpace(probeReq.AgentID)
+	if agentID == "" {
+		agentID = queryAgentID
+	} else if queryAgentID != "" && agentID != queryAgentID {
+		sendResetAndClose(0, v1.CodeInvalidRequest, "Query agent does not match PING payload agentId")
+		return
+	}
+
+	if !v1.IsValidAgentID(agentID) {
+		sendResetAndClose(0, v1.CodeInvalidAgentID, "Invalid agentId")
+		return
+	}
+
+	sess := s.registry.Get(agentID)
+	if sess == nil {
+		sendResetAndClose(0, v1.CodeAgentOffline, "Target agent is not connected")
+		return
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, s.cfg.HeartbeatTimeout)
+	rtt, err := sess.Probe(probeCtx)
+	cancel()
+	if err != nil {
+		if errors.Is(err, registry.ErrAgentOffline) {
+			sendResetAndClose(0, v1.CodeAgentOffline, "Target agent disconnected")
+			return
+		}
+		sendResetAndClose(0, v1.CodeTunnelDisconnected, "Agent probe timed out")
+		return
+	}
+
+	pongBytes, err := v1.EncodeJSONFrame(v1.FramePong, 0, v1.FlagFin, v1.PongProbePayload{
+		AgentID:     agentID,
+		AgentOnline: true,
+		Generation:  sess.Generation,
+		RelayRttMs:  rtt.Milliseconds(),
+		ClientTsMs:  probeReq.ClientTsMs,
+	})
+	if err != nil {
+		sendResetAndClose(0, v1.CodeInternalError, "Failed to encode PONG")
+		return
+	}
+	_ = writeCaller(ctx, pongBytes)
+	_ = conn.Close(websocket.StatusNormalClosure, "pong")
+}
+
+func (s *RelayServer) handleExecOpen(
+	ctx context.Context,
+	conn *websocket.Conn,
+	writeCaller func(context.Context, []byte) error,
+	sendResetAndClose func(uint32, v1.ErrorCode, string),
+	firstFrame v1.Frame,
+	queryAgentID string,
+) {
+	callerStreamID := firstFrame.StreamID
+
+	// Decode only routing/validation fields; callerToken is strictly opaque to
+	// the relay and must never be logged, inspected, or persisted.
+	openPayload, err := v1.DecodeJSONPayload[v1.ExecOpenPayload](firstFrame)
+	if err != nil {
+		sendResetAndClose(callerStreamID, v1.CodeInvalidRequest, "Malformed EXEC_OPEN payload")
+		return
+	}
+
+	agentID := strings.TrimSpace(openPayload.AgentID)
+	usedQueryFallback := false
+	if agentID == "" {
+		agentID = queryAgentID
+		usedQueryFallback = true
+	} else if queryAgentID != "" && agentID != queryAgentID {
+		sendResetAndClose(callerStreamID, v1.CodeInvalidRequest, "Query agent does not match EXEC_OPEN agentId")
+		return
+	}
+
+	if !v1.IsValidAgentID(agentID) {
+		sendResetAndClose(callerStreamID, v1.CodeInvalidAgentID, "Invalid agentId")
+		return
+	}
+	if len(openPayload.Argv) == 0 || strings.TrimSpace(openPayload.Argv[0]) == "" {
+		sendResetAndClose(callerStreamID, v1.CodeInvalidRequest, "EXEC_OPEN argv must be non-empty")
+		return
+	}
+
+	sess := s.registry.Get(agentID)
+	if sess == nil {
+		sendResetAndClose(callerStreamID, v1.CodeAgentOffline, "Target agent is not connected")
+		return
+	}
+
+	stream, err := sess.OpenStream()
+	if err != nil {
+		switch {
+		case errors.Is(err, registry.ErrMaxStreamsReached):
+			sendResetAndClose(callerStreamID, v1.CodeMaxStreamsReached, "Maximum concurrent streams reached")
+		case errors.Is(err, registry.ErrAgentOffline):
+			sendResetAndClose(callerStreamID, v1.CodeAgentOffline, "Target agent is not connected")
+		default:
+			sendResetAndClose(callerStreamID, v1.CodeInternalError, "Failed to open tunnel stream")
+		}
+		return
+	}
+
+	var remoteEnded atomic.Bool
+	var sentResetToAgent atomic.Bool
+	defer func() {
+		if !remoteEnded.Load() && !sentResetToAgent.Load() {
+			stream.TrySendReset(string(v1.CodeTunnelDisconnected), "Caller disconnected")
+		}
+		stream.Close()
+	}()
+
+	var openFrameBytes []byte
+	if usedQueryFallback {
+		openPayload.AgentID = agentID
+		openFrameBytes, err = v1.EncodeJSONFrame(v1.FrameExecOpen, stream.ID, firstFrame.Flags, openPayload)
+	} else {
+		// Forward original payload bytes untouched so callerToken and any
+		// forward-compatible fields pass through intact.
+		openFrameBytes, err = v1.EncodeFrame(v1.FrameExecOpen, stream.ID, firstFrame.Flags, firstFrame.Payload)
+	}
+	if err != nil {
+		sendResetAndClose(callerStreamID, v1.CodeInternalError, "Failed to encode EXEC_OPEN")
+		return
+	}
+	if err := stream.SendData(ctx, openFrameBytes); err != nil {
+		sendResetAndClose(callerStreamID, v1.CodeAgentOffline, "Target agent disconnected")
+		return
+	}
+
+	slog.Debug("exec stream opened",
+		"agentId", agentID,
+		"requestId", openPayload.RequestID,
+		"tunnelStreamId", stream.ID,
+		"generation", sess.Generation,
+	)
+
+	bridgeCtx, cancelBridge := context.WithCancel(ctx)
+	defer cancelBridge()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	// Tunnel (Agent A) -> Caller (B)
+	go func() {
+		defer wg.Done()
+		defer cancelBridge()
+
+		for {
+			msg, err := stream.Next(bridgeCtx)
+			if err != nil {
+				if !remoteEnded.Load() && errors.Is(err, registry.ErrStreamClosed) {
+					sendResetAndClose(callerStreamID, v1.CodeTunnelDisconnected, "Tunnel stream closed")
+				}
+				return
+			}
+
+			if msg.Type == v1.FrameStreamReset {
+				remoteEnded.Store(true)
+				stream.Close()
+				reset := v1.StreamResetPayload{
+					Code:   string(v1.CodeInternalError),
+					Reason: "Stream reset",
+				}
+				if msg.Reset != nil {
+					reset = *msg.Reset
+				}
+				if rawReset, encErr := v1.EncodeJSONFrame(v1.FrameStreamReset, callerStreamID, v1.FlagFin, reset); encErr == nil {
+					_ = writeCaller(ctx, rawReset)
+				}
+				_ = conn.Close(websocket.StatusNormalClosure, reset.Code)
+				return
+			}
+
+			outBytes, encErr := v1.EncodeFrame(msg.Type, callerStreamID, msg.Flags, msg.Payload)
+			if encErr != nil {
+				return
+			}
+			if writeErr := writeCaller(bridgeCtx, outBytes); writeErr != nil {
+				return
+			}
+			if msg.Type == v1.FrameExecExit {
+				remoteEnded.Store(true)
+				stream.Close()
+				_ = conn.Close(websocket.StatusNormalClosure, "exec_exit")
+				return
+			}
+		}
+	}()
+
+	// Caller (B) -> Tunnel (Agent A)
+	go func() {
+		defer wg.Done()
+		defer cancelBridge()
+
+		for {
+			mt, raw, readErr := conn.Read(bridgeCtx)
+			if readErr != nil {
+				return
+			}
+			if mt != websocket.MessageBinary {
+				continue
+			}
+			frame, decErr := v1.DecodeFrame(raw)
+			if decErr != nil {
+				sendResetAndClose(callerStreamID, v1.CodeInvalidRequest, "Invalid mirror-v1 frame")
+				return
+			}
+
+			switch frame.Type {
+			case v1.FramePing:
+				if frame.StreamID == 0 {
+					if pongBytes, encErr := v1.EncodeFrame(v1.FramePong, 0, v1.FlagFin, frame.Payload); encErr == nil {
+						_ = writeCaller(bridgeCtx, pongBytes)
+					}
+				}
+
+			case v1.FrameStdinData:
+				if err := stream.SendFrame(bridgeCtx, v1.FrameStdinData, frame.Flags, frame.Payload); err != nil {
+					return
+				}
+
+			case v1.FrameExecSignal:
+				// EXEC_SIGNAL uses control priority in StreamHandle.SendFrame.
+				if err := stream.SendFrame(bridgeCtx, v1.FrameExecSignal, frame.Flags, frame.Payload); err != nil {
+					return
+				}
+
+			case v1.FrameStreamWindow:
+				// STREAM_WINDOW uses control priority in StreamHandle.SendFrame.
+				if err := stream.SendFrame(bridgeCtx, v1.FrameStreamWindow, frame.Flags, frame.Payload); err != nil {
+					return
+				}
+
+			case v1.FrameStreamReset:
+				sentResetToAgent.Store(true)
+				_ = stream.SendFrame(bridgeCtx, v1.FrameStreamReset, v1.FlagFin, frame.Payload)
+				return
+
+			default:
+				sendResetAndClose(callerStreamID, v1.CodeInvalidRequest, "Unsupported frame type on /exec/v1")
+				return
+			}
+		}
+	}()
+
+	wg.Wait()
+}

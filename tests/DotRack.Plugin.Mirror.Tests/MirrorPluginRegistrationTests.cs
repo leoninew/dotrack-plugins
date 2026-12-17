@@ -1,0 +1,83 @@
+using System.Reflection;
+using DotRack.Abstractions.Commands;
+using DotRack.Abstractions.Host;
+using DotRack.Abstractions.Plugins;
+using DotRack.Plugin.Mirror.Agent;
+using DotRack.Plugin.Mirror.Commands;
+using DotRack.Plugin.Mirror.Exec;
+using DotRack.Plugin.Mirror.Protocol;
+using DotRack.Plugin.Mirror.Relay;
+using DotRack.Plugin.Mirror.Security;
+using DotRack.Plugin.Mirror.Tests.TestHelpers;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+
+namespace DotRack.Plugin.Mirror.Tests;
+
+public sealed class MirrorPluginRegistrationTests
+{
+    [Fact]
+    public void MirrorPlugin_Configure_RegistersExpectedCommandsAndServicesWithoutBuildingProvider()
+    {
+        var builder = new RecordingPluginBuilder();
+        var plugin = new MirrorPlugin();
+
+        plugin.Configure(builder);
+
+        Assert.Contains(typeof(MirrorRootCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorRelayCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorRelayDownloadCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorRelayPathCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorRelayStartCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorRelayStatusCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorAuthCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorAuthSetCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorAuthShowCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorAuthClearCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorTargetsCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorPingCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorAgentCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorExecCommand), builder.RegisteredCommands);
+
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(IEnvironmentVariableProvider));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorCredentialResolver));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(HttpClient));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(IRelayBinaryManager));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(IRelayProcessRunner));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(IRelayHttpClient));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(IMirrorWebSocketConnector));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorAgentRunner));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorExecRunner));
+    }
+
+    private sealed class RecordingPluginBuilder : IPluginBuilder
+    {
+        public List<Type> RegisteredCommands { get; } = [];
+
+        public IConfiguration Configuration { get; } = new InMemoryConfiguration();
+
+        public IServiceCollection Services { get; } = new FakeServiceCollection();
+
+        public IHostMetadata Host { get; } = new FakeHostMetadata();
+
+        public IHostPaths Paths { get; } = new FakeHostPaths(Path.GetTempPath());
+
+        public IPluginBuilder AddCommand<TCommand>()
+            where TCommand : class, ICommand
+        {
+            RegisteredCommands.Add(typeof(TCommand));
+            return this;
+        }
+
+        public IPluginBuilder AddCommand(Type commandType)
+        {
+            RegisteredCommands.Add(commandType);
+            return this;
+        }
+
+        public IPluginBuilder AddCommandsFromAssembly(Assembly assembly) => this;
+
+        public IPluginBuilder AddCommand(string name, Action<ICommandBuilder> configure) => this;
+    }
+}
