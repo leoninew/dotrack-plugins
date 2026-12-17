@@ -1,0 +1,202 @@
+{
+  "constants": {
+    "e2eeAadPrefix": "dotrack-mirror-v1:frame",
+    "e2eeAlgorithm": "x25519-aes256gcm",
+    "e2eeInfoA2C": "dotrack-mirror-v1:e2ee:a2c",
+    "e2eeInfoC2A": "dotrack-mirror-v1:e2ee:c2a",
+    "e2eeMaxPlaintextLen": 65512,
+    "e2eeOverheadBytes": 24,
+    "e2eeSaltPrefix": "dotrack-mirror-v1:e2ee-salt"
+  },
+  "description": "Stage 3 (mirror-stage3) cross-language contract fixtures: RFC 7748 X25519 + HKDF-SHA256 + AES-256-GCM E2EE, capabilities AUTH_HELLO, and JOB_CONTROL (18..19) frames.",
+  "e2eeVector": {
+    "a2cBaseIvHex": "383ea98d6dca3fc1d218695c",
+    "a2cKeyHex": "7602d56a62700a7d1112e8ac99d09c0ad4926e1c9674fc6ba1028d294429a67f",
+    "agentPrivateKeyBase64Url": "XasIfmJKikt54X-Lg4AO5m87sSkmGLb9HC-LJ_-I4Os",
+    "agentPrivateKeyHex": "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
+    "agentPublicKeyBase64Url": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+    "agentPublicKeyHex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+    "c2aBaseIvHex": "843bd75896afd5fecc95bbf1",
+    "c2aKeyHex": "519cf795bea99d5ebc2d8efba6b58edf0a7de6e4839b3e6a746059716fbcafc2",
+    "clientPrivateKeyBase64Url": "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo",
+    "clientPrivateKeyHex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+    "clientPublicKeyBase64Url": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+    "clientPublicKeyHex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+    "encryptedFrames": [
+      {
+        "aadHex": "646f747261636b2d6d6972726f722d76313a6672616d65011600070000000000000000",
+        "direction": "c2a",
+        "encryptedPayloadHex": "000000000000000065a74907b056bfb1e9b1e2fe93346fda05403c589c7a6128",
+        "flags": 7,
+        "headerHex": "0116000000010007",
+        "name": "stdin_encrypted_binary_fin",
+        "nonceHex": "923bd75896afd5fecc95bbf1",
+        "plaintextHex": "0068656c6c6fff0a",
+        "seq": 0,
+        "streamId": 1,
+        "type": 22,
+        "version": 1,
+        "wireHex": "0116000000010007000000000000000065a74907b056bfb1e9b1e2fe93346fda05403c589c7a6128"
+      },
+      {
+        "aadHex": "646f747261636b2d6d6972726f722d76313a6672616d65011700060000000000000000",
+        "direction": "a2c",
+        "encryptedPayloadHex": "000000000000000099503021943d3554f8caa121ecb5a58c077f27dd8c05e3dc72b1b60fc1f1ea7ebd35d196c4fccdb4",
+        "flags": 6,
+        "headerHex": "0117000000050006",
+        "name": "stdout_encrypted_chunk_0",
+        "nonceHex": "2f3ea98d6dca3fc1d218695c",
+        "plaintextHex": "7374616765332d656e637279707465642d7374646f75740a",
+        "seq": 0,
+        "streamId": 5,
+        "type": 23,
+        "version": 1,
+        "wireHex": "0117000000050006000000000000000099503021943d3554f8caa121ecb5a58c077f27dd8c05e3dc72b1b60fc1f1ea7ebd35d196c4fccdb4"
+      },
+      {
+        "aadHex": "646f747261636b2d6d6972726f722d76313a6672616d65011700070000000000000001",
+        "direction": "a2c",
+        "encryptedPayloadHex": "00000000000000011b3b0f150d8ded5847827eb757ed9880",
+        "flags": 7,
+        "headerHex": "0117000000050007",
+        "name": "stdout_encrypted_empty_fin_1",
+        "nonceHex": "2f3ea98d6dca3fc1d218695d",
+        "plaintextHex": "",
+        "seq": 1,
+        "streamId": 5,
+        "type": 23,
+        "version": 1,
+        "wireHex": "011700000005000700000000000000011b3b0f150d8ded5847827eb757ed9880"
+      },
+      {
+        "aadHex": "646f747261636b2d6d6972726f722d76313a6672616d65011800070000000000000000",
+        "direction": "a2c",
+        "encryptedPayloadHex": "0000000000000000c344dcfed480c78c73b3fde79458d57b7e9ebf58d393e0218ddde8e0ccb286",
+        "flags": 7,
+        "headerHex": "0118000000050007",
+        "name": "stderr_encrypted_chunk_0_fin",
+        "nonceHex": "203ea98d6dca3fc1d218695c",
+        "plaintextHex": "7374646572722d7761726e696e670a",
+        "seq": 0,
+        "streamId": 5,
+        "type": 24,
+        "version": 1,
+        "wireHex": "01180000000500070000000000000000c344dcfed480c78c73b3fde79458d57b7e9ebf58d393e0218ddde8e0ccb286"
+      }
+    ],
+    "requestId": "req_stage3_e2ee_01",
+    "saltHex": "7342406d105f540c1b932871e4a8c2bf8911e8b211e4b90db2790bb1cf47d108",
+    "sharedSecretHex": "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+  },
+  "flags": {
+    "encrypted": 4
+  },
+  "jsonSamples": [
+    {
+      "flags": 1,
+      "headerHex": "0101000000000001",
+      "name": "auth_hello_with_capabilities",
+      "payload": {
+        "agentId": "build-linux-01",
+        "agentSecret": "sec_fixture_secret_0123456789",
+        "agentVersion": "0.1.0",
+        "arch": "amd64",
+        "capabilities": {
+          "allowShell": false,
+          "allowedCommands": [
+            "git",
+            "dotnet"
+          ],
+          "exposedTools": [
+            {
+              "available": true,
+              "name": "git",
+              "path": "/usr/bin/git"
+            },
+            {
+              "available": true,
+              "name": "dotnet",
+              "path": "/usr/bin/dotnet"
+            }
+          ],
+          "policyMode": "allowlist",
+          "requireE2EE": false,
+          "supportsDetach": true,
+          "supportsE2EE": true
+        },
+        "hostname": "builder-01",
+        "os": "linux",
+        "protocolVersion": 1,
+        "tags": [
+          "linux",
+          "gpu",
+          "dotnet"
+        ],
+        "workDir": "/workspace"
+      },
+      "streamId": 0,
+      "type": 1,
+      "version": 1
+    },
+    {
+      "flags": 1,
+      "headerHex": "0112000000000001",
+      "name": "job_control_request",
+      "payload": {
+        "action": "logs",
+        "agentId": "build-linux-01",
+        "clientDeviceId": "dev-0123456789abcdef",
+        "deviceAuthToken": "mdt_sample_token_value",
+        "jobId": "job_a1b2c3d4e5f60708",
+        "requestId": "rpc_0123456789abcdef",
+        "tailBytes": 65536
+      },
+      "streamId": 0,
+      "type": 18,
+      "version": 1
+    },
+    {
+      "flags": 1,
+      "headerHex": "0113000000000001",
+      "name": "job_control_result",
+      "payload": {
+        "job": {
+          "agentId": "build-linux-01",
+          "argv": [
+            "dotnet",
+            "test"
+          ],
+          "clientDeviceId": "dev-0123456789abcdef",
+          "completedAt": "2026-12-17T06:00:12Z",
+          "cwd": "/workspace",
+          "durationMs": 12000,
+          "exitCode": 0,
+          "grantId": "grt_0123456789abcdef01234567",
+          "jobId": "job_a1b2c3d4e5f60708",
+          "pid": 4321,
+          "shell": false,
+          "startedAt": "2026-12-17T06:00:00Z",
+          "status": "completed"
+        },
+        "ok": true,
+        "requestId": "rpc_0123456789abcdef",
+        "stderr": "",
+        "stdout": "Passed! 54/54\n",
+        "truncated": false
+      },
+      "streamId": 0,
+      "type": 19,
+      "version": 1
+    }
+  ],
+  "stage3ErrorCodes": [
+    "policy_denied",
+    "e2ee_required",
+    "e2ee_handshake_failed",
+    "job_not_found"
+  ],
+  "stage3FrameTypes": {
+    "jobControl": 18,
+    "jobControlResult": 19
+  }
+}

@@ -44,6 +44,12 @@ public enum MirrorFrameType : byte
     /// <summary>Device auth exchange result from agent to relay (<c>StreamID = 0</c>).</summary>
     DeviceAuthExchangeResult = 17,
 
+    /// <summary>Detached job control RPC from relay to agent (<c>StreamID = 0</c>).</summary>
+    JobControl = 18,
+
+    /// <summary>Detached job control result from agent to relay (<c>StreamID = 0</c>).</summary>
+    JobControlResult = 19,
+
     /// <summary>Open remote command execution stream (<c>StreamID >= 1</c>).</summary>
     ExecOpen = 20,
 
@@ -95,6 +101,8 @@ public static class MirrorFrameTypeExtensions
         (byte)MirrorFrameType.DeviceAuthChallengeResult => true,
         (byte)MirrorFrameType.DeviceAuthExchange => true,
         (byte)MirrorFrameType.DeviceAuthExchangeResult => true,
+        (byte)MirrorFrameType.JobControl => true,
+        (byte)MirrorFrameType.JobControlResult => true,
         (byte)MirrorFrameType.ExecOpen => true,
         (byte)MirrorFrameType.ExecStarted => true,
         (byte)MirrorFrameType.StdinData => true,
@@ -131,6 +139,8 @@ public static class MirrorFrameTypeExtensions
         MirrorFrameType.DeviceAuthChallengeResult => true,
         MirrorFrameType.DeviceAuthExchange => true,
         MirrorFrameType.DeviceAuthExchangeResult => true,
+        MirrorFrameType.JobControl => true,
+        MirrorFrameType.JobControlResult => true,
         MirrorFrameType.ExecSignal => true,
         MirrorFrameType.StreamWindow => true,
         MirrorFrameType.StreamReset => true,

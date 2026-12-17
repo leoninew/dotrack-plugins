@@ -13,6 +13,7 @@ public sealed class ProtocolFixtureContractTests
 {
     private static readonly JsonDocument FixtureDocument = LoadFixtureDocument("frames.json");
     private static readonly JsonDocument DeviceAuthFixtureDocument = LoadFixtureDocument("device_auth.json");
+    private static readonly JsonDocument Stage3FixtureDocument = LoadFixtureDocument("stage3.json");
 
     private static JsonDocument LoadFixtureDocument(string fileName)
     {
@@ -54,6 +55,7 @@ public sealed class ProtocolFixtureContractTests
         Assert.Equal((ushort)MirrorFrameFlags.None, flags.GetProperty("none").GetUInt16());
         Assert.Equal((ushort)MirrorFrameFlags.Fin, flags.GetProperty("fin").GetUInt16());
         Assert.Equal((ushort)MirrorFrameFlags.Binary, flags.GetProperty("binary").GetUInt16());
+        Assert.Equal((ushort)MirrorFrameFlags.Encrypted, flags.GetProperty("encrypted").GetUInt16());
 
         var exitCodes = root.GetProperty("exitCodes");
         Assert.Equal(MirrorProtocolConstants.ExitCodeSuccess, exitCodes.GetProperty("success").GetInt32());
@@ -77,6 +79,8 @@ public sealed class ProtocolFixtureContractTests
         Assert.Equal((byte)MirrorFrameType.DeviceAuthChallengeResult, frameTypes.GetProperty("deviceAuthChallengeResult").GetByte());
         Assert.Equal((byte)MirrorFrameType.DeviceAuthExchange, frameTypes.GetProperty("deviceAuthExchange").GetByte());
         Assert.Equal((byte)MirrorFrameType.DeviceAuthExchangeResult, frameTypes.GetProperty("deviceAuthExchangeResult").GetByte());
+        Assert.Equal((byte)MirrorFrameType.JobControl, frameTypes.GetProperty("jobControl").GetByte());
+        Assert.Equal((byte)MirrorFrameType.JobControlResult, frameTypes.GetProperty("jobControlResult").GetByte());
         Assert.Equal((byte)MirrorFrameType.ExecOpen, frameTypes.GetProperty("execOpen").GetByte());
         Assert.Equal((byte)MirrorFrameType.ExecStarted, frameTypes.GetProperty("execStarted").GetByte());
         Assert.Equal((byte)MirrorFrameType.StdinData, frameTypes.GetProperty("stdinData").GetByte());
@@ -223,6 +227,8 @@ public sealed class ProtocolFixtureContractTests
         Assert.True(MirrorFrameType.DeviceAuthChallengeResult.IsControlPriority());
         Assert.True(MirrorFrameType.DeviceAuthExchange.IsControlPriority());
         Assert.True(MirrorFrameType.DeviceAuthExchangeResult.IsControlPriority());
+        Assert.True(MirrorFrameType.JobControl.IsControlPriority());
+        Assert.True(MirrorFrameType.JobControlResult.IsControlPriority());
         Assert.True(MirrorFrameType.ExecSignal.IsControlPriority());
         Assert.True(MirrorFrameType.StreamWindow.IsControlPriority());
         Assert.True(MirrorFrameType.StreamReset.IsControlPriority());
@@ -413,6 +419,250 @@ public sealed class ProtocolFixtureContractTests
         }
     }
 
+    [Fact]
+    public void Stage3Fixture_E2eeRfc7748VectorsAndEncryptedFramesMatchByteForByte()
+    {
+        var root = Stage3FixtureDocument.RootElement;
+
+        var constants = root.GetProperty("constants");
+        Assert.Equal(MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm, constants.GetProperty("e2eeAlgorithm").GetString());
+        Assert.Equal(MirrorProtocolConstants.E2eeFrameOverheadBytes, constants.GetProperty("e2eeOverheadBytes").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.E2eeMaxPlaintextChunkBytes, constants.GetProperty("e2eeMaxPlaintextLen").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.E2eeAadPrefix, constants.GetProperty("e2eeAadPrefix").GetString());
+        Assert.Equal(MirrorProtocolConstants.E2eeSaltPrefix, constants.GetProperty("e2eeSaltPrefix").GetString());
+        Assert.Equal(MirrorProtocolConstants.E2eeInfoC2A, constants.GetProperty("e2eeInfoC2A").GetString());
+        Assert.Equal(MirrorProtocolConstants.E2eeInfoA2C, constants.GetProperty("e2eeInfoA2C").GetString());
+
+        Assert.Equal((ushort)MirrorFrameFlags.Encrypted, root.GetProperty("flags").GetProperty("encrypted").GetUInt16());
+
+        var stage3FrameTypes = root.GetProperty("stage3FrameTypes");
+        Assert.Equal((byte)MirrorFrameType.JobControl, stage3FrameTypes.GetProperty("jobControl").GetByte());
+        Assert.Equal((byte)MirrorFrameType.JobControlResult, stage3FrameTypes.GetProperty("jobControlResult").GetByte());
+
+        foreach (var errCode in root.GetProperty("stage3ErrorCodes").EnumerateArray())
+        {
+            Assert.Contains(errCode.GetString()!, MirrorErrorCodes.StandardErrorCodes);
+        }
+
+        // RFC 7748 deterministic X25519 key derivation + HKDF-SHA256 directional key schedule
+        var vec = root.GetProperty("e2eeVector");
+        var requestId = vec.GetProperty("requestId").GetString()!;
+        var clientPrivHex = vec.GetProperty("clientPrivateKeyHex").GetString()!;
+        var clientPrivB64 = vec.GetProperty("clientPrivateKeyBase64Url").GetString()!;
+        var clientPubHex = vec.GetProperty("clientPublicKeyHex").GetString()!;
+        var clientPubB64 = vec.GetProperty("clientPublicKeyBase64Url").GetString()!;
+        var agentPrivHex = vec.GetProperty("agentPrivateKeyHex").GetString()!;
+        var agentPrivB64 = vec.GetProperty("agentPrivateKeyBase64Url").GetString()!;
+        var agentPubHex = vec.GetProperty("agentPublicKeyHex").GetString()!;
+        var agentPubB64 = vec.GetProperty("agentPublicKeyBase64Url").GetString()!;
+
+        var clientKeyPair = MirrorE2eeSession.FromPrivateKey(Convert.FromHexString(clientPrivHex));
+        var agentKeyPair = MirrorE2eeSession.FromPrivateKey(Convert.FromHexString(agentPrivHex));
+
+        Assert.Equal(clientPrivB64, clientKeyPair.PrivateKeyBase64Url);
+        Assert.Equal(clientPubB64, clientKeyPair.PublicKeyBase64Url);
+        Assert.Equal(clientKeyPair, MirrorE2eeSession.FromPrivateKeyBase64Url(clientPrivB64));
+        Assert.True(Ed25519DeviceCrypto.TryBase64UrlDecode(clientKeyPair.PublicKeyBase64Url, out var clientPubBytes));
+        Assert.Equal(clientPubHex, Convert.ToHexString(clientPubBytes).ToLowerInvariant());
+
+        Assert.Equal(agentPrivB64, agentKeyPair.PrivateKeyBase64Url);
+        Assert.Equal(agentPubB64, agentKeyPair.PublicKeyBase64Url);
+        Assert.Equal(agentKeyPair, MirrorE2eeSession.FromPrivateKeyBase64Url(agentPrivB64));
+        Assert.True(Ed25519DeviceCrypto.TryBase64UrlDecode(agentKeyPair.PublicKeyBase64Url, out var agentPubBytes));
+        Assert.Equal(agentPubHex, Convert.ToHexString(agentPubBytes).ToLowerInvariant());
+
+        var clientDerived = MirrorE2eeSession.DeriveKeys(requestId, clientPrivB64, clientPubB64, agentPubB64, localIsClient: true);
+        var agentDerived = MirrorE2eeSession.DeriveKeys(requestId, agentPrivB64, clientPubB64, agentPubB64, localIsClient: false);
+
+        Assert.Equal(vec.GetProperty("sharedSecretHex").GetString(), Convert.ToHexString(clientDerived.SharedSecret).ToLowerInvariant());
+        Assert.Equal(vec.GetProperty("saltHex").GetString(), Convert.ToHexString(clientDerived.Salt).ToLowerInvariant());
+        Assert.Equal(vec.GetProperty("c2aKeyHex").GetString(), Convert.ToHexString(clientDerived.C2AKey).ToLowerInvariant());
+        Assert.Equal(vec.GetProperty("c2aBaseIvHex").GetString(), Convert.ToHexString(clientDerived.C2ABaseIv).ToLowerInvariant());
+        Assert.Equal(vec.GetProperty("a2cKeyHex").GetString(), Convert.ToHexString(clientDerived.A2CKey).ToLowerInvariant());
+        Assert.Equal(vec.GetProperty("a2cBaseIvHex").GetString(), Convert.ToHexString(clientDerived.A2CBaseIv).ToLowerInvariant());
+
+        Assert.Equal(clientDerived.SharedSecret, agentDerived.SharedSecret);
+        Assert.Equal(clientDerived.Salt, agentDerived.Salt);
+        Assert.Equal(clientDerived.C2AKey, agentDerived.C2AKey);
+        Assert.Equal(clientDerived.C2ABaseIv, agentDerived.C2ABaseIv);
+        Assert.Equal(clientDerived.A2CKey, agentDerived.A2CKey);
+        Assert.Equal(clientDerived.A2CBaseIv, agentDerived.A2CBaseIv);
+
+        // Encrypt & decrypt all 4 fixture frames and assert exact wireHex, aadHex, nonceHex, encryptedPayloadHex
+        using var clientSession = MirrorE2eeSession.CreateForClient(
+            requestId,
+            clientKeyPair,
+            new E2eeHandshakePayload
+            {
+                Algorithm = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm,
+                EphemeralPublicKey = agentKeyPair.PublicKeyBase64Url,
+            });
+        using var agentSession = MirrorE2eeSession.CreateForAgent(
+            requestId,
+            agentKeyPair,
+            new E2eeHandshakePayload
+            {
+                Algorithm = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm,
+                EphemeralPublicKey = clientKeyPair.PublicKeyBase64Url,
+            });
+
+        var encryptedFrames = vec.GetProperty("encryptedFrames").EnumerateArray().ToArray();
+        Assert.Equal(4, encryptedFrames.Length);
+
+        MirrorFrame? firstEncryptedStdoutFrame = null;
+        byte[]? firstEncryptedStdoutWire = null;
+        Span<byte> actualNonce = stackalloc byte[MirrorE2eeSession.NonceSizeBytes];
+        Span<byte> actualAad = stackalloc byte[MirrorE2eeSession.AadSizeBytes];
+
+        foreach (var sample in encryptedFrames)
+        {
+            var direction = sample.GetProperty("direction").GetString()!;
+            var version = sample.GetProperty("version").GetByte();
+            var frameType = (MirrorFrameType)sample.GetProperty("type").GetByte();
+            var streamId = sample.GetProperty("streamId").GetUInt32();
+            var flags = (MirrorFrameFlags)sample.GetProperty("flags").GetUInt16();
+            var seq = sample.GetProperty("seq").GetUInt64();
+            var expectedHeaderHex = sample.GetProperty("headerHex").GetString()!;
+            var expectedAadHex = sample.GetProperty("aadHex").GetString()!;
+            var expectedNonceHex = sample.GetProperty("nonceHex").GetString()!;
+            var expectedEncryptedPayloadHex = sample.GetProperty("encryptedPayloadHex").GetString()!;
+            var expectedWireHex = sample.GetProperty("wireHex").GetString()!;
+            var plaintextHex = sample.GetProperty("plaintextHex").GetString()!;
+            var plaintextBytes = plaintextHex.Length == 0 ? [] : Convert.FromHexString(plaintextHex);
+
+            var baseIv = string.Equals(direction, "c2a", StringComparison.Ordinal)
+                ? clientDerived.C2ABaseIv
+                : clientDerived.A2CBaseIv;
+
+            MirrorE2eeSession.BuildNonce(baseIv, frameType, seq, actualNonce);
+            Assert.Equal(expectedNonceHex, Convert.ToHexString(actualNonce).ToLowerInvariant());
+
+            MirrorE2eeSession.BuildAad(version, frameType, flags, seq, actualAad);
+            Assert.Equal(expectedAadHex, Convert.ToHexString(actualAad).ToLowerInvariant());
+
+            var fin = (flags & MirrorFrameFlags.Fin) != 0;
+            var encryptedFrame = string.Equals(direction, "c2a", StringComparison.Ordinal)
+                ? clientSession.EncryptFrame(frameType, streamId, plaintextBytes, fin)
+                : agentSession.EncryptFrame(frameType, streamId, plaintextBytes, fin);
+
+            Assert.True(encryptedFrame.IsEncrypted);
+            Assert.Equal(flags, encryptedFrame.Flags);
+            Assert.Equal(expectedEncryptedPayloadHex, Convert.ToHexString(encryptedFrame.Payload.Span).ToLowerInvariant());
+
+            var encodedWire = MirrorFrameCodec.Encode(encryptedFrame);
+            Assert.Equal(expectedHeaderHex, Convert.ToHexString(encodedWire.AsSpan(0, MirrorProtocolConstants.HeaderSizeBytes)).ToLowerInvariant());
+            Assert.Equal(expectedWireHex, Convert.ToHexString(encodedWire).ToLowerInvariant());
+
+            var wireDecoded = MirrorFrameCodec.Decode(Convert.FromHexString(expectedWireHex));
+            var decrypted = string.Equals(direction, "c2a", StringComparison.Ordinal)
+                ? agentSession.DecryptFrame(wireDecoded)
+                : clientSession.DecryptFrame(wireDecoded);
+
+            Assert.Equal(plaintextBytes, decrypted);
+
+            if (firstEncryptedStdoutFrame is null && frameType == MirrorFrameType.StdoutData)
+            {
+                firstEncryptedStdoutFrame = wireDecoded;
+                firstEncryptedStdoutWire = encodedWire;
+            }
+        }
+
+        // Negative security assertions: replay, tampered ciphertext, forged FlagFin, plaintext downgrade, low-order key
+        Assert.NotNull(firstEncryptedStdoutFrame);
+        Assert.NotNull(firstEncryptedStdoutWire);
+
+        // 1. Replay of seq=0 after seq=0 & seq=1 already decrypted must fail
+        var replayEx = Assert.Throws<MirrorProtocolException>(() => clientSession.DecryptFrame(firstEncryptedStdoutFrame.Value));
+        Assert.Equal(MirrorErrorCodes.E2eeHandshakeFailed, replayEx.ErrorCode);
+
+        // 2. Tampered ciphertext / tag on a fresh session must fail
+        using var freshClientSession = MirrorE2eeSession.CreateForClient(
+            requestId,
+            clientKeyPair,
+            new E2eeHandshakePayload
+            {
+                Algorithm = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm,
+                EphemeralPublicKey = agentKeyPair.PublicKeyBase64Url,
+            });
+        var tamperedPayload = firstEncryptedStdoutFrame.Value.Payload.ToArray();
+        tamperedPayload[^1] ^= 0xFF;
+        var tamperedFrame = new MirrorFrame(
+            firstEncryptedStdoutFrame.Value.Version,
+            firstEncryptedStdoutFrame.Value.Type,
+            firstEncryptedStdoutFrame.Value.StreamId,
+            firstEncryptedStdoutFrame.Value.Flags,
+            tamperedPayload);
+        var tamperEx = Assert.Throws<MirrorProtocolException>(() => freshClientSession.DecryptFrame(tamperedFrame));
+        Assert.Equal(MirrorErrorCodes.E2eeHandshakeFailed, tamperEx.ErrorCode);
+
+        // 3. Forged FlagFin (covered by AAD) must fail
+        var forgedFinFrame = new MirrorFrame(
+            firstEncryptedStdoutFrame.Value.Version,
+            firstEncryptedStdoutFrame.Value.Type,
+            firstEncryptedStdoutFrame.Value.StreamId,
+            firstEncryptedStdoutFrame.Value.Flags ^ MirrorFrameFlags.Fin,
+            firstEncryptedStdoutFrame.Value.Payload);
+        var forgedFinEx = Assert.Throws<MirrorProtocolException>(() => freshClientSession.DecryptFrame(forgedFinFrame));
+        Assert.Equal(MirrorErrorCodes.E2eeHandshakeFailed, forgedFinEx.ErrorCode);
+
+        // 4. Plaintext downgrade (missing Encrypted flag) must fail
+        var plaintextDowngrade = MirrorFrame.CreateBinary(MirrorFrameType.StdoutData, streamId: 5, "plain"u8.ToArray(), fin: true);
+        var downgradeEx = Assert.Throws<MirrorProtocolException>(() => freshClientSession.DecryptFrame(plaintextDowngrade));
+        Assert.Equal(MirrorErrorCodes.E2eeHandshakeFailed, downgradeEx.ErrorCode);
+
+        // 5. All-zero low-order X25519 remote public key must fail
+        var allZeroPub = Ed25519DeviceCrypto.Base64UrlEncode(new byte[32]);
+        var lowOrderEx = Assert.Throws<MirrorProtocolException>(() => MirrorE2eeSession.CreateForClient(
+            requestId,
+            clientKeyPair,
+            new E2eeHandshakePayload
+            {
+                Algorithm = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm,
+                EphemeralPublicKey = allZeroPub,
+            }));
+        Assert.Equal(MirrorErrorCodes.E2eeHandshakeFailed, lowOrderEx.ErrorCode);
+    }
+
+    [Fact]
+    public void Stage3Fixture_JsonSamplesRoundTripExactHeaderAndPayload()
+    {
+        var samples = Stage3FixtureDocument.RootElement.GetProperty("jsonSamples").EnumerateArray().ToArray();
+        Assert.Equal(3, samples.Length);
+
+        foreach (var sample in samples)
+        {
+            var name = sample.GetProperty("name").GetString()!;
+            var version = sample.GetProperty("version").GetByte();
+            var frameType = (MirrorFrameType)sample.GetProperty("type").GetByte();
+            var streamId = sample.GetProperty("streamId").GetUInt32();
+            var flags = (MirrorFrameFlags)sample.GetProperty("flags").GetUInt16();
+            var expectedHeaderHex = sample.GetProperty("headerHex").GetString()!;
+            var payloadJson = sample.GetProperty("payload").GetRawText();
+
+            var fixtureHeaderBytes = Convert.FromHexString(expectedHeaderHex);
+            var fixturePayloadBytes = Encoding.UTF8.GetBytes(payloadJson);
+            var wireFromFixture = new byte[fixtureHeaderBytes.Length + fixturePayloadBytes.Length];
+            Buffer.BlockCopy(fixtureHeaderBytes, 0, wireFromFixture, 0, fixtureHeaderBytes.Length);
+            Buffer.BlockCopy(fixturePayloadBytes, 0, wireFromFixture, fixtureHeaderBytes.Length, fixturePayloadBytes.Length);
+
+            var decoded = MirrorFrameCodec.Decode(wireFromFixture);
+            Assert.Equal(version, decoded.Version);
+            Assert.Equal(frameType, decoded.Type);
+            Assert.Equal(streamId, decoded.StreamId);
+            Assert.Equal(flags, decoded.Flags);
+
+            var reencodedFrame = ReencodeTypedSample(decoded);
+            var reencodedWire = MirrorFrameCodec.Encode(reencodedFrame);
+            var actualHeaderHex = Convert.ToHexString(reencodedWire.AsSpan(0, MirrorProtocolConstants.HeaderSizeBytes)).ToLowerInvariant();
+            Assert.Equal(expectedHeaderHex, actualHeaderHex);
+
+            var redecoded = MirrorFrameCodec.Decode(reencodedWire);
+            using var expectedDoc = JsonDocument.Parse(payloadJson);
+            using var actualDoc = JsonDocument.Parse(redecoded.Payload);
+            AssertJsonElementEquivalent(expectedDoc.RootElement, actualDoc.RootElement, name);
+        }
+    }
+
     private static string FlipFirstSignatureByte(string sigBase64Url)
     {
         Assert.True(Ed25519DeviceCrypto.TryBase64UrlDecode(sigBase64Url, out var raw));
@@ -435,6 +685,8 @@ public sealed class ProtocolFixtureContractTests
         MirrorFrameType.DeviceAuthChallengeResult => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<DeviceAuthChallengeResultPayload>()),
         MirrorFrameType.DeviceAuthExchange => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<DeviceAuthExchangePayload>()),
         MirrorFrameType.DeviceAuthExchangeResult => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<DeviceAuthExchangeResultPayload>()),
+        MirrorFrameType.JobControl => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<JobControlPayload>()),
+        MirrorFrameType.JobControlResult => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<JobControlResultPayload>()),
         MirrorFrameType.ExecOpen => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<ExecOpenPayload>()),
         MirrorFrameType.ExecStarted => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<ExecStartedPayload>()),
         MirrorFrameType.ExecSignal => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<ExecSignalPayload>()),

@@ -80,6 +80,12 @@ public sealed class MirrorExecCommand : CommandBase<MirrorRootCommand>
     [Option("--allow-cleartext-fallback", Description = "Allow 0600 file fallback when caching device grant tokens on headless Unix hosts.")]
     public bool AllowCleartextFallback { get; set; }
 
+    [Option("--e2ee", Description = "Encrypt stdin/stdout/stderr end-to-end with X25519 + AES-256-GCM (incompatible with --detach).")]
+    public bool E2ee { get; set; }
+
+    [Option("--detach", Description = "Start the remote command as a detached background job and return its jobId immediately (incompatible with --e2ee).")]
+    public bool Detach { get; set; }
+
     /// <inheritdoc />
     public override async Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
     {
@@ -88,6 +94,11 @@ public sealed class MirrorExecCommand : CommandBase<MirrorRootCommand>
         if (TimeoutSeconds < 0)
         {
             throw new CommandUsageException("--timeout cannot be negative.", "mirror exec", "--timeout");
+        }
+
+        if (E2ee && Detach)
+        {
+            throw new CommandUsageException("--e2ee and --detach cannot be used together.", "mirror exec", "--detach");
         }
 
         var authMode = MirrorAuthModeParser.Parse(AuthMode, "mirror exec");
@@ -107,7 +118,7 @@ public sealed class MirrorExecCommand : CommandBase<MirrorRootCommand>
 
         var envMap = ParseEnvEntries(Env);
         var callerToken = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.CallerToken, targetAgentId);
-        var hasStdin = !NoStdin && context.Streams.IsInputRedirected;
+        var hasStdin = !Detach && !NoStdin && context.Streams.IsInputRedirected;
         var allowCleartextFallback = AllowCleartextFallback || settings.AllowCleartextSecretFallback;
 
         var identity = _identityStore.TryGet(context.Paths.DataDirectory);
@@ -167,6 +178,8 @@ public sealed class MirrorExecCommand : CommandBase<MirrorRootCommand>
             TimeoutSeconds = TimeoutSeconds,
             HasStdin = hasStdin,
             RawMode = Raw,
+            UseE2ee = E2ee,
+            Detach = Detach,
         };
 
         return await _execRunner

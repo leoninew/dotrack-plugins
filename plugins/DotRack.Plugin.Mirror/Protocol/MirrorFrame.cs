@@ -21,6 +21,11 @@ public readonly record struct MirrorFrame(
     public bool IsBinary => (Flags & MirrorFrameFlags.Binary) != 0;
 
     /// <summary>
+    /// Gets a value indicating whether <see cref="MirrorFrameFlags.Encrypted"/> is set on this frame.
+    /// </summary>
+    public bool IsEncrypted => (Flags & MirrorFrameFlags.Encrypted) != 0;
+
+    /// <summary>
     /// Creates a version 1 <see cref="MirrorFrame"/> with raw payload bytes.
     /// </summary>
     public static MirrorFrame Create(

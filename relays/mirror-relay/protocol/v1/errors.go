@@ -56,6 +56,10 @@ const (
 	CodePairingExpired         ErrorCode = "pairing_expired"
 	CodePairingRejected        ErrorCode = "pairing_rejected"
 	CodePairingRateLimited     ErrorCode = "pairing_rate_limited"
+	CodePolicyDenied           ErrorCode = "policy_denied"
+	CodeE2EERequired           ErrorCode = "e2ee_required"
+	CodeE2EEHandshakeFailed    ErrorCode = "e2ee_handshake_failed"
+	CodeJobNotFound            ErrorCode = "job_not_found"
 )
 
 func AllErrorCodes() []ErrorCode {
@@ -80,6 +84,10 @@ func AllErrorCodes() []ErrorCode {
 		CodePairingExpired,
 		CodePairingRejected,
 		CodePairingRateLimited,
+		CodePolicyDenied,
+		CodeE2EERequired,
+		CodeE2EEHandshakeFailed,
+		CodeJobNotFound,
 	}
 }
 

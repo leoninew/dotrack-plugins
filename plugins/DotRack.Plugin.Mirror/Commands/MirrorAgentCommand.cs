@@ -1,8 +1,10 @@
 using DotRack.Abstractions.Commands;
 using DotRack.Plugin.Mirror.Agent;
 using DotRack.Plugin.Mirror.Configuration;
+using DotRack.Plugin.Mirror.Policy;
 using DotRack.Plugin.Mirror.Protocol;
 using DotRack.Plugin.Mirror.Security;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DotRack.Plugin.Mirror.Commands;
 
@@ -10,12 +12,35 @@ namespace DotRack.Plugin.Mirror.Commands;
 /// Connects outbound to <c>mirror-relay</c> (<c>/tunnel/v1</c>) and executes authorized remote CLI commands.
 /// </summary>
 [Command("agent", Description = "Run a mirror agent connected outbound to mirror-relay to serve remote CLI executions.")]
-public sealed class MirrorAgentCommand(
-    MirrorAgentRunner agentRunner,
-    MirrorCredentialResolver credentialResolver) : CommandBase<MirrorRootCommand>
+public sealed class MirrorAgentCommand : CommandBase<MirrorRootCommand>
 {
-    private readonly MirrorAgentRunner _agentRunner = agentRunner ?? throw new ArgumentNullException(nameof(agentRunner));
-    private readonly MirrorCredentialResolver _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
+    private readonly MirrorAgentRunner _agentRunner;
+    private readonly MirrorCredentialResolver _credentialResolver;
+    private readonly ToolCapabilityProber _capabilityProber;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MirrorAgentCommand"/> class for DI activation.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public MirrorAgentCommand(
+        MirrorAgentRunner agentRunner,
+        MirrorCredentialResolver credentialResolver,
+        ToolCapabilityProber capabilityProber)
+    {
+        _agentRunner = agentRunner ?? throw new ArgumentNullException(nameof(agentRunner));
+        _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
+        _capabilityProber = capabilityProber ?? throw new ArgumentNullException(nameof(capabilityProber));
+    }
+
+    /// <summary>
+    /// Convenience constructor using the default <see cref="ToolCapabilityProber"/>.
+    /// </summary>
+    public MirrorAgentCommand(
+        MirrorAgentRunner agentRunner,
+        MirrorCredentialResolver credentialResolver)
+        : this(agentRunner, credentialResolver, new ToolCapabilityProber())
+    {
+    }
 
     [Option("-r|--relay", Description = "Relay base URL (overrides mirror:relayUrl).")]
     public string? Relay { get; set; }
@@ -43,6 +68,33 @@ public sealed class MirrorAgentCommand(
 
     [Option("--allow-no-caller-token", Description = "Explicitly allow anonymous remote executions without callerToken or device auth (forbidden in --auth-mode device).")]
     public bool AllowNoCallerToken { get; set; }
+
+    [Option("--policy-file", Description = "Optional JSON file configuring Stage 3 execution policy (allowedCommands, deniedCommands, allowedCwds, devicePolicies).")]
+    public string? PolicyFile { get; set; }
+
+    [Option("--allow", Description = "Allowlist executable names (repeatable or comma-separated; enables strict allowlist mode).")]
+    public string[]? AllowCommands { get; set; }
+
+    [Option("--deny", Description = "Explicitly deny executable names (repeatable or comma-separated; overrides --allow).")]
+    public string[]? DenyCommands { get; set; }
+
+    [Option("--allow-cwd", Description = "Permitted working directory roots (repeatable or comma-separated).")]
+    public string[]? AllowCwds { get; set; }
+
+    [Option("--no-shell", Description = "Disable remote --shell execution unconditionally.")]
+    public bool NoShell { get; set; }
+
+    [Option("--allow-env", Description = "Permitted caller-supplied environment variable keys (repeatable or comma-separated).")]
+    public string[]? AllowEnvKeys { get; set; }
+
+    [Option("--require-e2ee", Description = "Require Stage 3 end-to-end encryption (--e2ee) for all interactive executions.")]
+    public bool RequireE2ee { get; set; }
+
+    [Option("--tag", Description = "Capability/routing tags advertised to the relay (repeatable or comma-separated).")]
+    public string[]? Tags { get; set; }
+
+    [Option("--expose", Description = "Explicit tool names to probe on PATH and advertise in agent capabilities (repeatable or comma-separated).")]
+    public string[]? ExposeTools { get; set; }
 
     /// <inheritdoc />
     public override async Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
@@ -109,6 +161,23 @@ public sealed class MirrorAgentCommand(
                 "--allow-no-caller-token");
         }
 
+        var basePolicy = string.IsNullOrWhiteSpace(PolicyFile)
+            ? AgentPolicyConfig.Unrestricted
+            : AgentPolicyFileLoader.LoadFromFile(PolicyFile, "mirror agent");
+
+        var mergedPolicy = AgentPolicyFileLoader.MergeCliOverrides(
+            basePolicy,
+            allowCommands: SplitMultiValues(AllowCommands),
+            denyCommands: SplitMultiValues(DenyCommands),
+            allowCwds: SplitMultiValues(AllowCwds),
+            allowShell: NoShell ? false : null,
+            allowEnvKeys: SplitMultiValues(AllowEnvKeys),
+            exposeTools: SplitMultiValues(ExposeTools),
+            requireE2ee: RequireE2ee ? true : null);
+
+        var normalizedTags = SplitMultiValues(Tags);
+        var capabilities = _capabilityProber.BuildCapabilities(mergedPolicy);
+
         var runnerOptions = new AgentRunnerOptions
         {
             RelayBaseUri = relayBaseUri,
@@ -124,10 +193,42 @@ public sealed class MirrorAgentCommand(
             ReconnectMaxMs = ReconnectMaxMs,
             AgentVersion = MirrorProtocolConstants.DefaultRelayVersion,
             DataDirectory = context.Paths.DataDirectory,
+            Tags = normalizedTags,
+            Policy = mergedPolicy,
+            Capabilities = capabilities,
         };
 
         return await _agentRunner
             .RunAsync(runnerOptions, context.Output.StandardError, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private static IReadOnlyList<string>? SplitMultiValues(string[]? rawValues)
+    {
+        if (rawValues is null || rawValues.Length == 0)
+        {
+            return null;
+        }
+
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var raw in rawValues)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                continue;
+            }
+
+            foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var trimmed = part.Trim();
+                if (!string.IsNullOrEmpty(trimmed) && seen.Add(trimmed))
+                {
+                    list.Add(trimmed);
+                }
+            }
+        }
+
+        return list.Count == 0 ? null : list;
     }
 }

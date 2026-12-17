@@ -44,10 +44,24 @@ public interface IRelayHttpClient
         Uri relayBaseUri,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Calls <c>GET /v1/agents</c> with optional Bearer authentication.</summary>
+    /// <summary>Calls <c>GET /v1/agents</c> with optional Bearer authentication and tag filter.</summary>
     Task<RelayAgentsResponse> GetAgentsAsync(
         Uri relayBaseUri,
         string? bearerToken,
+        string? tag = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Calls <c>GET /v1/agents/{agentId}</c> with optional Bearer authentication.</summary>
+    Task<RelayAgentDetailResponse> GetAgentAsync(
+        Uri relayBaseUri,
+        string agentId,
+        string? bearerToken,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Calls <c>POST /v1/jobs</c> to perform a background job control action.</summary>
+    Task<JobControlResultPayload> SendJobControlAsync(
+        Uri relayBaseUri,
+        JobControlHttpRequest request,
         CancellationToken cancellationToken = default);
 
     /// <summary>Calls <c>POST /v1/pairings</c> to initiate a short-code device pairing request.</summary>
@@ -108,11 +122,15 @@ public sealed class RelayHttpClient : IRelayHttpClient
     public async Task<RelayAgentsResponse> GetAgentsAsync(
         Uri relayBaseUri,
         string? bearerToken,
+        string? tag = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(relayBaseUri);
 
-        var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, "/v1/agents");
+        var query = string.IsNullOrWhiteSpace(tag)
+            ? null
+            : $"tag={Uri.EscapeDataString(tag.Trim())}";
+        var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, "/v1/agents", query);
         using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
         if (!string.IsNullOrEmpty(bearerToken))
         {
@@ -120,6 +138,46 @@ public sealed class RelayHttpClient : IRelayHttpClient
         }
 
         return await SendAndDeserializeAsync<RelayAgentsResponse>(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<RelayAgentDetailResponse> GetAgentAsync(
+        Uri relayBaseUri,
+        string agentId,
+        string? bearerToken,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(relayBaseUri);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
+
+        var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, $"/v1/agents/{Uri.EscapeDataString(agentId.Trim())}");
+        using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+        if (!string.IsNullOrEmpty(bearerToken))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+        }
+
+        return await SendAndDeserializeAsync<RelayAgentDetailResponse>(
+            request,
+            cancellationToken,
+            notFoundFallbackCode: MirrorErrorCodes.AgentOffline).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<JobControlResultPayload> SendJobControlAsync(
+        Uri relayBaseUri,
+        JobControlHttpRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(relayBaseUri);
+        ArgumentNullException.ThrowIfNull(request);
+
+        var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, "/v1/jobs");
+        using var httpRequest = CreateJsonPostRequest(endpoint, request);
+        return await SendAndDeserializeAsync<JobControlResultPayload>(
+            httpRequest,
+            cancellationToken,
+            notFoundFallbackCode: MirrorErrorCodes.JobNotFound).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -192,7 +250,8 @@ public sealed class RelayHttpClient : IRelayHttpClient
 
     private async Task<T> SendAndDeserializeAsync<T>(
         HttpRequestMessage request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string notFoundFallbackCode = MirrorErrorCodes.PairingExpired)
     {
         try
         {
@@ -207,7 +266,7 @@ public sealed class RelayHttpClient : IRelayHttpClient
                 var parsedError = TryParseError(body);
                 var errorCode = !string.IsNullOrWhiteSpace(parsedError?.Code)
                     ? parsedError.Code
-                    : MapFallbackStatusErrorCode(response.StatusCode);
+                    : MapFallbackStatusErrorCode(response.StatusCode, notFoundFallbackCode);
 
                 var message = !string.IsNullOrWhiteSpace(parsedError?.Message)
                     ? parsedError.Message
@@ -258,11 +317,11 @@ public sealed class RelayHttpClient : IRelayHttpClient
         }
     }
 
-    private static string MapFallbackStatusErrorCode(HttpStatusCode statusCode) => statusCode switch
+    private static string MapFallbackStatusErrorCode(HttpStatusCode statusCode, string notFoundFallbackCode) => statusCode switch
     {
         HttpStatusCode.Unauthorized => MirrorErrorCodes.Unauthorized,
         HttpStatusCode.Forbidden => MirrorErrorCodes.DeviceNotTrusted,
-        HttpStatusCode.NotFound => MirrorErrorCodes.PairingExpired,
+        HttpStatusCode.NotFound => notFoundFallbackCode,
         HttpStatusCode.TooManyRequests => MirrorErrorCodes.PairingRateLimited,
         HttpStatusCode.ServiceUnavailable => MirrorErrorCodes.AgentOffline,
         HttpStatusCode.BadRequest => MirrorErrorCodes.InvalidRequest,

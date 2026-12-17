@@ -27,6 +27,9 @@ public sealed class MirrorTargetsCommand(
     [Option("-a|--agent-id", Description = "Optional agent ID to select a node-scoped agent-secret as fallback bearer token.")]
     public string? AgentId { get; set; }
 
+    [Option("--tag", Description = "Filter online agents by capability/routing tag.")]
+    public string? Tag { get; set; }
+
     [Option("--timeout", Description = "Request timeout in seconds (default: 10).")]
     public int TimeoutSeconds { get; set; } = MirrorProtocolConstants.HeartbeatTimeoutSeconds;
 
@@ -58,7 +61,7 @@ public sealed class MirrorTargetsCommand(
         try
         {
             var response = await _relayHttpClient
-                .GetAgentsAsync(relayBaseUri, bearer.Value, timeoutCts.Token)
+                .GetAgentsAsync(relayBaseUri, bearer.Value, Tag, timeoutCts.Token)
                 .ConfigureAwait(false);
 
             var agents = response.Agents ?? [];
@@ -69,6 +72,7 @@ public sealed class MirrorTargetsCommand(
                 {
                     TransportOk = true,
                     RelayUrl = relayBaseUri.ToString().TrimEnd('/'),
+                    Tag = string.IsNullOrWhiteSpace(Tag) ? null : Tag.Trim(),
                     Count = agents.Count,
                     Agents = agents,
                 });
@@ -81,8 +85,15 @@ public sealed class MirrorTargetsCommand(
             {
                 foreach (var agent in agents)
                 {
+                    var tagsText = agent.Tags is { Count: > 0 }
+                        ? $"\ttags={string.Join(',', agent.Tags)}"
+                        : string.Empty;
+                    var policyText = !string.IsNullOrWhiteSpace(agent.Capabilities?.PolicyMode)
+                        ? $"\tpolicy={agent.Capabilities.PolicyMode}"
+                        : string.Empty;
+
                     context.Output.WriteResultLine(
-                        $"{agent.AgentId}\t{agent.Os}/{agent.Arch}\tgen={agent.Generation}\tstreams={agent.ActiveStreams}\thost={agent.Hostname}\tdir={agent.WorkDir}");
+                        $"{agent.AgentId}\t{agent.Os}/{agent.Arch}\tgen={agent.Generation}\tstreams={agent.ActiveStreams}{policyText}{tagsText}\thost={agent.Hostname}\tdir={agent.WorkDir}");
                 }
             }
 

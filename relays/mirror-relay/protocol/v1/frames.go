@@ -24,9 +24,10 @@ const (
 )
 
 const (
-	FlagNone   uint16 = 0x0000
-	FlagFin    uint16 = 0x0001
-	FlagBinary uint16 = 0x0002
+	FlagNone      uint16 = 0x0000
+	FlagFin       uint16 = 0x0001
+	FlagBinary    uint16 = 0x0002
+	FlagEncrypted uint16 = 0x0004
 )
 
 const (
@@ -54,6 +55,8 @@ const (
 	FrameDeviceAuthChallengeResult FrameType = 15
 	FrameDeviceAuthExchange        FrameType = 16
 	FrameDeviceAuthExchangeResult  FrameType = 17
+	FrameJobControl                FrameType = 18
+	FrameJobControlResult          FrameType = 19
 	FrameExecOpen                  FrameType = 20
 	FrameExecStarted               FrameType = 21
 	FrameStdinData                 FrameType = 22
@@ -71,6 +74,7 @@ func IsValidFrameType(ft FrameType) bool {
 		FramePairRequest, FramePairDecision, FrameGrantRevoked, FrameGrantRevokedAck,
 		FrameDeviceAuthChallenge, FrameDeviceAuthChallengeResult,
 		FrameDeviceAuthExchange, FrameDeviceAuthExchangeResult,
+		FrameJobControl, FrameJobControlResult,
 		FrameExecOpen, FrameExecStarted, FrameStdinData, FrameStdoutData, FrameStderrData,
 		FrameExecSignal, FrameExecExit,
 		FrameStreamWindow, FrameStreamReset:
@@ -82,7 +86,7 @@ func IsValidFrameType(ft FrameType) bool {
 
 // IsControlPriority returns true when a frame must preempt the data queue.
 // Per mirror-v1 SPEC.md section 3: all streamId == 0 control frames (AUTH_*,
-// PING/PONG, PAIR_*, GRANT_REVOKED*, DEVICE_AUTH_*) plus EXEC_SIGNAL,
+// PING/PONG, PAIR_*, GRANT_REVOKED*, DEVICE_AUTH_*, JOB_CONTROL*) plus EXEC_SIGNAL,
 // STREAM_WINDOW and STREAM_RESET always use the control queue.
 func IsControlPriority(ft FrameType, streamID uint32) bool {
 	if streamID == 0 {
@@ -93,6 +97,7 @@ func IsControlPriority(ft FrameType, streamID uint32) bool {
 		FramePairRequest, FramePairDecision, FrameGrantRevoked, FrameGrantRevokedAck,
 		FrameDeviceAuthChallenge, FrameDeviceAuthChallengeResult,
 		FrameDeviceAuthExchange, FrameDeviceAuthExchangeResult,
+		FrameJobControl, FrameJobControlResult,
 		FrameExecSignal, FrameStreamWindow, FrameStreamReset:
 		return true
 	default:
@@ -120,6 +125,10 @@ func (f Frame) IsFin() bool {
 
 func (f Frame) IsBinary() bool {
 	return (f.Flags & FlagBinary) != 0
+}
+
+func (f Frame) IsEncrypted() bool {
+	return (f.Flags & FlagEncrypted) != 0
 }
 
 func EncodeFrame(frameType FrameType, streamID uint32, flags uint16, payload []byte) ([]byte, error) {
@@ -177,14 +186,16 @@ func DecodeJSONPayload[T any](frame Frame) (T, error) {
 }
 
 type AuthHelloPayload struct {
-	AgentID         string `json:"agentId"`
-	AgentSecret     string `json:"agentSecret"`
-	OS              string `json:"os,omitempty"`
-	Arch            string `json:"arch,omitempty"`
-	Hostname        string `json:"hostname,omitempty"`
-	WorkDir         string `json:"workDir,omitempty"`
-	AgentVersion    string `json:"agentVersion,omitempty"`
-	ProtocolVersion int    `json:"protocolVersion,omitempty"`
+	AgentID         string                    `json:"agentId"`
+	AgentSecret     string                    `json:"agentSecret"`
+	OS              string                    `json:"os,omitempty"`
+	Arch            string                    `json:"arch,omitempty"`
+	Hostname        string                    `json:"hostname,omitempty"`
+	WorkDir         string                    `json:"workDir,omitempty"`
+	AgentVersion    string                    `json:"agentVersion,omitempty"`
+	ProtocolVersion int                       `json:"protocolVersion,omitempty"`
+	Tags            []string                  `json:"tags,omitempty"`
+	Capabilities    *AgentCapabilitiesPayload `json:"capabilities,omitempty"`
 }
 
 type AuthOKPayload struct {
@@ -215,24 +226,28 @@ type PongProbePayload struct {
 }
 
 type ExecOpenPayload struct {
-	AgentID         string            `json:"agentId"`
-	RequestID       string            `json:"requestId"`
-	CallerToken     string            `json:"callerToken,omitempty"`
-	ClientDeviceID  string            `json:"clientDeviceId,omitempty"`
-	DeviceAuthToken string            `json:"deviceAuthToken,omitempty"`
-	Argv            []string          `json:"argv"`
-	Shell           bool              `json:"shell"`
-	Cwd             string            `json:"cwd,omitempty"`
-	Env             map[string]string `json:"env,omitempty"`
-	TimeoutSec      int               `json:"timeoutSec,omitempty"`
-	HasStdin        bool              `json:"hasStdin"`
+	AgentID         string                 `json:"agentId"`
+	RequestID       string                 `json:"requestId"`
+	CallerToken     string                 `json:"callerToken,omitempty"`
+	ClientDeviceID  string                 `json:"clientDeviceId,omitempty"`
+	DeviceAuthToken string                 `json:"deviceAuthToken,omitempty"`
+	Argv            []string               `json:"argv"`
+	Shell           bool                   `json:"shell"`
+	Cwd             string                 `json:"cwd,omitempty"`
+	Env             map[string]string      `json:"env,omitempty"`
+	TimeoutSec      int                    `json:"timeoutSec,omitempty"`
+	HasStdin        bool                   `json:"hasStdin"`
+	E2EE            *E2EEHandshakePayload  `json:"e2ee,omitempty"`
+	Detach          bool                   `json:"detach,omitempty"`
 }
 
 type ExecStartedPayload struct {
-	RequestID string `json:"requestId"`
-	PID       int    `json:"pid"`
-	StartedAt string `json:"startedAt"`
-	GrantID   string `json:"grantId,omitempty"`
+	RequestID string                `json:"requestId"`
+	PID       int                   `json:"pid"`
+	StartedAt string                `json:"startedAt"`
+	GrantID   string                `json:"grantId,omitempty"`
+	E2EE      *E2EEHandshakePayload `json:"e2ee,omitempty"`
+	JobID     string                `json:"jobId,omitempty"`
 }
 
 type PairRequestPayload struct {

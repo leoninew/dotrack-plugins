@@ -701,7 +701,12 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         // 7. Verify audit.jsonl recorded clientDeviceId, grantId, authMethod="device" and NEVER leaked deviceToken or private seed!
         var auditPath = AuditLogWriter.GetDefaultPath(agentDataDir);
         Assert.True(File.Exists(auditPath));
-        var auditText = await File.ReadAllTextAsync(auditPath, Encoding.UTF8);
+        string auditText;
+        using (var fs = new FileStream(auditPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        using (var reader = new StreamReader(fs, Encoding.UTF8))
+        {
+            auditText = await reader.ReadToEndAsync();
+        }
         Assert.DoesNotContain(issuedDeviceToken, auditText, StringComparison.Ordinal);
         Assert.DoesNotContain(kp.SeedBase64Url, auditText, StringComparison.Ordinal);
         Assert.Contains(clientDeviceId, auditText, StringComparison.Ordinal);
@@ -819,7 +824,13 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         public Task<RelayHealthResponse> GetHealthAsync(Uri relayBaseUri, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public Task<RelayAgentsResponse> GetAgentsAsync(Uri relayBaseUri, string? bearerToken, CancellationToken cancellationToken = default) =>
+        public Task<RelayAgentsResponse> GetAgentsAsync(Uri relayBaseUri, string? bearerToken, string? tag = null, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<RelayAgentDetailResponse> GetAgentAsync(Uri relayBaseUri, string agentId, string? bearerToken, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<JobControlResultPayload> SendJobControlAsync(Uri relayBaseUri, JobControlHttpRequest request, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
         public Task<CreatePairingResponse> CreatePairingAsync(Uri relayBaseUri, CreatePairingRequest request, CancellationToken cancellationToken = default) =>

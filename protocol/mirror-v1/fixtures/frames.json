@@ -15,7 +15,8 @@
   "flags": {
     "none": 0,
     "fin": 1,
-    "binary": 2
+    "binary": 2,
+    "encrypted": 4
   },
   "exitCodes": {
     "success": 0,
@@ -39,6 +40,8 @@
     "deviceAuthChallengeResult": 15,
     "deviceAuthExchange": 16,
     "deviceAuthExchangeResult": 17,
+    "jobControl": 18,
+    "jobControlResult": 19,
     "execOpen": 20,
     "execStarted": 21,
     "stdinData": 22,
@@ -69,7 +72,11 @@
     "device_token_expired",
     "pairing_expired",
     "pairing_rejected",
-    "pairing_rate_limited"
+    "pairing_rate_limited",
+    "policy_denied",
+    "e2ee_required",
+    "e2ee_handshake_failed",
+    "job_not_found"
   ],
   "validAgentIds": [
     "a1",

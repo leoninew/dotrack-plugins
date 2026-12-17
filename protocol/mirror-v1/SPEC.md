@@ -1,6 +1,6 @@
 # Mirror Protocol v1 Specification (`mirror-v1`)
 
-最后修改时间: 2026-12-17 13:38:00
+最后修改时间: 2026-12-17 14:26:00
 
 本规范是 `dotrack-mirror` 中 Go 中继（`relays/mirror-relay`）与 .NET 插件（`plugins/DotRack.Plugin.Mirror`）共同遵守的**跨语言权威线协议契约**。所有常量、帧头编码、载荷结构与边界样本同步固化在 [fixtures/frames.json](fixtures/frames.json)，双方测试套件必须同时读取同一夹具完成双向编解码核验。
 
@@ -24,7 +24,8 @@
 - `Flags`（`uint16`，大端序，位掩码）：
   - `0x0000`（`FlagNone`）：无标志；
   - `0x0001`（`FlagFin`）：该方向/该消息为终结帧（例如 `STDIN_DATA` 带 `FlagFin` 表示标准输入 EOF；`STDOUT_DATA`/`STDERR_DATA` 带 `FlagFin` 表示对应通道 EOF；`EXEC_EXIT`/`STREAM_RESET` 始终带 `FlagFin`）；
-  - `0x0002`（`FlagBinary`）：标记 `Payload` 为原始不透明字节流（用于 `STDIN_DATA`、`STDOUT_DATA`、`STDERR_DATA`）。
+  - `0x0002`（`FlagBinary`）：标记 `Payload` 为原始不透明字节流（用于 `STDIN_DATA`、`STDOUT_DATA`、`STDERR_DATA`）；
+  - `0x0004`（`FlagEncrypted`）：阶段 3 端到端加密标志，标记 `STDIN_DATA`/`STDOUT_DATA`/`STDERR_DATA` 的 `Payload` 已按第 9.2 节 X25519 + HKDF-SHA256 + AES-256-GCM 规范加密封装（中继必须盲透传 `Flags` 与 `Payload`）。
 - 长度不足 8 字节的帧必须被解码器拒绝（`frame_too_short`）。
 
 ## 2. 协议常量与限额
@@ -58,7 +59,8 @@
 | `15` | `DEVICE_AUTH_CHALLENGE_RESULT` | `deviceAuthChallengeResult` | `0` | Agent → Relay | Control | UTF-8 JSON |
 | `16` | `DEVICE_AUTH_EXCHANGE` | `deviceAuthExchange` | `0` | Relay → Agent | Control | UTF-8 JSON |
 | `17` | `DEVICE_AUTH_EXCHANGE_RESULT` | `deviceAuthExchangeResult` | `0` | Agent → Relay | Control | UTF-8 JSON |
-| `18..19` | *预留* | — | — | — | — | 未来控制扩展预留 |
+| `18` | `JOB_CONTROL` | `jobControl` | `0` | Relay → Agent | Control | UTF-8 JSON |
+| `19` | `JOB_CONTROL_RESULT` | `jobControlResult` | `0` | Agent → Relay | Control | UTF-8 JSON |
 | `20` | `EXEC_OPEN` | `execOpen` | `>= 1` | Caller → Relay → Agent | Data | UTF-8 JSON |
 | `21` | `EXEC_STARTED` | `execStarted` | `>= 1` | Agent → Relay → Caller | Data | UTF-8 JSON |
 | `22` | `STDIN_DATA` | `stdinData` | `>= 1` | Caller → Relay → Agent | Data | 原始二进制字节 |
@@ -203,6 +205,7 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
 - **标准错误码**：
   - 阶段 1 基础码：`auth_failed`、`caller_auth_failed`、`agent_offline`、`invalid_agent_id`、`invalid_request`、`max_streams_reached`、`exec_start_failed`、`stream_overflow`、`tunnel_disconnected`、`unauthorized`、`internal_error`
   - 阶段 2 设备鉴权码：`device_not_trusted`、`device_revoked`、`invalid_device_auth`、`invalid_device_signature`、`challenge_expired`、`device_token_expired`、`pairing_expired`、`pairing_rejected`、`pairing_rate_limited`
+  - 阶段 3 策略/加密/任务码：`policy_denied`、`e2ee_required`、`e2ee_handshake_failed`、`job_not_found`
 - **B 端 `dotrack mirror exec` 进程退出码**：
   - 远端命令正常结束：原样透传远端 `exitCode`（`0–255`）；
   - 传输层/鉴权/离线/断连/超时异常：`255`（同时在 `stderr` 输出 `[mirror:<errorCode>] <message>`，`--output json` 中 `transportOk: false`）；
@@ -279,3 +282,51 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
   - `mirror-relay-<version>-darwin-arm64`
   - `mirror-relay-<version>-darwin-amd64`
 - 校验清单：`checksums.txt`（标准 `sha256sum` 格式，每行 `<64位小写hex>  <filename>`）。插件下载后必须先强校验 SHA-256 通过再原子落盘运行。
+
+## 9. 阶段 3 策略、能力声明、端到端加密与后台任务协议（`mirror-stage3`）
+
+跨语言 RFC 7748 X25519 + HKDF-SHA256 + AES-256-GCM 确定性加密向量、能力样本与 `JOB_CONTROL` 帧样本固化于 [fixtures/stage3.json](fixtures/stage3.json)。
+
+### 9.1 节点能力声明与发现
+
+- `AUTH_HELLO` 新增可选字段 `tags?: string[]` 与 `capabilities?: AgentCapabilitiesPayload`：
+  ```json
+  {
+    "policyMode": "unrestricted | allowlist",
+    "allowShell": true,
+    "allowedCommands": ["git", "dotnet"],
+    "exposedTools": [
+      { "name": "git", "available": true, "path": "/usr/bin/git" }
+    ],
+    "supportsE2EE": true,
+    "requireE2EE": false,
+    "supportsDetach": true
+  }
+  ```
+- 中继将 `tags` 与 `capabilities` 保存于在线会话快照，并在 `GET /v1/agents`（支持可选查询参数 `?tag=<tag>` 筛选）及新增的 `GET /v1/agents/{agentId}`（Bearer 鉴权；在线返 `200 { "agent": ... }`，离线返 `404 agent_offline`）中原样返回。
+
+### 9.2 可选端到端载荷加密（X25519 + HKDF-SHA256 + AES-256-GCM）
+
+- 算法标识：`x25519-aes256gcm`；开销：`24` 字节/帧（8B `seq` + 16B GCM Tag）；启用加密时单帧明文上限 `65512` 字节（密文载荷 `<= 65536` 字节，双向滑动窗口统一按线缆 `Payload.Length` 计费）。
+- **0 额外 RTT 临时密钥握手**：
+  - `EXEC_OPEN` 附带 `e2ee: { "algorithm": "x25519-aes256gcm", "ephemeralPublicKey": "<32B base64url>" }`；
+  - Agent A 收到后生成临时 X25519 密钥对并计算共享密钥（拒绝全零低阶点），在 `EXEC_STARTED` 中返回 `e2ee: { "algorithm": "x25519-aes256gcm", "ephemeralPublicKey": "<32B base64url>" }`；
+  - 调用端 B 启用 `--e2ee` 时须在收到 `EXEC_STARTED.e2ee` 完成会话初始化后再发送加密的 `STDIN_DATA`；若节点启用 `--require-e2ee` 且请求未携带合法 `e2ee`，Agent A 立即发 `STREAM_RESET("e2ee_required")` 拒绝。
+- **密钥派生与分通道防重放 Nonce**：
+  - `salt = SHA-256(UTF8("dotrack-mirror-v1:e2ee-salt\n" + requestId + "\n" + clientPubB64 + "\n" + agentPubB64))`（32 字节）；
+  - `c2aMaterial (44B) = HKDF-SHA256(sharedSecret, salt, "dotrack-mirror-v1:e2ee:c2a")` → `c2aKey = [0..32]`、`c2aBaseIv = [32..44]`（用于 `STDIN_DATA`）；
+  - `a2cMaterial (44B) = HKDF-SHA256(sharedSecret, salt, "dotrack-mirror-v1:e2ee:a2c")` → `a2cKey = [0..32]`、`a2cBaseIv = [32..44]`（用于 `STDOUT_DATA` 与 `STDERR_DATA`）；
+  - 三个数据通道（`STDIN_DATA=22`、`STDOUT_DATA=23`、`STDERR_DATA=24`）各自维护独立单调递增 `uint64` 序列号 `seq`（从 `0` 起）：
+    - `nonce = copy(baseIv)`，`nonce[0] ^= byte(frameType)`，`nonce[4..12] ^= BigEndianUint64(seq)`；
+    - 35 字节 AAD（不含 `StreamID`，免疫中继流号改写）：`UTF8("dotrack-mirror-v1:frame") || [Ver=1] || [FrameType] || [Flags BE16] || [Seq BE64]`；
+    - 加密帧置位 `FlagEncrypted (0x0004)`，线缆载荷格式：`[Seq BE64 (8B)] || [Ciphertext (N B)] || [GCM Tag (16B)]`（含空 FIN 帧也必须加密以认证 `FlagFin`）。
+  - 接收端严格校验 `Flags` 含 `FlagEncrypted`、通道 `seq == expectedSeq` 且 AES-256-GCM 认证标签通过，任何篡改、重放、乱序或明文降级立即以 `STREAM_RESET("e2ee_handshake_failed")` 中止执行。
+
+### 9.3 后台异步任务与 `JOB_CONTROL` 控制帧（`type = 18..19`）
+
+- `EXEC_OPEN` 新增可选字段 `detach?: bool`；`EXEC_STARTED` 新增可选字段 `jobId?: string`（格式 `job_<16hex>`）。`detach == true` 时 Agent A 执行完整鉴权与策略校验后在后台拉起任务并持久化至 `<DataDir>/mirror/jobs/<jobId>/`（`0600`），立即返回 `EXEC_STARTED`（含 `jobId`）与 `EXEC_EXIT(exitCode: 0)`。
+- 控制帧 `JOB_CONTROL`（`18`, `streamId = 0`, `Control` 优先）：
+  `{ requestId, agentId, action ("list"|"status"|"logs"|"cancel"), jobId?, tailBytes?, callerToken?, clientDeviceId?, deviceAuthToken? }`
+- 控制帧 `JOB_CONTROL_RESULT`（`19`, `streamId = 0`, `Control` 优先）：
+  `{ requestId, ok, errorCode?, message?, jobs?, job?, stdout?, stderr?, truncated? }`
+- 中继端点 `POST /v1/jobs`：接收 `{ agentId, action, jobId?, tailBytes?, callerToken?, clientDeviceId?, deviceAuthToken? }`，校验 `agentId` 与 `action`、执行 IP 速率限制并经隧道 RPC `JOB_CONTROL`/`JOB_CONTROL_RESULT` 透传至目标在线 Agent A（严禁记录日志或落盘 `callerToken`/`deviceAuthToken`）；`ok == true` 返回 `200 OK`，错误按语义映射 `400`/`401`/`403`/`404 (job_not_found)`/`429`/`503 (agent_offline)`。

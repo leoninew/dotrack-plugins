@@ -71,6 +71,27 @@ public static class MirrorProtocolConstants
     /// <summary>Default maximum global in-flight pairing requests.</summary>
     public const int PairingMaxGlobalCount = 256;
 
+    /// <summary>Canonical Stage 3 E2EE algorithm identifier.</summary>
+    public const string E2eeAlgorithmX25519Aes256Gcm = "x25519-aes256gcm";
+
+    /// <summary>Per-frame E2EE wire overhead in bytes (8-byte sequence number + 16-byte GCM tag).</summary>
+    public const int E2eeFrameOverheadBytes = 24;
+
+    /// <summary>Maximum plaintext chunk length in bytes when E2EE is enabled (<c>65536 - 24</c>).</summary>
+    public const int E2eeMaxPlaintextChunkBytes = MaxChunkBytes - E2eeFrameOverheadBytes;
+
+    /// <summary>Fixed ASCII prefix for the 35-byte E2EE frame AAD.</summary>
+    public const string E2eeAadPrefix = "dotrack-mirror-v1:frame";
+
+    /// <summary>Domain prefix used to compute the 32-byte HKDF salt for an E2EE session.</summary>
+    public const string E2eeSaltPrefix = "dotrack-mirror-v1:e2ee-salt";
+
+    /// <summary>HKDF info string for client-to-agent (<c>STDIN_DATA</c>) key and base IV derivation.</summary>
+    public const string E2eeInfoC2A = "dotrack-mirror-v1:e2ee:c2a";
+
+    /// <summary>HKDF info string for agent-to-client (<c>STDOUT_DATA</c>/<c>STDERR_DATA</c>) key and base IV derivation.</summary>
+    public const string E2eeInfoA2C = "dotrack-mirror-v1:e2ee:a2c";
+
     /// <summary>Default GitHub repository hosting <c>mirror-relay</c> releases.</summary>
     public const string DefaultRelayRepo = "leoninew/dotrack-mirror";
 

@@ -1,3 +1,5 @@
+using DotRack.Plugin.Mirror.Protocol;
+
 namespace DotRack.Plugin.Mirror.Relay;
 
 /// <summary>
@@ -52,6 +54,12 @@ public sealed record RelayAgentInfo
 
     /// <summary>Number of active command execution streams on this agent.</summary>
     public int ActiveStreams { get; init; }
+
+    /// <summary>Optional Stage 3 capability/routing tags declared by the agent.</summary>
+    public IReadOnlyList<string>? Tags { get; init; }
+
+    /// <summary>Optional Stage 3 policy, exposed tools, and feature capabilities declared by the agent.</summary>
+    public AgentCapabilitiesPayload? Capabilities { get; init; }
 }
 
 /// <summary>
@@ -61,6 +69,42 @@ public sealed record RelayAgentsResponse
 {
     /// <summary>List of currently online agents.</summary>
     public IReadOnlyList<RelayAgentInfo> Agents { get; init; } = [];
+}
+
+/// <summary>
+/// Response payload returned by <c>GET /v1/agents/{agentId}</c>.
+/// </summary>
+public sealed record RelayAgentDetailResponse
+{
+    /// <summary>Online agent snapshot including optional Stage 3 tags and capabilities.</summary>
+    public RelayAgentInfo Agent { get; init; } = new();
+}
+
+/// <summary>
+/// Request payload for <c>POST /v1/jobs</c> (Stage 3 background job control).
+/// </summary>
+public sealed record JobControlHttpRequest
+{
+    /// <summary>Target agent identifier.</summary>
+    public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>Control action: <c>list</c>, <c>status</c>, <c>logs</c>, or <c>cancel</c>.</summary>
+    public string Action { get; init; } = string.Empty;
+
+    /// <summary>Target job identifier (required for <c>status</c>, <c>logs</c>, and <c>cancel</c>).</summary>
+    public string? JobId { get; init; }
+
+    /// <summary>Maximum trailing bytes to read for <c>logs</c> (optional).</summary>
+    public int? TailBytes { get; init; }
+
+    /// <summary>Optional Stage 1 caller authentication token.</summary>
+    public string? CallerToken { get; init; }
+
+    /// <summary>Optional Stage 2 client device identifier.</summary>
+    public string? ClientDeviceId { get; init; }
+
+    /// <summary>Optional Stage 2 short-lived device authentication token.</summary>
+    public string? DeviceAuthToken { get; init; }
 }
 
 /// <summary>

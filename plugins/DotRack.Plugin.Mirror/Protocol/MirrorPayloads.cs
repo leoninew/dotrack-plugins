@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace DotRack.Plugin.Mirror.Protocol;
 
 /// <summary>
@@ -28,6 +30,12 @@ public sealed record AuthHelloPayload
 
     /// <summary>Protocol major version (must be <c>1</c>).</summary>
     public int ProtocolVersion { get; init; } = MirrorProtocolConstants.Version;
+
+    /// <summary>Optional discovery tags declared by the agent (Stage 3).</summary>
+    public IReadOnlyList<string>? Tags { get; init; }
+
+    /// <summary>Optional capabilities and policy summary declared by the agent (Stage 3).</summary>
+    public AgentCapabilitiesPayload? Capabilities { get; init; }
 }
 
 /// <summary>
@@ -136,6 +144,12 @@ public sealed record ExecOpenPayload
 
     /// <summary>Whether standard input frames will follow.</summary>
     public bool HasStdin { get; init; }
+
+    /// <summary>Optional Stage 3 X25519 E2EE ephemeral handshake parameters from caller.</summary>
+    public E2eeHandshakePayload? E2ee { get; init; }
+
+    /// <summary>Optional Stage 3 detached background job flag.</summary>
+    public bool? Detach { get; init; }
 }
 
 /// <summary>
@@ -154,6 +168,12 @@ public sealed record ExecStartedPayload
 
     /// <summary>Optional grant ID when authorized via Stage 2 device authentication (used for instant revocation).</summary>
     public string? GrantId { get; init; }
+
+    /// <summary>Optional Stage 3 X25519 E2EE ephemeral handshake response from agent.</summary>
+    public E2eeHandshakePayload? E2ee { get; init; }
+
+    /// <summary>Optional Stage 3 detached background job identifier (<c>job_&lt;16hex&gt;</c>).</summary>
+    public string? JobId { get; init; }
 }
 
 /// <summary>
@@ -379,4 +399,168 @@ public sealed record DeviceAuthExchangeResultPayload
 
     /// <summary>UTC RFC3339 expiration timestamp of <see cref="DeviceToken"/>.</summary>
     public string? ExpiresAt { get; init; }
+}
+
+/// <summary>
+/// Single probed tool capability entry reported by an agent in <see cref="AgentCapabilitiesPayload"/>.
+/// </summary>
+public sealed record ExposedToolPayload
+{
+    /// <summary>Command or tool name.</summary>
+    public string Name { get; init; } = string.Empty;
+
+    /// <summary>Whether the executable was found on the agent's <c>PATH</c>.</summary>
+    public bool Available { get; init; }
+
+    /// <summary>Resolved executable path when <see cref="Available"/> is <see langword="true"/>.</summary>
+    public string? Path { get; init; }
+}
+
+/// <summary>
+/// Capabilities and policy summary advertised by an agent during <c>AUTH_HELLO</c> (Stage 3).
+/// </summary>
+public sealed record AgentCapabilitiesPayload
+{
+    /// <summary>Effective policy mode (<c>unrestricted</c> or <c>allowlist</c>).</summary>
+    public string PolicyMode { get; init; } = "unrestricted";
+
+    /// <summary>Whether shell execution (<c>--shell</c>) is permitted by default policy.</summary>
+    public bool AllowShell { get; init; } = true;
+
+    /// <summary>Allowed command names when <see cref="PolicyMode"/> is <c>allowlist</c>.</summary>
+    public IReadOnlyList<string>? AllowedCommands { get; init; }
+
+    /// <summary>Probed availability of exposed or allowlisted tools on this agent.</summary>
+    public IReadOnlyList<ExposedToolPayload>? ExposedTools { get; init; }
+
+    /// <summary>Whether this agent supports Stage 3 X25519 + AES-256-GCM E2EE.</summary>
+    [JsonPropertyName("supportsE2EE")]
+    public bool SupportsE2ee { get; init; } = true;
+
+    /// <summary>Whether this agent requires E2EE for all execution requests.</summary>
+    [JsonPropertyName("requireE2EE")]
+    public bool RequireE2ee { get; init; }
+
+    /// <summary>Whether this agent supports Stage 3 detached background jobs (<c>--detach</c>).</summary>
+    public bool SupportsDetach { get; init; } = true;
+}
+
+/// <summary>
+/// Ephemeral X25519 key-exchange handshake metadata carried inside <c>EXEC_OPEN</c> and <c>EXEC_STARTED</c>.
+/// </summary>
+public sealed record E2eeHandshakePayload
+{
+    /// <summary>E2EE algorithm identifier (expected <c>x25519-aes256gcm</c>).</summary>
+    public string Algorithm { get; init; } = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm;
+
+    /// <summary>32-byte raw X25519 ephemeral public key encoded as unpadded base64url (43 characters).</summary>
+    public string EphemeralPublicKey { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// Summary metadata describing a Stage 3 detached background job.
+/// </summary>
+public sealed record JobSummaryPayload
+{
+    /// <summary>Unique job identifier (<c>job_&lt;16hex&gt;</c>).</summary>
+    public string JobId { get; init; } = string.Empty;
+
+    /// <summary>Agent identifier hosting this job.</summary>
+    public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>Command and arguments executed by this job.</summary>
+    public IReadOnlyList<string> Argv { get; init; } = [];
+
+    /// <summary>Whether the job ran in shell mode.</summary>
+    public bool Shell { get; init; }
+
+    /// <summary>Effective working directory of the job.</summary>
+    public string? Cwd { get; init; }
+
+    /// <summary>Job lifecycle status (<c>running</c>, <c>completed</c>, <c>failed</c>, <c>cancelled</c>, <c>timed_out</c>).</summary>
+    public string Status { get; init; } = string.Empty;
+
+    /// <summary>Operating system process ID of the job.</summary>
+    public int Pid { get; init; }
+
+    /// <summary>Exit code once the job has finished, if available.</summary>
+    public int? ExitCode { get; init; }
+
+    /// <summary>UTC RFC3339 timestamp when the job started.</summary>
+    public string StartedAt { get; init; } = string.Empty;
+
+    /// <summary>UTC RFC3339 timestamp when the job finished, if completed.</summary>
+    public string? CompletedAt { get; init; }
+
+    /// <summary>Elapsed execution duration in milliseconds.</summary>
+    public long? DurationMs { get; init; }
+
+    /// <summary>Optional client device identifier that launched the job.</summary>
+    public string? ClientDeviceId { get; init; }
+
+    /// <summary>Optional trust grant identifier that authorized the job.</summary>
+    public string? GrantId { get; init; }
+}
+
+/// <summary>
+/// JSON payload for <see cref="MirrorFrameType.JobControl"/> (<c>type = 18, streamId = 0</c>).
+/// </summary>
+public sealed record JobControlPayload
+{
+    /// <summary>Relay RPC correlation identifier.</summary>
+    public string RequestId { get; init; } = string.Empty;
+
+    /// <summary>Target agent identifier.</summary>
+    public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>Control action (<c>list</c>, <c>status</c>, <c>logs</c>, or <c>cancel</c>).</summary>
+    public string Action { get; init; } = string.Empty;
+
+    /// <summary>Target job identifier (required for <c>status</c>, <c>logs</c>, and <c>cancel</c>).</summary>
+    public string? JobId { get; init; }
+
+    /// <summary>Maximum trailing bytes to return for <c>logs</c>.</summary>
+    public int? TailBytes { get; init; }
+
+    /// <summary>Optional Stage 1 caller token forwarded opaquely to the target agent.</summary>
+    public string? CallerToken { get; init; }
+
+    /// <summary>Optional Stage 2 client device identifier.</summary>
+    public string? ClientDeviceId { get; init; }
+
+    /// <summary>Optional Stage 2 bound device authentication token forwarded opaquely to the target agent.</summary>
+    public string? DeviceAuthToken { get; init; }
+}
+
+/// <summary>
+/// JSON payload for <see cref="MirrorFrameType.JobControlResult"/> (<c>type = 19, streamId = 0</c>).
+/// </summary>
+public sealed record JobControlResultPayload
+{
+    /// <summary>Relay RPC correlation identifier matching <see cref="JobControlPayload.RequestId"/>.</summary>
+    public string RequestId { get; init; } = string.Empty;
+
+    /// <summary>Whether the job control operation succeeded.</summary>
+    public bool Ok { get; init; }
+
+    /// <summary>Canonical error code when <see cref="Ok"/> is <see langword="false"/>.</summary>
+    public string? ErrorCode { get; init; }
+
+    /// <summary>Optional human-readable status or error message.</summary>
+    public string? Message { get; init; }
+
+    /// <summary>Job list returned for <c>action = "list"</c>.</summary>
+    public IReadOnlyList<JobSummaryPayload>? Jobs { get; init; }
+
+    /// <summary>Job summary returned for <c>status</c>, <c>logs</c>, or <c>cancel</c>.</summary>
+    public JobSummaryPayload? Job { get; init; }
+
+    /// <summary>Captured standard output returned for <c>action = "logs"</c>.</summary>
+    public string? Stdout { get; init; }
+
+    /// <summary>Captured standard error returned for <c>action = "logs"</c>.</summary>
+    public string? Stderr { get; init; }
+
+    /// <summary>Indicates whether <see cref="Stdout"/> or <see cref="Stderr"/> was truncated by <c>tailBytes</c>.</summary>
+    public bool? Truncated { get; init; }
 }

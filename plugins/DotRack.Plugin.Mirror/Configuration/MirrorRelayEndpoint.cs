@@ -58,10 +58,10 @@ public static class MirrorRelayEndpoint
     }
 
     /// <summary>
-    /// Builds an HTTP(S) URI targeting <paramref name="relativePath"/> under <paramref name="relayBaseUri"/>,
-    /// preserving any reverse-proxy subpath prefix.
+    /// Builds an HTTP(S) URI targeting <paramref name="relativePath"/> and optional <paramref name="query"/>
+    /// under <paramref name="relayBaseUri"/>, preserving any reverse-proxy subpath prefix.
     /// </summary>
-    public static Uri BuildHttpUri(Uri relayBaseUri, string relativePath)
+    public static Uri BuildHttpUri(Uri relayBaseUri, string relativePath, string? query = null)
     {
         ArgumentNullException.ThrowIfNull(relayBaseUri);
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
@@ -73,7 +73,7 @@ public static class MirrorRelayEndpoint
             _ => throw new CommandUsageException($"Unsupported relay URL scheme '{relayBaseUri.Scheme}'."),
         };
 
-        return BuildSubpathUri(relayBaseUri, httpScheme, relativePath, query: null);
+        return BuildSubpathUri(relayBaseUri, httpScheme, relativePath, query);
     }
 
     /// <summary>

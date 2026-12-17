@@ -162,6 +162,23 @@ func (s *RelayServer) route(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleListAgents(w, r)
+	case strings.HasPrefix(path, "/v1/agents/"):
+		if r.Method != http.MethodGet {
+			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
+			return
+		}
+		agentID := strings.TrimPrefix(path, "/v1/agents/")
+		if agentID == "" || strings.Contains(agentID, "/") {
+			v1.WriteJSONError(w, http.StatusNotFound, v1.CodeInvalidRequest, "Not found")
+			return
+		}
+		s.handleGetAgent(w, r, agentID)
+	case path == "/v1/jobs":
+		if r.Method != http.MethodPost {
+			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
+			return
+		}
+		s.handleJobControl(w, r)
 	case path == "/v1/pairings":
 		if r.Method != http.MethodPost {
 			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
@@ -230,6 +247,10 @@ type agentsListResponse struct {
 	Agents []registry.AgentSnapshot `json:"agents"`
 }
 
+type agentDetailResponse struct {
+	Agent registry.AgentSnapshot `json:"agent"`
+}
+
 func (s *RelayServer) handleListAgents(w http.ResponseWriter, r *http.Request) {
 	token, ok := extractBearerToken(r.Header.Get("Authorization"))
 	if !ok || !config.VerifyBearerToken(token, s.cfg.APIToken, s.store) {
@@ -239,12 +260,53 @@ func (s *RelayServer) handleListAgents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	agents := s.registry.ListOnline()
+	tagFilter := strings.TrimSpace(r.URL.Query().Get("tag"))
+	if tagFilter != "" {
+		filtered := make([]registry.AgentSnapshot, 0, len(agents))
+		for _, a := range agents {
+			if hasTagFold(a.Tags, tagFilter) {
+				filtered = append(filtered, a)
+			}
+		}
+		agents = filtered
+	}
 	if agents == nil {
 		agents = []registry.AgentSnapshot{}
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(agentsListResponse{Agents: agents})
+}
+
+func (s *RelayServer) handleGetAgent(w http.ResponseWriter, r *http.Request, agentID string) {
+	token, ok := extractBearerToken(r.Header.Get("Authorization"))
+	if !ok || !config.VerifyBearerToken(token, s.cfg.APIToken, s.store) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="mirror-relay"`)
+		v1.WriteJSONError(w, http.StatusUnauthorized, v1.CodeUnauthorized, "Missing or invalid bearer token")
+		return
+	}
+
+	if !v1.IsValidAgentID(agentID) {
+		v1.WriteJSONError(w, http.StatusBadRequest, v1.CodeInvalidAgentID, "Invalid agentId format")
+		return
+	}
+	sess := s.registry.Get(agentID)
+	if sess == nil {
+		v1.WriteJSONError(w, http.StatusNotFound, v1.CodeAgentOffline, "Target agent is not connected")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(agentDetailResponse{Agent: sess.Snapshot()})
+}
+
+func hasTagFold(tags []string, target string) bool {
+	for _, t := range tags {
+		if strings.EqualFold(t, target) {
+			return true
+		}
+	}
+	return false
 }
 
 func extractBearerToken(header string) (string, bool) {

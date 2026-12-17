@@ -65,6 +65,18 @@ public static class MirrorErrorCodes
     /// <summary>Pairing or device authentication request exceeded rate limits.</summary>
     public const string PairingRateLimited = "pairing_rate_limited";
 
+    /// <summary>Execution request was rejected by the target agent's command/cwd/shell/env policy.</summary>
+    public const string PolicyDenied = "policy_denied";
+
+    /// <summary>Target agent requires Stage 3 end-to-end encryption (<c>--e2ee</c>).</summary>
+    public const string E2eeRequired = "e2ee_required";
+
+    /// <summary>End-to-end encryption handshake, authentication tag, or sequence verification failed.</summary>
+    public const string E2eeHandshakeFailed = "e2ee_handshake_failed";
+
+    /// <summary>Requested detached background job was not found on the target agent.</summary>
+    public const string JobNotFound = "job_not_found";
+
     /// <summary>Wire frame is shorter than the 8-byte fixed header.</summary>
     public const string FrameTooShort = "frame_too_short";
 
@@ -105,5 +117,9 @@ public static class MirrorErrorCodes
         PairingExpired,
         PairingRejected,
         PairingRateLimited,
+        PolicyDenied,
+        E2eeRequired,
+        E2eeHandshakeFailed,
+        JobNotFound,
     ];
 }

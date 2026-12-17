@@ -59,6 +59,12 @@ public sealed record MirrorExecOptions
     /// <summary>When <see langword="true"/>, bypasses JSON mode formatting and streams raw stdout/stderr bytes.</summary>
     public bool RawMode { get; init; }
 
+    /// <summary>When <see langword="true"/>, negotiates Stage 3 X25519 + AES-256-GCM end-to-end payload encryption.</summary>
+    public bool UseE2ee { get; init; }
+
+    /// <summary>When <see langword="true"/>, runs the command as a detached background job and returns immediately with <c>jobId</c>.</summary>
+    public bool Detach { get; init; }
+
     /// <summary>Optional explicit request ID (auto-generated if omitted).</summary>
     public string? RequestId { get; init; }
 
@@ -112,6 +118,9 @@ public sealed record MirrorExecJsonResult
 
     /// <summary>Human-readable error description when transport failed or cancellation timed out.</summary>
     public string? ErrorMessage { get; init; }
+
+    /// <summary>Optional Stage 3 detached background job identifier returned when <c>--detach</c> is used.</summary>
+    public string? JobId { get; init; }
 }
 
 /// <summary>
@@ -477,8 +486,30 @@ public sealed class MirrorExecRunner
                 rawStderr = context.Streams.OpenStandardError();
             }
 
+            MirrorE2eeSession? e2eeSession = null;
             try
             {
+                if (options.UseE2ee && options.Detach)
+                {
+                    return ExecAttemptOutcome.Completed(
+                        EmitTransportError(
+                            context,
+                            jsonMode,
+                            options.TargetAgentId,
+                            requestId,
+                            ElapsedMs(startedTimestamp),
+                            MirrorErrorCodes.InvalidRequest,
+                            "--e2ee and --detach cannot be used together.",
+                            [],
+                            []));
+                }
+
+                X25519KeyPair? clientEphemeral = options.UseE2ee
+                    ? MirrorE2eeSession.GenerateEphemeralKeyPair()
+                    : null;
+
+                var effectiveHasStdin = options.HasStdin && !options.Detach;
+
                 // Send EXEC_OPEN first on the FIFO data queue (streamId = 1)
                 var openFrame = MirrorFrame.CreateJson(
                     MirrorFrameType.ExecOpen,
@@ -496,7 +527,15 @@ public sealed class MirrorExecRunner
                         Cwd = string.IsNullOrWhiteSpace(options.Cwd) ? null : options.Cwd.Trim(),
                         Env = options.Env is { Count: > 0 } ? options.Env : null,
                         TimeoutSec = options.TimeoutSeconds,
-                        HasStdin = options.HasStdin,
+                        HasStdin = effectiveHasStdin,
+                        E2ee = clientEphemeral is not null
+                            ? new E2eeHandshakePayload
+                            {
+                                Algorithm = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm,
+                                EphemeralPublicKey = clientEphemeral.PublicKeyBase64Url,
+                            }
+                            : null,
+                        Detach = options.Detach ? true : null,
                     });
 
                 await sender.EnqueueDataAsync(openFrame, sessionCts.Token).ConfigureAwait(false);
@@ -537,13 +576,16 @@ public sealed class MirrorExecRunner
                     }
                 });
 
-                var stdinTask = options.HasStdin
-                    ? PumpStdinAsync(context.Streams, sender, sendWindow, stdinCts.Token)
+                // When E2EE is enabled, defer starting PumpStdinAsync until EXEC_STARTED.e2ee completes the handshake.
+                var stdinTask = effectiveHasStdin && !options.UseE2ee
+                    ? PumpStdinAsync(context.Streams, sender, sendWindow, e2eeSession: null, stdinCts.Token)
                     : Task.CompletedTask;
 
                 ExecExitPayload? remoteExit = null;
+                string? detachedJobId = null;
                 string? transportErrorCode = null;
                 string? transportErrorMessage = null;
+                MirrorFrame? pendingClientResetFrame = null;
                 var sawAnyOutputOrStart = false;
 
                 try
@@ -563,42 +605,147 @@ public sealed class MirrorExecRunner
                         {
                             case MirrorFrameType.ExecStarted:
                                 sawAnyOutputOrStart = true;
+                                var startedPayload = frame.Payload.IsEmpty
+                                    ? null
+                                    : frame.DecodeJsonPayload<ExecStartedPayload>();
+
+                                if (!string.IsNullOrWhiteSpace(startedPayload?.JobId))
+                                {
+                                    detachedJobId = startedPayload.JobId;
+                                }
+
+                                if (options.UseE2ee)
+                                {
+                                    if (startedPayload?.E2ee is null)
+                                    {
+                                        transportErrorCode = MirrorErrorCodes.E2eeHandshakeFailed;
+                                        transportErrorMessage = "Target agent did not return an E2EE handshake payload in EXEC_STARTED.";
+                                        pendingClientResetFrame = CreateStreamResetFrame(transportErrorCode, transportErrorMessage);
+                                        break;
+                                    }
+
+                                    try
+                                    {
+                                        e2eeSession = MirrorE2eeSession.CreateForClient(requestId, clientEphemeral!, startedPayload.E2ee);
+                                    }
+                                    catch (MirrorProtocolException ex)
+                                    {
+                                        transportErrorCode = ex.ErrorCode;
+                                        transportErrorMessage = ex.Message;
+                                        pendingClientResetFrame = CreateStreamResetFrame(transportErrorCode, transportErrorMessage);
+                                        break;
+                                    }
+
+                                    if (effectiveHasStdin)
+                                    {
+                                        stdinTask = PumpStdinAsync(context.Streams, sender, sendWindow, e2eeSession, stdinCts.Token);
+                                    }
+                                }
+
                                 break;
 
                             case MirrorFrameType.StdoutData:
                                 sawAnyOutputOrStart = true;
-                                if (!frame.Payload.IsEmpty)
                                 {
-                                    if (jsonMode)
+                                    var wireLength = frame.Payload.Length;
+                                    ReadOnlyMemory<byte> plainBytes;
+                                    if (options.UseE2ee)
                                     {
-                                        await stdoutBuffer!.WriteAsync(frame.Payload, sessionCts.Token).ConfigureAwait(false);
+                                        if (e2eeSession is null)
+                                        {
+                                            transportErrorCode = MirrorErrorCodes.E2eeHandshakeFailed;
+                                            transportErrorMessage = "Received STDOUT_DATA before E2EE handshake completed.";
+                                            pendingClientResetFrame = CreateStreamResetFrame(transportErrorCode, transportErrorMessage);
+                                            break;
+                                        }
+
+                                        try
+                                        {
+                                            plainBytes = e2eeSession.DecryptFrame(frame);
+                                        }
+                                        catch (MirrorProtocolException ex)
+                                        {
+                                            transportErrorCode = ex.ErrorCode;
+                                            transportErrorMessage = ex.Message;
+                                            pendingClientResetFrame = CreateStreamResetFrame(transportErrorCode, transportErrorMessage);
+                                            break;
+                                        }
                                     }
                                     else
                                     {
-                                        await rawStdout!.WriteAsync(frame.Payload, sessionCts.Token).ConfigureAwait(false);
-                                        await rawStdout.FlushAsync(sessionCts.Token).ConfigureAwait(false);
+                                        plainBytes = frame.Payload;
                                     }
 
-                                    ReplenishIfNeeded(receiveWindow, frame.Payload.Length, sender);
+                                    if (!plainBytes.IsEmpty)
+                                    {
+                                        if (jsonMode)
+                                        {
+                                            await stdoutBuffer!.WriteAsync(plainBytes, sessionCts.Token).ConfigureAwait(false);
+                                        }
+                                        else
+                                        {
+                                            await rawStdout!.WriteAsync(plainBytes, sessionCts.Token).ConfigureAwait(false);
+                                            await rawStdout.FlushAsync(sessionCts.Token).ConfigureAwait(false);
+                                        }
+                                    }
+
+                                    if (wireLength > 0)
+                                    {
+                                        ReplenishIfNeeded(receiveWindow, wireLength, sender);
+                                    }
                                 }
 
                                 break;
 
                             case MirrorFrameType.StderrData:
                                 sawAnyOutputOrStart = true;
-                                if (!frame.Payload.IsEmpty)
                                 {
-                                    if (jsonMode)
+                                    var wireLength = frame.Payload.Length;
+                                    ReadOnlyMemory<byte> plainBytes;
+                                    if (options.UseE2ee)
                                     {
-                                        await stderrBuffer!.WriteAsync(frame.Payload, sessionCts.Token).ConfigureAwait(false);
+                                        if (e2eeSession is null)
+                                        {
+                                            transportErrorCode = MirrorErrorCodes.E2eeHandshakeFailed;
+                                            transportErrorMessage = "Received STDERR_DATA before E2EE handshake completed.";
+                                            pendingClientResetFrame = CreateStreamResetFrame(transportErrorCode, transportErrorMessage);
+                                            break;
+                                        }
+
+                                        try
+                                        {
+                                            plainBytes = e2eeSession.DecryptFrame(frame);
+                                        }
+                                        catch (MirrorProtocolException ex)
+                                        {
+                                            transportErrorCode = ex.ErrorCode;
+                                            transportErrorMessage = ex.Message;
+                                            pendingClientResetFrame = CreateStreamResetFrame(transportErrorCode, transportErrorMessage);
+                                            break;
+                                        }
                                     }
                                     else
                                     {
-                                        await rawStderr!.WriteAsync(frame.Payload, sessionCts.Token).ConfigureAwait(false);
-                                        await rawStderr.FlushAsync(sessionCts.Token).ConfigureAwait(false);
+                                        plainBytes = frame.Payload;
                                     }
 
-                                    ReplenishIfNeeded(receiveWindow, frame.Payload.Length, sender);
+                                    if (!plainBytes.IsEmpty)
+                                    {
+                                        if (jsonMode)
+                                        {
+                                            await stderrBuffer!.WriteAsync(plainBytes, sessionCts.Token).ConfigureAwait(false);
+                                        }
+                                        else
+                                        {
+                                            await rawStderr!.WriteAsync(plainBytes, sessionCts.Token).ConfigureAwait(false);
+                                            await rawStderr.FlushAsync(sessionCts.Token).ConfigureAwait(false);
+                                        }
+                                    }
+
+                                    if (wireLength > 0)
+                                    {
+                                        ReplenishIfNeeded(receiveWindow, wireLength, sender);
+                                    }
                                 }
 
                                 break;
@@ -654,7 +801,7 @@ public sealed class MirrorExecRunner
                         // Best-effort reset frame.
                     }
 
-                    await CleanupUplinkAsync(stdinCts, sendWindow, stdinTask, sender, channel).ConfigureAwait(false);
+                    await CleanupUplinkAsync(stdinCts, sendWindow, stdinTask, sender, channel, pendingClientResetFrame).ConfigureAwait(false);
                     return ExecAttemptOutcome.Completed(
                         EmitLocalCancel(
                             context,
@@ -681,7 +828,7 @@ public sealed class MirrorExecRunner
                     transportErrorMessage = $"I/O error during execution: {ex.Message}";
                 }
 
-                await CleanupUplinkAsync(stdinCts, sendWindow, stdinTask, sender, channel).ConfigureAwait(false);
+                await CleanupUplinkAsync(stdinCts, sendWindow, stdinTask, sender, channel, pendingClientResetFrame).ConfigureAwait(false);
 
                 if (remoteExit is not null)
                 {
@@ -701,7 +848,12 @@ public sealed class MirrorExecRunner
                             Stderr = Encoding.UTF8.GetString(stderrBuffer!.ToArray()),
                             ErrorCode = null,
                             ErrorMessage = null,
+                            JobId = detachedJobId,
                         });
+                    }
+                    else if (options.Detach && !string.IsNullOrWhiteSpace(detachedJobId))
+                    {
+                        context.Output.WriteResultLine($"Detached job started: {detachedJobId}");
                     }
 
                     return ExecAttemptOutcome.Completed(exitCode);
@@ -748,6 +900,8 @@ public sealed class MirrorExecRunner
             }
             finally
             {
+                e2eeSession?.Dispose();
+
                 if (rawStdout is not null)
                 {
                     await rawStdout.FlushAsync(CancellationToken.None).ConfigureAwait(false);
@@ -783,13 +937,28 @@ public sealed class MirrorExecRunner
         }
     }
 
+    private static MirrorFrame CreateStreamResetFrame(string errorCode, string reason) =>
+        MirrorFrame.CreateJson(
+            MirrorFrameType.StreamReset,
+            CallerStreamId,
+            MirrorFrameFlags.Fin,
+            new StreamResetPayload
+            {
+                Code = errorCode,
+                Reason = reason,
+            });
+
     private static async Task PumpStdinAsync(
         ICommandStreams streams,
         PrioritizedFrameSender sender,
         StreamSendWindow sendWindow,
+        MirrorE2eeSession? e2eeSession,
         CancellationToken cancellationToken)
     {
-        var buffer = ArrayPool<byte>.Shared.Rent(MirrorProtocolConstants.MaxChunkBytes);
+        var maxPlaintextChunk = e2eeSession is not null
+            ? MirrorProtocolConstants.E2eeMaxPlaintextChunkBytes
+            : MirrorProtocolConstants.MaxChunkBytes;
+        var buffer = ArrayPool<byte>.Shared.Rent(maxPlaintextChunk);
         try
         {
             await using var input = streams.OpenStandardInput();
@@ -799,7 +968,7 @@ public sealed class MirrorExecRunner
                 try
                 {
                     read = await input
-                        .ReadAsync(buffer.AsMemory(0, MirrorProtocolConstants.MaxChunkBytes), cancellationToken)
+                        .ReadAsync(buffer.AsMemory(0, maxPlaintextChunk), cancellationToken)
                         .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
@@ -819,29 +988,76 @@ public sealed class MirrorExecRunner
                 var offset = 0;
                 while (offset < read)
                 {
-                    var granted = await sendWindow
-                        .AcquireAsync(read - offset, cancellationToken)
-                        .ConfigureAwait(false);
+                    var remaining = read - offset;
+                    if (e2eeSession is not null)
+                    {
+                        var desiredPlain = Math.Min(remaining, MirrorProtocolConstants.E2eeMaxPlaintextChunkBytes);
+                        var grantedWire = await sendWindow
+                            .AcquireAtLeastAsync(
+                                MirrorProtocolConstants.E2eeFrameOverheadBytes + 1,
+                                desiredPlain + MirrorProtocolConstants.E2eeFrameOverheadBytes,
+                                cancellationToken)
+                            .ConfigureAwait(false);
 
-                    var chunk = new byte[granted];
-                    Buffer.BlockCopy(buffer, offset, chunk, 0, granted);
-                    offset += granted;
+                        var plainLen = grantedWire - MirrorProtocolConstants.E2eeFrameOverheadBytes;
+                        var encryptedFrame = e2eeSession.EncryptFrame(
+                            MirrorFrameType.StdinData,
+                            CallerStreamId,
+                            buffer.AsSpan(offset, plainLen),
+                            fin: false);
+                        offset += plainLen;
 
-                    await sender
-                        .EnqueueDataAsync(
-                            MirrorFrame.CreateBinary(MirrorFrameType.StdinData, CallerStreamId, chunk, fin: false),
-                            cancellationToken)
-                        .ConfigureAwait(false);
+                        await sender
+                            .EnqueueDataAsync(encryptedFrame, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var granted = await sendWindow
+                            .AcquireAsync(remaining, cancellationToken)
+                            .ConfigureAwait(false);
+
+                        var chunk = new byte[granted];
+                        Buffer.BlockCopy(buffer, offset, chunk, 0, granted);
+                        offset += granted;
+
+                        await sender
+                            .EnqueueDataAsync(
+                                MirrorFrame.CreateBinary(MirrorFrameType.StdinData, CallerStreamId, chunk, fin: false),
+                                cancellationToken)
+                            .ConfigureAwait(false);
+                    }
                 }
             }
 
             if (!cancellationToken.IsCancellationRequested)
             {
-                await sender
-                    .EnqueueDataAsync(
-                        MirrorFrame.CreateBinary(MirrorFrameType.StdinData, CallerStreamId, ReadOnlyMemory<byte>.Empty, fin: true),
-                        cancellationToken)
-                    .ConfigureAwait(false);
+                if (e2eeSession is not null)
+                {
+                    await sendWindow
+                        .AcquireAtLeastAsync(
+                            MirrorProtocolConstants.E2eeFrameOverheadBytes,
+                            MirrorProtocolConstants.E2eeFrameOverheadBytes,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+
+                    var finFrame = e2eeSession.EncryptFrame(
+                        MirrorFrameType.StdinData,
+                        CallerStreamId,
+                        ReadOnlySpan<byte>.Empty,
+                        fin: true);
+                    await sender
+                        .EnqueueDataAsync(finFrame, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    await sender
+                        .EnqueueDataAsync(
+                            MirrorFrame.CreateBinary(MirrorFrameType.StdinData, CallerStreamId, ReadOnlyMemory<byte>.Empty, fin: true),
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                }
             }
         }
         catch (OperationCanceledException)
@@ -875,7 +1091,8 @@ public sealed class MirrorExecRunner
         StreamSendWindow sendWindow,
         Task stdinTask,
         PrioritizedFrameSender sender,
-        MirrorWebSocketFrameChannel channel)
+        MirrorWebSocketFrameChannel channel,
+        MirrorFrame? finalResetFrame = null)
     {
         try
         {
@@ -898,6 +1115,28 @@ public sealed class MirrorExecRunner
         }
 
         sender.Abort();
+        try
+        {
+            await sender.Completion.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Sender stopped.
+        }
+
+        if (finalResetFrame is { } resetFrame)
+        {
+            try
+            {
+                using var resetCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+                await channel.SendFrameAsync(resetFrame, resetCts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort final reset frame before closing channel.
+            }
+        }
+
         await channel.CloseGracefullyAsync(WebSocketCloseStatus.NormalClosure, "exec complete", CancellationToken.None).ConfigureAwait(false);
     }
 

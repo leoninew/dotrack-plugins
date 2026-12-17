@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,16 +15,18 @@ import (
 )
 
 type AgentSnapshot struct {
-	AgentID         string `json:"agentId"`
-	Generation      uint64 `json:"generation"`
-	OS              string `json:"os"`
-	Arch            string `json:"arch"`
-	Hostname        string `json:"hostname"`
-	WorkDir         string `json:"workDir"`
-	AgentVersion    string `json:"agentVersion"`
-	ConnectedAt     string `json:"connectedAt"`
-	LastHeartbeatAt string `json:"lastHeartbeatAt"`
-	ActiveStreams   int    `json:"activeStreams"`
+	AgentID         string                       `json:"agentId"`
+	Generation      uint64                       `json:"generation"`
+	OS              string                       `json:"os"`
+	Arch            string                       `json:"arch"`
+	Hostname        string                       `json:"hostname"`
+	WorkDir         string                       `json:"workDir"`
+	AgentVersion    string                       `json:"agentVersion"`
+	ConnectedAt     string                       `json:"connectedAt"`
+	LastHeartbeatAt string                       `json:"lastHeartbeatAt"`
+	ActiveStreams   int                          `json:"activeStreams"`
+	Tags            []string                     `json:"tags,omitempty"`
+	Capabilities    *v1.AgentCapabilitiesPayload `json:"capabilities,omitempty"`
 }
 
 type TunnelSession struct {
@@ -34,6 +37,8 @@ type TunnelSession struct {
 	Hostname     string
 	WorkDir      string
 	AgentVersion string
+	Tags         []string
+	Capabilities *v1.AgentCapabilitiesPayload
 	ConnectedAt  time.Time
 
 	lastHeartbeatUnixNano atomic.Int64
@@ -60,9 +65,27 @@ type TunnelSession struct {
 	pendingProbes map[string]chan struct{}
 	nextProbeID   atomic.Uint64
 
-	rpcMu             sync.Mutex
-	pendingChallenges map[string]chan v1.DeviceAuthChallengeResultPayload
-	pendingExchanges  map[string]chan v1.DeviceAuthExchangeResultPayload
+	rpcMu              sync.Mutex
+	pendingChallenges  map[string]chan v1.DeviceAuthChallengeResultPayload
+	pendingExchanges   map[string]chan v1.DeviceAuthExchangeResultPayload
+	pendingJobControls map[string]chan v1.JobControlResultPayload
+}
+
+func normalizeTags(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, t := range raw {
+		trimmed := strings.TrimSpace(t)
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func newTunnelSession(
@@ -76,27 +99,30 @@ func newTunnelSession(
 	now := time.Now().UTC()
 	sessCtx, cancelCtx := context.WithCancel(context.Background())
 	s := &TunnelSession{
-		AgentID:           hello.AgentID,
-		Generation:        generation,
-		OS:                hello.OS,
-		Arch:              hello.Arch,
-		Hostname:          hello.Hostname,
-		WorkDir:           hello.WorkDir,
-		AgentVersion:      hello.AgentVersion,
-		ConnectedAt:       now,
-		conn:              conn,
-		cfg:               cfg,
-		onClose:           onClose,
-		onPairDecision:    onPairDecision,
-		sessCtx:           sessCtx,
-		cancelCtx:         cancelCtx,
-		controlCh:         make(chan []byte, 256),
-		dataCh:            make(chan []byte, 1024),
-		done:              make(chan struct{}),
-		streams:           make(map[uint32]*StreamHandle),
-		pendingProbes:     make(map[string]chan struct{}),
-		pendingChallenges: make(map[string]chan v1.DeviceAuthChallengeResultPayload),
-		pendingExchanges:  make(map[string]chan v1.DeviceAuthExchangeResultPayload),
+		AgentID:            hello.AgentID,
+		Generation:         generation,
+		OS:                 hello.OS,
+		Arch:               hello.Arch,
+		Hostname:           hello.Hostname,
+		WorkDir:            hello.WorkDir,
+		AgentVersion:       hello.AgentVersion,
+		Tags:               normalizeTags(hello.Tags),
+		Capabilities:       hello.Capabilities.Clone(),
+		ConnectedAt:        now,
+		conn:               conn,
+		cfg:                cfg,
+		onClose:            onClose,
+		onPairDecision:     onPairDecision,
+		sessCtx:            sessCtx,
+		cancelCtx:          cancelCtx,
+		controlCh:          make(chan []byte, 256),
+		dataCh:             make(chan []byte, 1024),
+		done:               make(chan struct{}),
+		streams:            make(map[uint32]*StreamHandle),
+		pendingProbes:      make(map[string]chan struct{}),
+		pendingChallenges:  make(map[string]chan v1.DeviceAuthChallengeResultPayload),
+		pendingExchanges:   make(map[string]chan v1.DeviceAuthExchangeResultPayload),
+		pendingJobControls: make(map[string]chan v1.JobControlResultPayload),
 	}
 	s.lastHeartbeatUnixNano.Store(now.UnixNano())
 	return s
@@ -115,6 +141,10 @@ func (s *TunnelSession) ActiveStreams() int {
 
 func (s *TunnelSession) Snapshot() AgentSnapshot {
 	lastHB := time.Unix(0, s.lastHeartbeatUnixNano.Load()).UTC()
+	var tags []string
+	if len(s.Tags) > 0 {
+		tags = append([]string(nil), s.Tags...)
+	}
 	return AgentSnapshot{
 		AgentID:         s.AgentID,
 		Generation:      s.Generation,
@@ -126,6 +156,8 @@ func (s *TunnelSession) Snapshot() AgentSnapshot {
 		ConnectedAt:     s.ConnectedAt.Format(time.RFC3339),
 		LastHeartbeatAt: lastHB.Format(time.RFC3339),
 		ActiveStreams:   s.ActiveStreams(),
+		Tags:            tags,
+		Capabilities:    s.Capabilities.Clone(),
 	}
 }
 
@@ -165,6 +197,7 @@ func (s *TunnelSession) failPending() {
 	s.rpcMu.Lock()
 	clear(s.pendingChallenges)
 	clear(s.pendingExchanges)
+	clear(s.pendingJobControls)
 	s.rpcMu.Unlock()
 
 	s.streamsMu.Lock()
@@ -349,6 +382,16 @@ func (s *TunnelSession) RequestDeviceAuthExchange(
 			ClientDeviceID: clientDeviceID,
 			Signature:      signature,
 		}
+	})
+}
+
+func (s *TunnelSession) RequestJobControl(
+	ctx context.Context,
+	req v1.JobControlPayload,
+) (v1.JobControlResultPayload, error) {
+	return doControlRPC(s, ctx, s.pendingJobControls, v1.FrameJobControl, func(reqID string) any {
+		req.RequestID = reqID
+		return req
 	})
 }
 
@@ -569,6 +612,11 @@ func (s *TunnelSession) handleFrame(frame v1.Frame) {
 
 	case v1.FrameDeviceAuthExchangeResult:
 		dispatchControlRPC(s, s.pendingExchanges, frame, func(r v1.DeviceAuthExchangeResultPayload) string {
+			return r.RequestID
+		})
+
+	case v1.FrameJobControlResult:
+		dispatchControlRPC(s, s.pendingJobControls, frame, func(r v1.JobControlResultPayload) string {
 			return r.RequestID
 		})
 

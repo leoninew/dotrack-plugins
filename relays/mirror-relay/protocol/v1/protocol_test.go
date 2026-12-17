@@ -2,11 +2,18 @@ package v1_test
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -101,9 +108,10 @@ func TestSharedFramesFixtureConstantsAndIdentifiers(t *testing.T) {
 	}
 
 	expectedFlags := map[string]uint16{
-		"none":   v1.FlagNone,
-		"fin":    v1.FlagFin,
-		"binary": v1.FlagBinary,
+		"none":      v1.FlagNone,
+		"fin":       v1.FlagFin,
+		"binary":    v1.FlagBinary,
+		"encrypted": v1.FlagEncrypted,
 	}
 	if len(fx.Flags) != len(expectedFlags) {
 		t.Fatalf("flags count mismatch: fixture=%d go=%d", len(fx.Flags), len(expectedFlags))
@@ -145,6 +153,8 @@ func TestSharedFramesFixtureConstantsAndIdentifiers(t *testing.T) {
 		"deviceAuthChallengeResult": v1.FrameDeviceAuthChallengeResult,
 		"deviceAuthExchange":        v1.FrameDeviceAuthExchange,
 		"deviceAuthExchangeResult":  v1.FrameDeviceAuthExchangeResult,
+		"jobControl":                v1.FrameJobControl,
+		"jobControlResult":          v1.FrameJobControlResult,
 		"execOpen":                  v1.FrameExecOpen,
 		"execStarted":               v1.FrameExecStarted,
 		"stdinData":                 v1.FrameStdinData,
@@ -732,6 +742,339 @@ func TestSharedDeviceAuthFixtureContract(t *testing.T) {
 			}
 			if !reflect.DeepEqual(wantObj, gotObj) {
 				t.Fatalf("typed round-trip mismatch:\nwant=%#v\ngot =%#v", wantObj, gotObj)
+			}
+		})
+	}
+}
+
+func TestSharedStage3FixtureContract(t *testing.T) {
+	fixturePath := filepath.Join("..", "..", "..", "..", "protocol", "mirror-v1", "fixtures", "stage3.json")
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("read shared stage3 fixture %s: %v", fixturePath, err)
+	}
+
+	var fx struct {
+		Constants struct {
+			E2EEAadPrefix      string `json:"e2eeAadPrefix"`
+			E2EEAlgorithm      string `json:"e2eeAlgorithm"`
+			E2EEInfoA2C        string `json:"e2eeInfoA2C"`
+			E2EEInfoC2A        string `json:"e2eeInfoC2A"`
+			E2EEMaxPlaintext   int    `json:"e2eeMaxPlaintextLen"`
+			E2EEOverheadBytes  int    `json:"e2eeOverheadBytes"`
+			E2EESaltPrefix     string `json:"e2eeSaltPrefix"`
+		} `json:"constants"`
+		Flags            map[string]uint16 `json:"flags"`
+		Stage3ErrorCodes []string          `json:"stage3ErrorCodes"`
+		Stage3FrameTypes map[string]uint8  `json:"stage3FrameTypes"`
+		E2EEVector       struct {
+			RequestID                 string `json:"requestId"`
+			ClientPrivateKeyHex       string `json:"clientPrivateKeyHex"`
+			ClientPrivateKeyBase64Url string `json:"clientPrivateKeyBase64Url"`
+			ClientPublicKeyHex        string `json:"clientPublicKeyHex"`
+			ClientPublicKeyBase64Url  string `json:"clientPublicKeyBase64Url"`
+			AgentPrivateKeyHex        string `json:"agentPrivateKeyHex"`
+			AgentPrivateKeyBase64Url  string `json:"agentPrivateKeyBase64Url"`
+			AgentPublicKeyHex         string `json:"agentPublicKeyHex"`
+			AgentPublicKeyBase64Url   string `json:"agentPublicKeyBase64Url"`
+			SharedSecretHex           string `json:"sharedSecretHex"`
+			SaltHex                   string `json:"saltHex"`
+			C2AKeyHex                 string `json:"c2aKeyHex"`
+			C2ABaseIvHex              string `json:"c2aBaseIvHex"`
+			A2CKeyHex                 string `json:"a2cKeyHex"`
+			A2CBaseIvHex              string `json:"a2cBaseIvHex"`
+			EncryptedFrames           []struct {
+				Name                string `json:"name"`
+				Version             uint8  `json:"version"`
+				Type                uint8  `json:"type"`
+				StreamID            uint32 `json:"streamId"`
+				Flags               uint16 `json:"flags"`
+				Direction           string `json:"direction"`
+				Seq                 uint64 `json:"seq"`
+				HeaderHex           string `json:"headerHex"`
+				NonceHex            string `json:"nonceHex"`
+				AadHex              string `json:"aadHex"`
+				PlaintextHex        string `json:"plaintextHex"`
+				EncryptedPayloadHex string `json:"encryptedPayloadHex"`
+				WireHex             string `json:"wireHex"`
+			} `json:"encryptedFrames"`
+		} `json:"e2eeVector"`
+		JSONSamples []struct {
+			Name      string          `json:"name"`
+			Version   uint8           `json:"version"`
+			Type      uint8           `json:"type"`
+			StreamID  uint32          `json:"streamId"`
+			Flags     uint16          `json:"flags"`
+			HeaderHex string          `json:"headerHex"`
+			Payload   json.RawMessage `json:"payload"`
+		} `json:"jsonSamples"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("unmarshal stage3.json: %v", err)
+	}
+
+	if fx.Constants.E2EEAlgorithm != v1.E2EEAlgorithmX25519AES256GCM ||
+		fx.Constants.E2EESaltPrefix != v1.E2EESaltPrefix ||
+		fx.Constants.E2EEInfoC2A != v1.E2EEInfoC2A ||
+		fx.Constants.E2EEInfoA2C != v1.E2EEInfoA2C ||
+		fx.Constants.E2EEAadPrefix != v1.E2EEAadPrefix ||
+		fx.Constants.E2EEOverheadBytes != v1.E2EEOverheadBytes ||
+		fx.Constants.E2EEMaxPlaintext != v1.E2EEMaxPlaintextLen {
+		t.Fatalf("stage3 constants mismatch: %+v", fx.Constants)
+	}
+	if fx.Flags["encrypted"] != v1.FlagEncrypted {
+		t.Fatalf("FlagEncrypted mismatch: fixture=%d go=%d", fx.Flags["encrypted"], v1.FlagEncrypted)
+	}
+	if fx.Stage3FrameTypes["jobControl"] != uint8(v1.FrameJobControl) ||
+		fx.Stage3FrameTypes["jobControlResult"] != uint8(v1.FrameJobControlResult) {
+		t.Fatalf("stage3FrameTypes mismatch: %+v", fx.Stage3FrameTypes)
+	}
+	if !v1.IsControlPriority(v1.FrameJobControl, 0) || !v1.IsControlPriority(v1.FrameJobControlResult, 0) {
+		t.Fatal("JOB_CONTROL and JOB_CONTROL_RESULT must be control priority")
+	}
+
+	// Verify stage3 error codes exist in AllErrorCodes.
+	allCodes := make(map[string]bool)
+	for _, c := range v1.AllErrorCodes() {
+		allCodes[string(c)] = true
+	}
+	for _, want := range fx.Stage3ErrorCodes {
+		if !allCodes[want] {
+			t.Fatalf("missing stage3 error code %q in AllErrorCodes()", want)
+		}
+	}
+
+	// Verify all 3 Stage 3 JSON samples.
+	if len(fx.JSONSamples) != 3 {
+		t.Fatalf("expected 3 stage3 jsonSamples, got %d", len(fx.JSONSamples))
+	}
+	for _, sample := range fx.JSONSamples {
+		t.Run(sample.Name, func(t *testing.T) {
+			wire, err := v1.EncodeFrame(v1.FrameType(sample.Type), sample.StreamID, sample.Flags, sample.Payload)
+			if err != nil {
+				t.Fatalf("EncodeFrame: %v", err)
+			}
+			if got := hex.EncodeToString(wire[:v1.HeaderSizeBytes]); got != sample.HeaderHex {
+				t.Fatalf("headerHex mismatch: want=%s got=%s", sample.HeaderHex, got)
+			}
+			decoded, err := v1.DecodeFrame(wire)
+			if err != nil {
+				t.Fatalf("DecodeFrame: %v", err)
+			}
+			var reencoded []byte
+			switch decoded.Type {
+			case v1.FrameAuthHello:
+				p, err := v1.DecodeJSONPayload[v1.AuthHelloPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode AuthHelloPayload: %v", err)
+				}
+				reencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode AuthHelloPayload: %v", err)
+				}
+			case v1.FrameJobControl:
+				p, err := v1.DecodeJSONPayload[v1.JobControlPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode JobControlPayload: %v", err)
+				}
+				reencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode JobControlPayload: %v", err)
+				}
+			case v1.FrameJobControlResult:
+				p, err := v1.DecodeJSONPayload[v1.JobControlResultPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode JobControlResultPayload: %v", err)
+				}
+				reencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode JobControlResultPayload: %v", err)
+				}
+			default:
+				t.Fatalf("unexpected sample type %d", decoded.Type)
+			}
+			var wantObj, gotObj any
+			if err := json.Unmarshal(sample.Payload, &wantObj); err != nil {
+				t.Fatalf("unmarshal sample: %v", err)
+			}
+			if err := json.Unmarshal(reencoded[v1.HeaderSizeBytes:], &gotObj); err != nil {
+				t.Fatalf("unmarshal reencoded: %v", err)
+			}
+			if !reflect.DeepEqual(wantObj, gotObj) {
+				t.Fatalf("stage3 typed JSON round-trip mismatch:\nwant=%#v\ngot =%#v", wantObj, gotObj)
+			}
+		})
+	}
+
+	// Verify RFC 7748 X25519 + HKDF-SHA256 + AES-256-GCM deterministic E2EE vector using Go stdlib.
+	vec := fx.E2EEVector
+	curve := ecdh.X25519()
+
+	clientPrivBytes, err := hex.DecodeString(vec.ClientPrivateKeyHex)
+	if err != nil {
+		t.Fatalf("decode clientPrivateKeyHex: %v", err)
+	}
+	if base64.RawURLEncoding.EncodeToString(clientPrivBytes) != vec.ClientPrivateKeyBase64Url {
+		t.Fatal("client private key base64url mismatch")
+	}
+	clientPriv, err := curve.NewPrivateKey(clientPrivBytes)
+	if err != nil {
+		t.Fatalf("client NewPrivateKey: %v", err)
+	}
+	clientPub := clientPriv.PublicKey()
+	if hex.EncodeToString(clientPub.Bytes()) != vec.ClientPublicKeyHex ||
+		base64.RawURLEncoding.EncodeToString(clientPub.Bytes()) != vec.ClientPublicKeyBase64Url {
+		t.Fatal("client X25519 public key mismatch")
+	}
+
+	agentPrivBytes, err := hex.DecodeString(vec.AgentPrivateKeyHex)
+	if err != nil {
+		t.Fatalf("decode agentPrivateKeyHex: %v", err)
+	}
+	if base64.RawURLEncoding.EncodeToString(agentPrivBytes) != vec.AgentPrivateKeyBase64Url {
+		t.Fatal("agent private key base64url mismatch")
+	}
+	agentPriv, err := curve.NewPrivateKey(agentPrivBytes)
+	if err != nil {
+		t.Fatalf("agent NewPrivateKey: %v", err)
+	}
+	agentPub := agentPriv.PublicKey()
+	if hex.EncodeToString(agentPub.Bytes()) != vec.AgentPublicKeyHex ||
+		base64.RawURLEncoding.EncodeToString(agentPub.Bytes()) != vec.AgentPublicKeyBase64Url {
+		t.Fatal("agent X25519 public key mismatch")
+	}
+
+	sharedC, err := clientPriv.ECDH(agentPub)
+	if err != nil {
+		t.Fatalf("client ECDH: %v", err)
+	}
+	sharedA, err := agentPriv.ECDH(clientPub)
+	if err != nil {
+		t.Fatalf("agent ECDH: %v", err)
+	}
+	if !bytes.Equal(sharedC, sharedA) || hex.EncodeToString(sharedC) != vec.SharedSecretHex {
+		t.Fatalf("X25519 shared secret mismatch: want=%s got=%x", vec.SharedSecretHex, sharedC)
+	}
+
+	saltInput := fmt.Sprintf("%s\n%s\n%s\n%s",
+		v1.E2EESaltPrefix, vec.RequestID, vec.ClientPublicKeyBase64Url, vec.AgentPublicKeyBase64Url)
+	salt := sha256.Sum256([]byte(saltInput))
+	if hex.EncodeToString(salt[:]) != vec.SaltHex {
+		t.Fatalf("saltHex mismatch: want=%s got=%x", vec.SaltHex, salt)
+	}
+
+	c2aMat, err := hkdf.Key(sha256.New, sharedC, salt[:], v1.E2EEInfoC2A, 44)
+	if err != nil {
+		t.Fatalf("hkdf c2a: %v", err)
+	}
+	a2cMat, err := hkdf.Key(sha256.New, sharedC, salt[:], v1.E2EEInfoA2C, 44)
+	if err != nil {
+		t.Fatalf("hkdf a2c: %v", err)
+	}
+	c2aKey, c2aBaseIv := c2aMat[:32], c2aMat[32:44]
+	a2cKey, a2cBaseIv := a2cMat[:32], a2cMat[32:44]
+
+	if hex.EncodeToString(c2aKey) != vec.C2AKeyHex || hex.EncodeToString(c2aBaseIv) != vec.C2ABaseIvHex {
+		t.Fatalf("c2a derived material mismatch: key=%x iv=%x", c2aKey, c2aBaseIv)
+	}
+	if hex.EncodeToString(a2cKey) != vec.A2CKeyHex || hex.EncodeToString(a2cBaseIv) != vec.A2CBaseIvHex {
+		t.Fatalf("a2c derived material mismatch: key=%x iv=%x", a2cKey, a2cBaseIv)
+	}
+
+	newGCM := func(key []byte) cipher.AEAD {
+		blk, err := aes.NewCipher(key)
+		if err != nil {
+			t.Fatalf("aes.NewCipher: %v", err)
+		}
+		gcm, err := cipher.NewGCM(blk)
+		if err != nil {
+			t.Fatalf("cipher.NewGCM: %v", err)
+		}
+		return gcm
+	}
+	c2aGCM := newGCM(c2aKey)
+	a2cGCM := newGCM(a2cKey)
+
+	if len(vec.EncryptedFrames) != 4 {
+		t.Fatalf("expected 4 encryptedFrames, got %d", len(vec.EncryptedFrames))
+	}
+	for _, ef := range vec.EncryptedFrames {
+		t.Run("e2ee_"+ef.Name, func(t *testing.T) {
+			var (
+				gcm    cipher.AEAD
+				baseIv []byte
+			)
+			if ef.Direction == "c2a" {
+				gcm, baseIv = c2aGCM, c2aBaseIv
+			} else {
+				gcm, baseIv = a2cGCM, a2cBaseIv
+			}
+
+			nonce := append([]byte(nil), baseIv...)
+			nonce[0] ^= ef.Type
+			var seqBE [8]byte
+			binary.BigEndian.PutUint64(seqBE[:], ef.Seq)
+			for i := 0; i < 8; i++ {
+				nonce[4+i] ^= seqBE[i]
+			}
+			if hex.EncodeToString(nonce) != ef.NonceHex {
+				t.Fatalf("nonceHex mismatch: want=%s got=%x", ef.NonceHex, nonce)
+			}
+
+			aad := make([]byte, 0, len(v1.E2EEAadPrefix)+12)
+			aad = append(aad, v1.E2EEAadPrefix...)
+			aad = append(aad, ef.Version, ef.Type)
+			aad = binary.BigEndian.AppendUint16(aad, ef.Flags)
+			aad = binary.BigEndian.AppendUint64(aad, ef.Seq)
+			if hex.EncodeToString(aad) != ef.AadHex {
+				t.Fatalf("aadHex mismatch: want=%s got=%x", ef.AadHex, aad)
+			}
+
+			plaintext, err := hex.DecodeString(ef.PlaintextHex)
+			if err != nil {
+				t.Fatalf("decode plaintextHex: %v", err)
+			}
+			sealed := gcm.Seal(nil, nonce, plaintext, aad)
+			encPayload := make([]byte, 8+len(sealed))
+			copy(encPayload[:8], seqBE[:])
+			copy(encPayload[8:], sealed)
+
+			if hex.EncodeToString(encPayload) != ef.EncryptedPayloadHex {
+				t.Fatalf("encryptedPayloadHex mismatch:\nwant=%s\ngot =%x", ef.EncryptedPayloadHex, encPayload)
+			}
+
+			wire, err := v1.EncodeFrame(v1.FrameType(ef.Type), ef.StreamID, ef.Flags, encPayload)
+			if err != nil {
+				t.Fatalf("EncodeFrame: %v", err)
+			}
+			if hex.EncodeToString(wire[:v1.HeaderSizeBytes]) != ef.HeaderHex {
+				t.Fatalf("headerHex mismatch: want=%s got=%x", ef.HeaderHex, wire[:v1.HeaderSizeBytes])
+			}
+			if hex.EncodeToString(wire) != ef.WireHex {
+				t.Fatalf("wireHex mismatch:\nwant=%s\ngot =%x", ef.WireHex, wire)
+			}
+
+			decoded, err := v1.DecodeFrame(wire)
+			if err != nil {
+				t.Fatalf("DecodeFrame: %v", err)
+			}
+			if !decoded.IsEncrypted() {
+				t.Fatal("expected decoded frame IsEncrypted() == true")
+			}
+
+			opened, err := gcm.Open(nil, nonce, decoded.Payload[8:], aad)
+			if err != nil {
+				t.Fatalf("gcm.Open: %v", err)
+			}
+			if !bytes.Equal(opened, plaintext) {
+				t.Fatalf("decrypted plaintext mismatch: want=%x got=%x", plaintext, opened)
+			}
+
+			// Tampered payload must fail authentication.
+			tampered := append([]byte(nil), decoded.Payload[8:]...)
+			tampered[len(tampered)-1] ^= 0x01
+			if _, err := gcm.Open(nil, nonce, tampered, aad); err == nil {
+				t.Fatal("expected tampered GCM ciphertext to fail authentication")
 			}
 		})
 	}

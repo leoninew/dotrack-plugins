@@ -39,13 +39,29 @@ public sealed class StreamSendWindow
     /// when <paramref name="requestedBytes"/> is <c>0</c>). Throws <see cref="OperationCanceledException"/> if the stream
     /// is aborted or <paramref name="cancellationToken"/> fires while waiting.
     /// </summary>
-    public async ValueTask<int> AcquireAsync(int requestedBytes, CancellationToken cancellationToken = default)
+    public ValueTask<int> AcquireAsync(int requestedBytes, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(requestedBytes);
         if (requestedBytes == 0)
         {
-            return 0;
+            return ValueTask.FromResult(0);
         }
+
+        return AcquireAtLeastAsync(1, requestedBytes, cancellationToken);
+    }
+
+    /// <summary>
+    /// Acquires between <paramref name="minimumBytes"/> and <paramref name="requestedBytes"/> of send credit,
+    /// blocking until at least <paramref name="minimumBytes"/> are available (used by E2EE framing to guarantee
+    /// room for the 24-byte overhead plus payload).
+    /// </summary>
+    public async ValueTask<int> AcquireAtLeastAsync(
+        int minimumBytes,
+        int requestedBytes,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(minimumBytes);
+        ArgumentOutOfRangeException.ThrowIfLessThan(requestedBytes, minimumBytes);
 
         while (true)
         {
@@ -57,7 +73,7 @@ public sealed class StreamSendWindow
                     throw new OperationCanceledException("Stream send window was aborted.", cancellationToken);
                 }
 
-                if (_availableBytes > 0)
+                if (_availableBytes >= minimumBytes)
                 {
                     var granted = (int)Math.Min(_availableBytes, requestedBytes);
                     _availableBytes -= granted;

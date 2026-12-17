@@ -62,6 +62,7 @@ type Broker struct {
 	pairAttempts          map[string][]time.Time
 	authChallengeAttempts map[string][]time.Time
 	authExchangeAttempts  map[string][]time.Time
+	jobControlAttempts    map[string][]time.Time
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -76,6 +77,7 @@ func NewBroker(cfg *config.Config, reg *registry.Registry) *Broker {
 		pairAttempts:          make(map[string][]time.Time),
 		authChallengeAttempts: make(map[string][]time.Time),
 		authExchangeAttempts:  make(map[string][]time.Time),
+		jobControlAttempts:    make(map[string][]time.Time),
 		stopCh:                make(chan struct{}),
 	}
 	go b.cleanupLoop()
@@ -111,6 +113,7 @@ func (b *Broker) Close() {
 		b.pairAttempts = make(map[string][]time.Time)
 		b.authChallengeAttempts = make(map[string][]time.Time)
 		b.authExchangeAttempts = make(map[string][]time.Time)
+		b.jobControlAttempts = make(map[string][]time.Time)
 		b.mu.Unlock()
 	})
 }
@@ -141,6 +144,7 @@ func (b *Broker) pruneLocked(now time.Time) {
 	pruneAttemptMap(b.pairAttempts, cutoff)
 	pruneAttemptMap(b.authChallengeAttempts, cutoff)
 	pruneAttemptMap(b.authExchangeAttempts, cutoff)
+	pruneAttemptMap(b.jobControlAttempts, cutoff)
 }
 
 func pruneAttemptMap(attempts map[string][]time.Time, cutoff time.Time) {
@@ -244,6 +248,14 @@ func (b *Broker) allowAuthExchangeAttempt(clientIP string) bool {
 	now := b.nowFn()
 	b.pruneLocked(now)
 	return b.allowAttemptLocked(b.authExchangeAttempts, clientIP, now)
+}
+
+func (b *Broker) AllowJobControlAttempt(clientIP string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.nowFn()
+	b.pruneLocked(now)
+	return b.allowAttemptLocked(b.jobControlAttempts, clientIP, now)
 }
 
 func (b *Broker) allowAttemptLocked(attemptsMap map[string][]time.Time, clientIP string, now time.Time) bool {

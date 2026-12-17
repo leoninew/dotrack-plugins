@@ -2,6 +2,7 @@ using System.Net.WebSockets;
 using DotRack.Abstractions.Commands;
 using DotRack.Plugin.Mirror.Configuration;
 using DotRack.Plugin.Mirror.Device;
+using DotRack.Plugin.Mirror.Policy;
 using DotRack.Plugin.Mirror.Protocol;
 using DotRack.Plugin.Mirror.Relay;
 
@@ -56,6 +57,15 @@ public sealed record AgentRunnerOptions
 
     /// <summary>Interval for polling local trust decisions and revocations (default 150ms).</summary>
     public TimeSpan ControlPollInterval { get; init; } = TimeSpan.FromMilliseconds(150);
+
+    /// <summary>Optional Stage 3 capability/routing tags declared in <c>AUTH_HELLO</c>.</summary>
+    public IReadOnlyList<string>? Tags { get; init; }
+
+    /// <summary>Optional Stage 3 execution policy controlling commands, cwds, env keys, shell, and E2EE.</summary>
+    public AgentPolicyConfig? Policy { get; init; }
+
+    /// <summary>Optional pre-computed Stage 3 capabilities advertised in <c>AUTH_HELLO</c>.</summary>
+    public AgentCapabilitiesPayload? Capabilities { get; init; }
 }
 
 /// <summary>
@@ -66,6 +76,7 @@ public sealed class MirrorAgentRunner
 {
     private readonly IMirrorWebSocketConnector _connector;
     private readonly TrustedDeviceStore _trustStore;
+    private readonly ToolCapabilityProber _capabilityProber;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly Func<double> _nextJitterSample;
 
@@ -76,11 +87,13 @@ public sealed class MirrorAgentRunner
         IMirrorWebSocketConnector connector,
         Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
         Func<double>? nextJitterSample = null,
-        TrustedDeviceStore? trustStore = null)
+        TrustedDeviceStore? trustStore = null,
+        ToolCapabilityProber? capabilityProber = null)
     {
         ArgumentNullException.ThrowIfNull(connector);
         _connector = connector;
         _trustStore = trustStore ?? new TrustedDeviceStore();
+        _capabilityProber = capabilityProber ?? new ToolCapabilityProber();
         _delayAsync = delayAsync ?? (static (delay, ct) => Task.Delay(delay, ct));
         _nextJitterSample = nextJitterSample ?? (static () => Random.Shared.NextDouble());
     }
@@ -118,6 +131,11 @@ public sealed class MirrorAgentRunner
         var (os, arch) = DetectAgentPlatform();
         using var auditWriter = new AuditLogWriter(AuditLogWriter.GetDefaultPath(options.DataDirectory));
         var deviceAuthService = new DeviceAuthService(_trustStore, options.DataDirectory, options.AgentId);
+        var effectivePolicy = options.Policy ?? AgentPolicyConfig.Unrestricted;
+        var policyEvaluator = new AgentPolicyEvaluator(effectivePolicy);
+        var capabilities = options.Capabilities ?? _capabilityProber.BuildCapabilities(effectivePolicy);
+        // Detached job manager lives outside the reconnect loop so detached jobs survive tunnel disconnects.
+        await using var jobManager = new DetachedJobManager(options.DataDirectory, options.AgentId);
 
         var attempt = 0;
 
@@ -131,6 +149,9 @@ public sealed class MirrorAgentRunner
                     options,
                     os,
                     arch,
+                    capabilities,
+                    policyEvaluator,
+                    jobManager,
                     auditWriter,
                     deviceAuthService,
                     stderrWriter,
@@ -186,6 +207,9 @@ public sealed class MirrorAgentRunner
         AgentRunnerOptions options,
         string os,
         string arch,
+        AgentCapabilitiesPayload capabilities,
+        AgentPolicyEvaluator policyEvaluator,
+        DetachedJobManager jobManager,
         AuditLogWriter auditWriter,
         DeviceAuthService deviceAuthService,
         TextWriter stderrWriter,
@@ -212,6 +236,8 @@ public sealed class MirrorAgentRunner
                 WorkDir = options.WorkDir,
                 AgentVersion = options.AgentVersion,
                 ProtocolVersion = MirrorProtocolConstants.Version,
+                Tags = options.Tags is { Count: > 0 } ? options.Tags : null,
+                Capabilities = capabilities,
             });
 
         await channel.SendFrameAsync(authHello, connectCts.Token).ConfigureAwait(false);
@@ -264,6 +290,8 @@ public sealed class MirrorAgentRunner
                 AllowNoCallerToken = options.AllowNoCallerToken,
                 AuthMode = options.AuthMode,
                 DeviceAuthService = deviceAuthService,
+                PolicyEvaluator = policyEvaluator,
+                JobManager = jobManager,
                 MaxConcurrentStreams = options.MaxConcurrent,
                 MaxTimeoutSeconds = options.MaxTimeoutSeconds,
                 StreamWindowBytes = windowBytes,
@@ -312,7 +340,7 @@ public sealed class MirrorAgentRunner
                     break;
                 }
 
-                DispatchIncomingFrame(incoming.Value, sender, executor, deviceAuthService, stderrWriter);
+                DispatchIncomingFrame(incoming.Value, sender, executor, deviceAuthService, jobManager, stderrWriter, sessionCts.Token);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -434,7 +462,9 @@ public sealed class MirrorAgentRunner
         PrioritizedFrameSender sender,
         RemoteProcessExecutor executor,
         DeviceAuthService deviceAuthService,
-        TextWriter stderrWriter)
+        DetachedJobManager jobManager,
+        TextWriter stderrWriter,
+        CancellationToken sessionToken)
     {
         try
         {
@@ -494,13 +524,55 @@ public sealed class MirrorAgentRunner
                         exchangeRes));
                     break;
 
+                case MirrorFrameType.JobControl:
+                    var jobReq = frame.DecodeJsonPayload<JobControlPayload>();
+                    _ = Task.Run(async () =>
+                    {
+                        JobControlResultPayload jobRes;
+                        try
+                        {
+                            var auth = executor.AuthorizeCredentials(jobReq.CallerToken, jobReq.ClientDeviceId, jobReq.DeviceAuthToken);
+                            if (!auth.IsAuthorized)
+                            {
+                                jobRes = new JobControlResultPayload
+                                {
+                                    RequestId = jobReq.RequestId ?? string.Empty,
+                                    Ok = false,
+                                    ErrorCode = auth.ErrorCode ?? MirrorErrorCodes.CallerAuthFailed,
+                                    Message = auth.ErrorMessage ?? "Authorization failed.",
+                                };
+                            }
+                            else
+                            {
+                                jobRes = await jobManager.HandleJobControlAsync(jobReq, sessionToken).ConfigureAwait(false);
+                            }
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            jobRes = new JobControlResultPayload
+                            {
+                                RequestId = jobReq.RequestId ?? string.Empty,
+                                Ok = false,
+                                ErrorCode = MirrorErrorCodes.InternalError,
+                                Message = $"Job control failed: {ex.Message}",
+                            };
+                        }
+
+                        sender.TryEnqueueControl(MirrorFrame.CreateJson(
+                            MirrorFrameType.JobControlResult,
+                            streamId: 0,
+                            MirrorFrameFlags.Fin,
+                            jobRes));
+                    }, CancellationToken.None);
+                    break;
+
                 case MirrorFrameType.ExecOpen:
                     var open = frame.DecodeJsonPayload<ExecOpenPayload>();
                     executor.HandleExecOpen(frame.StreamId, open);
                     break;
 
                 case MirrorFrameType.StdinData:
-                    executor.HandleStdinData(frame.StreamId, frame.Payload, frame.IsFin);
+                    executor.HandleStdinData(frame);
                     break;
 
                 case MirrorFrameType.ExecSignal:

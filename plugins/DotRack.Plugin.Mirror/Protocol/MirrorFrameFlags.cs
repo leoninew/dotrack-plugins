@@ -14,4 +14,7 @@ public enum MirrorFrameFlags : ushort
 
     /// <summary>Payload contains opaque raw binary bytes.</summary>
     Binary = 0x0002,
+
+    /// <summary>Payload is end-to-end encrypted using X25519 + HKDF-SHA256 + AES-256-GCM (Stage 3).</summary>
+    Encrypted = 0x0004,
 }

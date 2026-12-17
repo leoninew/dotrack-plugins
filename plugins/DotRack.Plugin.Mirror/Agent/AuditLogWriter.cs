@@ -60,6 +60,9 @@ public sealed record MirrorAuditEntry
 
     /// <summary>Authentication method used (<c>device</c>, <c>token</c>, or <c>none</c>).</summary>
     public string? AuthMethod { get; init; }
+
+    /// <summary>Optional Stage 3 policy denial explanation recorded when execution is blocked by policy.</summary>
+    public string? PolicyReason { get; init; }
 }
 
 /// <summary>
