@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/config"
 	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
 )
 
@@ -23,7 +24,8 @@ var (
 
 type AgentVerifier interface {
 	HasActiveAgent(agentID string) bool
-	AuthenticateOrRegister(agentID, secret string, autoRegister bool, maxAgents int) bool
+	PreCheckKey(agentID, deviceID, publicKey string, autoRegister bool, maxAgents int) error
+	AuthenticateOrRegisterKey(agentID, deviceID, publicKey string, autoRegister bool, maxAgents int) (config.AgentRecord, error)
 }
 
 type RegistryConfig struct {
@@ -129,38 +131,8 @@ func (r *Registry) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 	}
 	conn.SetReadLimit(v1.MaxWSMessageSize)
 
-	authCtx, cancelAuth := context.WithTimeout(req.Context(), r.cfg.HeartbeatTimeout)
-	msgType, rawHello, err := conn.Read(authCtx)
-	cancelAuth()
-	if err != nil || msgType != websocket.MessageBinary {
-		slog.Warn("tunnel handshake rejected", "remoteAddr", req.RemoteAddr, "reason", "missing_auth_hello", "err", err)
-		_ = conn.Close(websocket.StatusPolicyViolation, "missing auth_hello")
-		return
-	}
-	helloFrame, err := v1.DecodeFrame(rawHello)
-	if err != nil || helloFrame.Type != v1.FrameAuthHello || helloFrame.StreamID != 0 {
-		slog.Warn("tunnel handshake rejected", "remoteAddr", req.RemoteAddr, "reason", "invalid_auth_frame")
-		r.rejectAuth(req.Context(), conn, v1.CodeInvalidRequest, "Expected AUTH_HELLO control frame")
-		return
-	}
-	hello, err := v1.DecodeJSONPayload[v1.AuthHelloPayload](helloFrame)
-	if err != nil {
-		slog.Warn("tunnel handshake rejected", "remoteAddr", req.RemoteAddr, "reason", "malformed_auth_hello")
-		r.rejectAuth(req.Context(), conn, v1.CodeInvalidRequest, "Malformed AUTH_HELLO payload")
-		return
-	}
-	if hello.ProtocolVersion != 0 && hello.ProtocolVersion != int(v1.Version) {
-		slog.Warn("tunnel handshake rejected", "agentId", hello.AgentID, "protocolVersion", hello.ProtocolVersion, "reason", "unsupported_protocol_version")
-		r.rejectAuth(req.Context(), conn, v1.CodeInvalidRequest, "Unsupported protocol version")
-		return
-	}
-	if !v1.IsValidAgentID(hello.AgentID) {
-		slog.Warn("tunnel handshake rejected", "agentId", hello.AgentID, "reason", "invalid_agent_id")
-		r.rejectAuth(req.Context(), conn, v1.CodeInvalidAgentID, "Invalid agentId format")
-		return
-	}
-	if !r.verifier.AuthenticateOrRegister(hello.AgentID, hello.AgentSecret, r.cfg.AutoRegister, r.cfg.MaxAgents) {
-		r.rejectAuth(req.Context(), conn, v1.CodeAuthFailed, "Invalid agent credentials")
+	hello, rec, ok := r.authenticateTunnel(req, conn)
+	if !ok {
 		return
 	}
 
@@ -170,7 +142,7 @@ func (r *Registry) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 	previous := r.tunnels[hello.AgentID]
 	agentID := hello.AgentID
 	onPairDecision := r.onPairDecision
-	session := newTunnelSession(hello, gen, conn, r.cfg, func(closed *TunnelSession) {
+	session := newTunnelSession(hello, rec, gen, conn, r.cfg, func(closed *TunnelSession) {
 		r.removeIfMatch(agentID, closed)
 	}, onPairDecision)
 	r.tunnels[agentID] = session
@@ -191,6 +163,8 @@ func (r *Registry) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 
 	authOK, err := v1.EncodeJSONFrame(v1.FrameAuthOK, 0, v1.FlagFin, v1.AuthOKPayload{
 		AgentID:              hello.AgentID,
+		DeviceID:             rec.DeviceID,
+		Fingerprint:          rec.Fingerprint,
 		Generation:           gen,
 		HeartbeatIntervalSec: hbIntervalSec,
 		HeartbeatTimeoutSec:  hbTimeoutSec,
@@ -212,6 +186,8 @@ func (r *Registry) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 
 	slog.Info("tunnel connected",
 		"agentId", hello.AgentID,
+		"deviceId", rec.DeviceID,
+		"fingerprint", rec.Fingerprint,
 		"generation", gen,
 		"os", hello.OS,
 		"arch", hello.Arch,
@@ -226,6 +202,126 @@ func (r *Registry) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 	}()
 
 	session.run(req.Context())
+}
+
+func (r *Registry) authenticateTunnel(req *http.Request, conn *websocket.Conn) (v1.AuthHelloPayload, config.AgentRecord, bool) {
+	authCtx, cancelAuth := context.WithTimeout(req.Context(), r.cfg.HeartbeatTimeout)
+	defer cancelAuth()
+
+	// Step 1: Read and validate AUTH_HELLO.
+	msgType, rawHello, err := conn.Read(authCtx)
+	if err != nil || msgType != websocket.MessageBinary {
+		slog.Warn("tunnel handshake rejected", "remoteAddr", req.RemoteAddr, "reason", "missing_auth_hello", "err", err)
+		_ = conn.Close(websocket.StatusPolicyViolation, "missing auth_hello")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+	helloFrame, err := v1.DecodeFrame(rawHello)
+	if err != nil || helloFrame.Type != v1.FrameAuthHello || helloFrame.StreamID != 0 {
+		slog.Warn("tunnel handshake rejected", "remoteAddr", req.RemoteAddr, "reason", "invalid_auth_frame")
+		r.rejectAuth(req.Context(), conn, v1.CodeInvalidRequest, "Expected AUTH_HELLO control frame")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+	hello, err := v1.DecodeJSONPayload[v1.AuthHelloPayload](helloFrame)
+	if err != nil {
+		slog.Warn("tunnel handshake rejected", "remoteAddr", req.RemoteAddr, "reason", "malformed_auth_hello")
+		r.rejectAuth(req.Context(), conn, v1.CodeInvalidRequest, "Malformed AUTH_HELLO payload")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+	if hello.ProtocolVersion != 0 && hello.ProtocolVersion != int(v1.Version) {
+		slog.Warn("tunnel handshake rejected", "agentId", hello.AgentID, "protocolVersion", hello.ProtocolVersion, "reason", "unsupported_protocol_version")
+		r.rejectAuth(req.Context(), conn, v1.CodeInvalidRequest, "Unsupported protocol version")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+	if !v1.IsValidAgentID(hello.AgentID) {
+		slog.Warn("tunnel handshake rejected", "agentId", hello.AgentID, "reason", "invalid_agent_id")
+		r.rejectAuth(req.Context(), conn, v1.CodeInvalidAgentID, "Invalid agentId format")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+	if !v1.IsValidClientDeviceID(hello.DeviceID) {
+		slog.Warn("tunnel handshake rejected", "agentId", hello.AgentID, "reason", "invalid_device_id")
+		r.rejectAuth(req.Context(), conn, v1.CodeAuthFailed, "Invalid deviceId format")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+	if hello.KeyAlgorithm != v1.KeyAlgorithmEd25519 {
+		slog.Warn("tunnel handshake rejected", "agentId", hello.AgentID, "keyAlgorithm", hello.KeyAlgorithm, "reason", "unsupported_key_algorithm")
+		r.rejectAuth(req.Context(), conn, v1.CodeAuthFailed, "Unsupported keyAlgorithm; expected ed25519")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+	pubKey, err := v1.DecodeEd25519PublicKey(hello.PublicKey)
+	if err != nil {
+		slog.Warn("tunnel handshake rejected", "agentId", hello.AgentID, "deviceId", hello.DeviceID, "reason", "invalid_public_key")
+		r.rejectAuth(req.Context(), conn, v1.CodeAuthFailed, "Invalid Ed25519 publicKey")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+	if err := r.verifier.PreCheckKey(hello.AgentID, hello.DeviceID, hello.PublicKey, r.cfg.AutoRegister, r.cfg.MaxAgents); err != nil {
+		slog.Warn("tunnel handshake rejected", "agentId", hello.AgentID, "deviceId", hello.DeviceID, "reason", "precheck_failed", "err", err)
+		r.rejectAuth(req.Context(), conn, v1.CodeAuthFailed, "Invalid agent credentials")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+
+	// Step 2: Issue one-time AUTH_CHALLENGE bound to this WebSocket handshake.
+	challengeID, nonce, err := v1.NewTunnelChallenge()
+	if err != nil {
+		slog.Error("tunnel challenge generation failed", "agentId", hello.AgentID, "err", err)
+		r.rejectAuth(req.Context(), conn, v1.CodeInternalError, "Failed to generate tunnel auth challenge")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+	expiresAt := time.Now().UTC().Add(r.cfg.HeartbeatTimeout)
+	challengeBytes, err := v1.EncodeJSONFrame(v1.FrameAuthChallenge, 0, v1.FlagFin, v1.AuthChallengePayload{
+		ChallengeID: challengeID,
+		Nonce:       nonce,
+		ExpiresAt:   expiresAt.Format(time.RFC3339),
+	})
+	if err != nil {
+		slog.Error("tunnel auth_challenge encode failed", "agentId", hello.AgentID, "err", err)
+		r.rejectAuth(req.Context(), conn, v1.CodeInternalError, "Failed to encode AUTH_CHALLENGE")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+	if err := conn.Write(authCtx, websocket.MessageBinary, challengeBytes); err != nil {
+		slog.Warn("tunnel auth_challenge write failed", "agentId", hello.AgentID, "err", err)
+		_ = conn.Close(websocket.StatusCode(4401), "auth_failed: failed writing AUTH_CHALLENGE")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+
+	// Step 3: Read and verify AUTH_RESPONSE Ed25519 signature.
+	respType, rawResp, err := conn.Read(authCtx)
+	if err != nil || respType != websocket.MessageBinary {
+		slog.Warn("tunnel handshake rejected", "agentId", hello.AgentID, "deviceId", hello.DeviceID, "reason", "missing_auth_response", "err", err)
+		r.rejectAuth(req.Context(), conn, v1.CodeAuthFailed, "Missing or timed out AUTH_RESPONSE")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+	respFrame, err := v1.DecodeFrame(rawResp)
+	if err != nil || respFrame.Type != v1.FrameAuthResponse || respFrame.StreamID != 0 {
+		slog.Warn("tunnel handshake rejected", "agentId", hello.AgentID, "deviceId", hello.DeviceID, "reason", "invalid_auth_response_frame")
+		r.rejectAuth(req.Context(), conn, v1.CodeAuthFailed, "Expected AUTH_RESPONSE control frame")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+	authResp, err := v1.DecodeJSONPayload[v1.AuthResponsePayload](respFrame)
+	if err != nil {
+		slog.Warn("tunnel handshake rejected", "agentId", hello.AgentID, "deviceId", hello.DeviceID, "reason", "malformed_auth_response")
+		r.rejectAuth(req.Context(), conn, v1.CodeAuthFailed, "Malformed AUTH_RESPONSE payload")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+	if authResp.ChallengeID != challengeID || time.Now().UTC().After(expiresAt) {
+		slog.Warn("tunnel handshake rejected", "agentId", hello.AgentID, "deviceId", hello.DeviceID, "reason", "challenge_mismatch_or_expired")
+		r.rejectAuth(req.Context(), conn, v1.CodeAuthFailed, "Invalid or expired tunnel auth challenge")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+
+	canonical := v1.BuildTunnelAuthMessage(hello.AgentID, hello.DeviceID, hello.PublicKey, challengeID, nonce)
+	if !v1.VerifyEd25519Signature(pubKey, canonical, authResp.Signature) {
+		slog.Warn("tunnel handshake rejected", "agentId", hello.AgentID, "deviceId", hello.DeviceID, "reason", "invalid_signature")
+		r.rejectAuth(req.Context(), conn, v1.CodeAuthFailed, "Invalid tunnel auth signature")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+
+	// Step 4: Atomically authenticate or TOFU-register under AgentStore lock.
+	rec, err := r.verifier.AuthenticateOrRegisterKey(hello.AgentID, hello.DeviceID, hello.PublicKey, r.cfg.AutoRegister, r.cfg.MaxAgents)
+	if err != nil {
+		r.rejectAuth(req.Context(), conn, v1.CodeAuthFailed, "Invalid agent credentials")
+		return v1.AuthHelloPayload{}, config.AgentRecord{}, false
+	}
+	return hello, rec, true
 }
 
 func (r *Registry) removeIfMatch(agentID string, session *TunnelSession) {

@@ -189,12 +189,15 @@ func (b *Broker) HandleGetPairing(w http.ResponseWriter, r *http.Request, reques
 	online := b.registry.Get(agentID) != nil
 	status := rec.status(now, online)
 	resp := v1.PairingStatusResponse{
-		RequestID:   rec.RequestID,
-		AgentID:     rec.AgentID,
-		ConfirmCode: rec.ConfirmCode,
-		Status:      status,
-		GrantID:     rec.GrantID,
-		ExpiresAt:   rec.ExpiresAt.UTC().Format(time.RFC3339),
+		RequestID:        rec.RequestID,
+		AgentID:          rec.AgentID,
+		ConfirmCode:      rec.ConfirmCode,
+		Status:           status,
+		GrantID:          rec.GrantID,
+		AgentDeviceID:    rec.AgentDeviceID,
+		AgentPublicKey:   rec.AgentPublicKey,
+		AgentFingerprint: rec.AgentFingerprint,
+		ExpiresAt:        rec.ExpiresAt.UTC().Format(time.RFC3339),
 	}
 	b.mu.Unlock()
 

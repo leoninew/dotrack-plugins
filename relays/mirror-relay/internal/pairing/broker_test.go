@@ -42,7 +42,38 @@ func makeEd25519PairingReq(t *testing.T, agentID, clientDeviceID string) (v1.Cre
 	}, priv, fp
 }
 
-func dialAgent(t *testing.T, ts *httptest.Server, agentID, secret string) *websocket.Conn {
+type mockAgentIdentity struct {
+	AgentID     string
+	DeviceID    string
+	Priv        ed25519.PrivateKey
+	PublicKey   string
+	Fingerprint string
+}
+
+func makeAgentIdentity(agentID, deviceID string, seedByte byte) mockAgentIdentity {
+	seed := bytes.Repeat([]byte{seedByte}, ed25519.SeedSize)
+	priv := ed25519.NewKeyFromSeed(seed)
+	pub := priv.Public().(ed25519.PublicKey)
+	return mockAgentIdentity{
+		AgentID:     agentID,
+		DeviceID:    deviceID,
+		Priv:        priv,
+		PublicKey:   base64.RawURLEncoding.EncodeToString(pub),
+		Fingerprint: v1.PublicKeyFingerprint(pub),
+	}
+}
+
+func (id mockAgentIdentity) record() config.AgentRecord {
+	return config.AgentRecord{
+		AgentID:      id.AgentID,
+		DeviceID:     id.DeviceID,
+		KeyAlgorithm: v1.KeyAlgorithmEd25519,
+		PublicKey:    id.PublicKey,
+		Fingerprint:  id.Fingerprint,
+	}
+}
+
+func dialAgent(t *testing.T, ts *httptest.Server, id mockAgentIdentity) *websocket.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -55,18 +86,41 @@ func dialAgent(t *testing.T, ts *httptest.Server, agentID, secret string) *webso
 	conn.SetReadLimit(v1.MaxWSMessageSize)
 
 	hello, _ := v1.EncodeJSONFrame(v1.FrameAuthHello, 0, v1.FlagFin, v1.AuthHelloPayload{
-		AgentID:         agentID,
-		AgentSecret:     secret,
+		AgentID:         id.AgentID,
+		DeviceID:        id.DeviceID,
+		KeyAlgorithm:    v1.KeyAlgorithmEd25519,
+		PublicKey:       id.PublicKey,
 		ProtocolVersion: 1,
 	})
 	if err := conn.Write(ctx, websocket.MessageBinary, hello); err != nil {
 		t.Fatalf("write AUTH_HELLO: %v", err)
 	}
-	_, raw, err := conn.Read(ctx)
+	_, rawChal, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read AUTH_CHALLENGE: %v", err)
+	}
+	cf, err := v1.DecodeFrame(rawChal)
+	if err != nil || cf.Type != v1.FrameAuthChallenge {
+		t.Fatalf("expected AUTH_CHALLENGE, got %+v err=%v", cf, err)
+	}
+	chal, err := v1.DecodeJSONPayload[v1.AuthChallengePayload](cf)
+	if err != nil {
+		t.Fatalf("decode AUTH_CHALLENGE: %v", err)
+	}
+	canonical := v1.BuildTunnelAuthMessage(id.AgentID, id.DeviceID, id.PublicKey, chal.ChallengeID, chal.Nonce)
+	sig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(id.Priv, []byte(canonical)))
+	respBytes, _ := v1.EncodeJSONFrame(v1.FrameAuthResponse, 0, v1.FlagFin, v1.AuthResponsePayload{
+		ChallengeID: chal.ChallengeID,
+		Signature:   sig,
+	})
+	if err := conn.Write(ctx, websocket.MessageBinary, respBytes); err != nil {
+		t.Fatalf("write AUTH_RESPONSE: %v", err)
+	}
+	_, rawOK, err := conn.Read(ctx)
 	if err != nil {
 		t.Fatalf("read AUTH_OK: %v", err)
 	}
-	f, err := v1.DecodeFrame(raw)
+	f, err := v1.DecodeFrame(rawOK)
 	if err != nil || f.Type != v1.FrameAuthOK {
 		t.Fatalf("expected AUTH_OK, got %+v err=%v", f, err)
 	}
@@ -109,11 +163,9 @@ func TestPairingLifecycleApprovalRejectionExpiryAndOffline(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(prevLogger)
 
-	const (
-		agentID     = "build-linux-01"
-		agentSecret = "sec_pairing_agent_secret_12345"
-	)
-	store, err := config.NewMemoryAgentStore(map[string]string{agentID: agentSecret})
+	const agentID = "build-linux-01"
+	agentIdent := makeAgentIdentity(agentID, "dev-agent00000001", 0x11)
+	store, err := config.NewMemoryAgentStore(agentIdent.record())
 	if err != nil {
 		t.Fatalf("NewMemoryAgentStore: %v", err)
 	}
@@ -157,7 +209,7 @@ func TestPairingLifecycleApprovalRejectionExpiryAndOffline(t *testing.T) {
 	}
 
 	// Bring agent online.
-	agentConn := dialAgent(t, ts, agentID, agentSecret)
+	agentConn := dialAgent(t, ts, agentIdent)
 	defer agentConn.CloseNow()
 
 	// Create pairing #1 (will be approved).
@@ -222,12 +274,34 @@ func TestPairingLifecycleApprovalRejectionExpiryAndOffline(t *testing.T) {
 		t.Fatalf("expected pending status, got code=%d body=%+v", code, st)
 	}
 
-	// Agent sends PAIR_DECISION(approved=true, grantId).
+	// Spoofed PAIR_DECISION with mismatched agentPublicKey must be ignored.
+	spoofBytes, _ := v1.EncodeJSONFrame(v1.FramePairDecision, 0, v1.FlagFin, v1.PairDecisionPayload{
+		RequestID:        created.RequestID,
+		Approved:         true,
+		GrantID:          "grt_spoofed_01",
+		ClientDeviceID:   "dev-9f8e7d6c5b4a3210",
+		AgentDeviceID:    agentIdent.DeviceID,
+		AgentPublicKey:   "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+		AgentFingerprint: "21fe31dfa154a261",
+	})
+	if err := agentConn.Write(readCtx, websocket.MessageBinary, spoofBytes); err != nil {
+		t.Fatalf("write spoofed PAIR_DECISION: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	code, st = pollStatus(created.RequestID, created.ClaimSecret)
+	if code != http.StatusOK || st.Status != v1.PairingPending {
+		t.Fatalf("expected spoofed PAIR_DECISION to be ignored, got code=%d body=%+v", code, st)
+	}
+
+	// Agent sends valid PAIR_DECISION(approved=true, grantId) with authenticated agent identity.
 	decisionBytes, _ := v1.EncodeJSONFrame(v1.FramePairDecision, 0, v1.FlagFin, v1.PairDecisionPayload{
-		RequestID:      created.RequestID,
-		Approved:       true,
-		GrantID:        "grt_approved_01",
-		ClientDeviceID: "dev-9f8e7d6c5b4a3210",
+		RequestID:        created.RequestID,
+		Approved:         true,
+		GrantID:          "grt_approved_01",
+		ClientDeviceID:   "dev-9f8e7d6c5b4a3210",
+		AgentDeviceID:    agentIdent.DeviceID,
+		AgentPublicKey:   agentIdent.PublicKey,
+		AgentFingerprint: agentIdent.Fingerprint,
 	})
 	if err := agentConn.Write(readCtx, websocket.MessageBinary, decisionBytes); err != nil {
 		t.Fatalf("write PAIR_DECISION: %v", err)
@@ -241,8 +315,9 @@ func TestPairingLifecycleApprovalRejectionExpiryAndOffline(t *testing.T) {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if st.Status != v1.PairingApproved || st.GrantID != "grt_approved_01" {
-		t.Fatalf("expected approved with grantId, got code=%d body=%+v", code, st)
+	if st.Status != v1.PairingApproved || st.GrantID != "grt_approved_01" ||
+		st.AgentDeviceID != agentIdent.DeviceID || st.AgentPublicKey != agentIdent.PublicKey || st.AgentFingerprint != agentIdent.Fingerprint {
+		t.Fatalf("expected approved with grantId and agent pinning fields, got code=%d body=%+v", code, st)
 	}
 
 	// Advance past ClaimMemoryTTL (60s) -> ticket is wiped and returns 404.
@@ -305,11 +380,9 @@ func TestPairingLifecycleApprovalRejectionExpiryAndOffline(t *testing.T) {
 }
 
 func TestPairingRateLimitsAndPendingCap(t *testing.T) {
-	const (
-		agentID     = "build-rate-01"
-		agentSecret = "sec_rate_agent_secret_1234567"
-	)
-	store, _ := config.NewMemoryAgentStore(map[string]string{agentID: agentSecret})
+	const agentID = "build-rate-01"
+	agentIdent := makeAgentIdentity(agentID, "dev-rate000000001", 0x21)
+	store, _ := config.NewMemoryAgentStore(agentIdent.record())
 	cfg := config.Default()
 	cfg.AllowInsecureHTTP = true
 	cfg.HeartbeatInterval = 10 * time.Second
@@ -327,7 +400,7 @@ func TestPairingRateLimitsAndPendingCap(t *testing.T) {
 		ts.Close()
 	}()
 
-	agentConn := dialAgent(t, ts, agentID, agentSecret)
+	agentConn := dialAgent(t, ts, agentIdent)
 	defer agentConn.CloseNow()
 	go func() {
 		for {
@@ -371,11 +444,11 @@ func TestDeviceAuthChallengeExchangeErrorsAndZeroTokenLog(t *testing.T) {
 	defer slog.SetDefault(prevLogger)
 
 	const (
-		agentID       = "build-auth-01"
-		agentSecret   = "sec_auth_agent_secret_1234567"
-		issuedToken   = "mdt_super_secret_bound_token_never_log_0123456"
+		agentID     = "build-auth-01"
+		issuedToken = "mdt_super_secret_bound_token_never_log_0123456"
 	)
-	store, _ := config.NewMemoryAgentStore(map[string]string{agentID: agentSecret})
+	agentIdent := makeAgentIdentity(agentID, "dev-auth000000001", 0x31)
+	store, _ := config.NewMemoryAgentStore(agentIdent.record())
 	cfg := config.Default()
 	cfg.AllowInsecureHTTP = true
 	cfg.HeartbeatInterval = 10 * time.Second
@@ -392,7 +465,7 @@ func TestDeviceAuthChallengeExchangeErrorsAndZeroTokenLog(t *testing.T) {
 		ts.Close()
 	}()
 
-	agentConn := dialAgent(t, ts, agentID, agentSecret)
+	agentConn := dialAgent(t, ts, agentIdent)
 	defer agentConn.CloseNow()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

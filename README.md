@@ -1,6 +1,6 @@
 # DotRack Mirror
 
-基于 [DotRack](https://github.com/leoninew/dotrack)（`v0.0.2` / `HostApiVersion 0.2`，双 LTS 目标 `net8.0` 与 `net10.0`）构建的首个正式插件仓，提供跨公网与局域网的**命令行镜像（CLI Mirror）**能力：在环境 A 运行 `dotrack mirror agent` 主动出站连接中继，支持零信任 Ed25519 设备配对与即时撤销、受限白名单执行策略、节点能力发现、本地命令映射/垫片、可选端到端加密（X25519 + AES-256-GCM）以及后台异步任务管理。
+基于 [DotRack](https://github.com/leoninew/dotrack)（`v0.0.2` / `HostApiVersion 0.2`，双 LTS 目标 `net8.0` 与 `net10.0`）构建的首个正式插件仓，提供跨公网与局域网的**命令行镜像（CLI Mirror）**能力：在环境 A 零配置运行 `dotrack mirror agent` 主动出站连接中继，以统一双端 Ed25519 设备身份贯穿隧道认证、中继只读 API 签名、零信任设备配对与即时撤销、受限白名单执行策略、节点能力发现、本地命令映射/垫片、防中继 MITM 的端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）以及后台异步任务管理。
 
 本仓库采用多插件平级扩展结构，后续可在 `plugins/` 下继续承接其他 DotRack 官方插件。
 
@@ -12,7 +12,7 @@ dotrack-mirror/
 │   ├── guides/mirror-usage.md          # 完整使用、零信任设备认证、策略/E2EE/后台任务与运维指南
 │   └── intent|plan|task|verification/  # 分阶段 SpecFlow 文档与验收记录
 ├── protocol/
-│   └── mirror-v1/                      # 跨语言二进制帧协议规范（SPEC.md）与共享夹具（frames.json / device_auth.json / stage3.json）
+│   └── mirror-v1/                      # 跨语言二进制帧协议规范（SPEC.md）与共享夹具（frames.json / device_auth.json / stage3.json / unified_identity.json）
 ├── relays/
 │   └── mirror-relay/                   # 轻量 Go 多平台中继服务（仅依赖 github.com/coder/websocket）+ 多架构 Dockerfile
 ├── plugins/
@@ -32,9 +32,9 @@ dotrack-mirror/
 
 ## 命令概览（`dotrack mirror`）
 
-- **中继与凭据**：`mirror relay <download|path|start|status>`、`mirror auth <set|show|clear>`
-- **零信任设备信任**：`mirror device <init|show|rotate>`、`mirror pair`、`mirror trust <list|pending|approve|reject|revoke>`
-- **节点发现与探针**：`mirror agent`（支持 `--policy-file`/`--allow`/`--deny`/`--allow-cwd`/`--no-shell`/`--require-e2ee`/`--tag`/`--expose`）、`mirror targets [--tag]`、`mirror capabilities`（别名 `caps`）、`mirror ping`
+- **中继与凭据**：`mirror relay <download|path|start|status>`、`mirror auth <set|show|clear>`（仅 `caller-token` / `relay-api-token`）
+- **统一 Ed25519 身份与信任**：`mirror device <init|show|rotate>`、`mirror pair`（含 Agent 公钥钉扎）、`mirror trust <list|pending|approve|reject|revoke>`
+- **节点发现与探针**：`mirror agent`（零 `agent-secret`，`-a` 可选默认取规范化 `hostname`，支持 `--policy-file`/`--allow`/`--deny`/`--allow-cwd`/`--no-shell`/`--require-e2ee`/`--tag`/`--expose`）、`mirror targets [--tag]`、`mirror capabilities`（别名 `caps`）、`mirror ping`
 - **远端执行与快捷映射**：`mirror exec [--e2ee | --detach]`、`mirror alias <set|list|show|remove|export-shims>`、`mirror run <name> [-- args...]`
 - **后台异步任务**：`mirror jobs <list|status|logs|cancel>`（`list` 别名 `ls`）
 
@@ -44,17 +44,16 @@ dotrack-mirror/
 # 1. 启动局域网明文中继（生产环境请使用 --tls-cert/--tls-key 或 --trusted-proxy）
 dotrack mirror relay start --listen 127.0.0.1:8080 --allow-insecure-http --api-token "relay_api_token_demo_01"
 
-# 2. 环境 A 写入节点接入密钥并启动 Agent（支持白名单策略、标签与强制 E2EE）
-printf '%s' 'sec_demo_agent_secret_0123456789' | dotrack mirror auth set agent-secret -a dev-box-01 --token-stdin
+# 2. 环境 A 零配置启动 Agent（自动生成/复用本机 Ed25519 设备身份完成三步挑战-签名认证，无需 agent-secret；省略 -a 默认取本机 hostname）
 dotrack mirror agent -r http://127.0.0.1:8080 -a dev-box-01 --workdir /workspace --tag linux,dotnet --expose git,dotnet
 
-# 3. 环境 B 发起 Ed25519 首次配对，并在环境 A 按 6 位确认码批准
+# 3. 环境 B 发起 Ed25519 首次配对，并在环境 A 按 6 位确认码批准（批准后自动钉扎 Agent 公钥防 MITM）
 dotrack mirror pair -r http://127.0.0.1:8080 -t dev-box-01 --label laptop-demo
 # 在环境 A 执行：
 dotrack mirror trust pending
 dotrack mirror trust approve <6位确认码>
 
-# 4. 环境 B 查看能力、执行端到端加密命令、保存别名或拉起后台任务
+# 4. 环境 B 查看能力（支持 relay-api-token 或已注册节点 Ed25519 签名头）、执行端到端加密命令、保存别名或拉起后台任务
 dotrack mirror caps dev-box-01 -r http://127.0.0.1:8080
 dotrack mirror exec -r http://127.0.0.1:8080 -t dev-box-01 --e2ee -- git status --short
 dotrack mirror alias set rgit -t dev-box-01 -r http://127.0.0.1:8080 --e2ee -- git
@@ -88,6 +87,7 @@ bash scripts/pack-plugins.sh --output ./artifacts/packages
 - 阶段 1（`mirror-mvp`）：[意图](docs/intent/20261217-mirror-mvp.md)、[计划](docs/plan/20261217-mirror-mvp.md)、[验收报告](docs/verification/20261217-mirror-mvp.md)
 - 阶段 2（`mirror-device-auth`）：[意图](docs/intent/20261217-mirror-device-auth.md)、[计划](docs/plan/20261217-mirror-device-auth.md)、[验收报告](docs/verification/20261217-mirror-device-auth.md)
 - 阶段 3（`mirror-stage3`）：[意图](docs/intent/20261217-mirror-stage3.md)、[计划](docs/plan/20261217-mirror-stage3.md)、[验收报告](docs/verification/20261217-mirror-stage3.md)
+- 阶段 4（`mirror-unified-identity`）：[意图](docs/intent/20261217-mirror-unified-identity.md)、[计划](docs/plan/20261217-mirror-unified-identity.md)、[验收报告](docs/verification/20261217-mirror-unified-identity.md)
 
 ## 分阶段演进路线
 
@@ -107,3 +107,8 @@ bash scripts/pack-plugins.sh --output ./artifacts/packages
    - 节点能力声明与发现（`mirror agent --tag/--expose`、`mirror targets --tag`、`mirror capabilities`/`caps`、中继 `GET /v1/agents?tag=` 与 `GET /v1/agents/{agentId}`）；
    - 本地命令映射与跨平台垫片（`mirror alias <set|list|show|remove|export-shims>`、`mirror run`）；
    - 可选端到端加密（`mirror exec --e2ee`）与后台异步任务管理（`mirror exec --detach`、`mirror jobs <list|status|logs|cancel>` 与中继 `POST /v1/jobs`）。
+4. **阶段 4（`mirror-unified-identity`，已实现）**：[docs/intent/20261217-mirror-unified-identity.md](docs/intent/20261217-mirror-unified-identity.md)
+   - 彻底移除对称 `agentSecret` 与旧版 `agents.json v1`，统一使用一机一套 Ed25519 设备身份贯穿 Agent 隧道认证、中继只读 HTTP API 签名鉴权与调用端信任；
+   - 跨语言 `mirror-v1` 新增控制帧 `AUTH_CHALLENGE (6)` / `AUTH_RESPONSE (7)`、HTTP 签名头规范与 RFC 8032 Vector 2 共享夹具（`protocol/mirror-v1/fixtures/unified_identity.json`）；
+   - Go 中继升级至 `agents.json` Schema v2 纯公钥存储（`mirror-relay agent add/rotate` 改用 `--id` + `--device-id` + `--public-key`）、`/tunnel/v1` 三步挑战-签名握手与 TOFU 防顶号、`GET /v1/agents*` Bearer + Ed25519 签名双模鉴权及 `PAIR_DECISION` 核验透传 Agent 公钥三元组；
+   - `DotRack.Plugin.Mirror` 实现零配置 `mirror agent`（`-a` 可选默认取规范化 `hostname`）、`mirror pair` 持久化钉扎 Agent 公钥至 `paired-targets.json`、`mirror exec --e2ee` 强制校验 Agent Ed25519 握手签名与钉扎公钥防中继 MITM、`mirror targets`/`caps` 自动 Ed25519 签名及移除 `agent-secret`。

@@ -1,0 +1,155 @@
+{
+  "agentEd25519Vector": {
+    "agentDeviceId": "dev-agent0123456789ab",
+    "agentId": "build-linux-01",
+    "description": "RFC 8032 Test Vector 2 seed for unified Agent Ed25519 identity",
+    "e2eeHandshakeAuth": {
+      "agentDeviceId": "dev-agent0123456789ab",
+      "agentEphemeralPublicKey": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+      "agentId": "build-linux-01",
+      "canonicalMessage": "dotrack-mirror-v1:e2ee-handshake\nreq_stage3_e2ee_01\nbuild-linux-01\ndev-agent0123456789ab\nhSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo\n3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+      "clientEphemeralPublicKey": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+      "requestId": "req_stage3_e2ee_01",
+      "signatureBase64Url": "T75nUxT3VUAp544elKPT2KyL5WSlKxDAGZ6akoNLfqQZB1LPPluN0ojxQbzbCsWUezJ6L02UvLBzhE8RaN8NAQ"
+    },
+    "fingerprint": "39f713d0a644253f",
+    "publicKeyBase64Url": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+    "publicKeyHex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+    "relayApiAuth": {
+      "canonicalMessage": "dotrack-mirror-v1:relay-api\nGET\n/v1/agents\nbuild-linux-01\ndev-agent0123456789ab\n2026-12-17T09:15:00Z",
+      "method": "GET",
+      "path": "/v1/agents",
+      "signatureBase64Url": "3N115Fgexj3OwImTSyujfp4sCdjj6Q6mzW73e1xz6WID3CKxVcsdy6hXhkk_07H1uv8bQduZUulJIk1npCEQDg",
+      "timestamp": "2026-12-17T09:15:00Z"
+    },
+    "seedBase64Url": "TM0Imyj_ltqdtsNG7BFOD1uKMZ81q6Yk2oz27U-4pvs",
+    "seedHex": "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    "tunnelAuth": {
+      "canonicalMessage": "dotrack-mirror-v1:tunnel-auth\nbuild-linux-01\ndev-agent0123456789ab\nPUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\ntchl_0123456789abcdef01234567\ntunnel_nonce_fixture_0123456789abcdef012345",
+      "challengeId": "tchl_0123456789abcdef01234567",
+      "expiresAt": "2026-12-17T09:15:30Z",
+      "nonce": "tunnel_nonce_fixture_0123456789abcdef012345",
+      "signatureBase64Url": "c1PWyxIr5720ZWVDaSZyGEgIigMUQ2V2Cml6ComvYCO9FLNIA0nsYIYxYu6Idsv3E3ygG8EXj_cR5w1dCfqIAQ"
+    }
+  },
+  "agentStoreSchemaVersion": 2,
+  "description": "Stage 4 (mirror-unified-identity) cross-language contract fixtures: Ed25519 /tunnel/v1 AUTH_CHALLENGE(6)/AUTH_RESPONSE(7), signed relay HTTP API headers, pairing agent key pinning, and anti-MITM E2EE handshake signature.",
+  "frameSamples": [
+    {
+      "flags": 1,
+      "headerHex": "0101000000000001",
+      "name": "auth_hello_ed25519",
+      "payload": {
+        "agentId": "build-linux-01",
+        "agentVersion": "0.1.0",
+        "arch": "amd64",
+        "deviceId": "dev-agent0123456789ab",
+        "hostname": "builder-01",
+        "keyAlgorithm": "ed25519",
+        "os": "linux",
+        "protocolVersion": 1,
+        "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+        "workDir": "/workspace"
+      },
+      "streamId": 0,
+      "type": 1,
+      "version": 1
+    },
+    {
+      "flags": 1,
+      "headerHex": "0106000000000001",
+      "name": "auth_challenge",
+      "payload": {
+        "challengeId": "tchl_0123456789abcdef01234567",
+        "expiresAt": "2026-12-17T09:15:30Z",
+        "nonce": "tunnel_nonce_fixture_0123456789abcdef012345"
+      },
+      "streamId": 0,
+      "type": 6,
+      "version": 1
+    },
+    {
+      "flags": 1,
+      "headerHex": "0107000000000001",
+      "name": "auth_response",
+      "payload": {
+        "challengeId": "tchl_0123456789abcdef01234567",
+        "signature": "c1PWyxIr5720ZWVDaSZyGEgIigMUQ2V2Cml6ComvYCO9FLNIA0nsYIYxYu6Idsv3E3ygG8EXj_cR5w1dCfqIAQ"
+      },
+      "streamId": 0,
+      "type": 7,
+      "version": 1
+    },
+    {
+      "flags": 1,
+      "headerHex": "0102000000000001",
+      "name": "auth_ok_ed25519",
+      "payload": {
+        "agentId": "build-linux-01",
+        "deviceId": "dev-agent0123456789ab",
+        "fingerprint": "39f713d0a644253f",
+        "generation": 7,
+        "heartbeatIntervalSec": 20,
+        "heartbeatTimeoutSec": 10,
+        "maxChunkBytes": 65536,
+        "streamWindowBytes": 524288
+      },
+      "streamId": 0,
+      "type": 2,
+      "version": 1
+    },
+    {
+      "flags": 1,
+      "headerHex": "010b000000000001",
+      "name": "pair_decision_with_agent_pin",
+      "payload": {
+        "agentDeviceId": "dev-agent0123456789ab",
+        "agentFingerprint": "39f713d0a644253f",
+        "agentPublicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+        "approved": true,
+        "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+        "grantId": "grt_0123456789abcdef",
+        "requestId": "pair_0123456789abcdef0123456789abcdef"
+      },
+      "streamId": 0,
+      "type": 11,
+      "version": 1
+    },
+    {
+      "flags": 0,
+      "headerHex": "0115000000010000",
+      "name": "exec_started_signed_e2ee",
+      "payload": {
+        "e2ee": {
+          "agentDeviceId": "dev-agent0123456789ab",
+          "agentPublicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+          "algorithm": "x25519-aes256gcm",
+          "ephemeralPublicKey": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+          "signature": "T75nUxT3VUAp544elKPT2KyL5WSlKxDAGZ6akoNLfqQZB1LPPluN0ojxQbzbCsWUezJ6L02UvLBzhE8RaN8NAQ"
+        },
+        "grantId": "grt_0123456789abcdef",
+        "pid": 4242,
+        "requestId": "req_stage3_e2ee_01",
+        "startedAt": "2026-12-17T09:15:00Z"
+      },
+      "streamId": 1,
+      "type": 21,
+      "version": 1
+    }
+  ],
+  "frameTypes": {
+    "authChallenge": 6,
+    "authResponse": 7
+  },
+  "headers": {
+    "agentId": "X-Mirror-Agent-Id",
+    "deviceId": "X-Mirror-Device-Id",
+    "signature": "X-Mirror-Signature",
+    "timestamp": "X-Mirror-Timestamp"
+  },
+  "prefixes": {
+    "e2eeHandshake": "dotrack-mirror-v1:e2ee-handshake",
+    "relayApi": "dotrack-mirror-v1:relay-api",
+    "tunnelAuth": "dotrack-mirror-v1:tunnel-auth"
+  }
+}

@@ -41,16 +41,16 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
             Assert.Equal("healthy", doc.RootElement.GetProperty("status").GetString());
         }
 
-        // A05: Credentials persisted via ISecretStore (never plaintext in config.json and never printed by auth show)
-        const string agentSecret = "sec_e2e_secret_agent_value_99887766";
+        // A05 & Stage 4: `agent-secret` is removed (exit 2); remaining credentials persisted via ISecretStore
+        // (never plaintext in config.json and never printed by auth show).
         const string callerToken = "tok_e2e_caller_secret_value_55443322";
         const string apiToken = "api_e2e_relay_secret_value_11223344";
 
-        var setAgent = await fixture.RunDotRackAsync(
+        var removedAgentSecret = await fixture.RunDotRackAsync(
             home,
             ["mirror", "auth", "set", "agent-secret", "--agent-id", "e2e-node", "--token-stdin", "--allow-cleartext-fallback", "--output", "json"],
-            stdinBytes: Encoding.UTF8.GetBytes(agentSecret + "\n"));
-        Assert.True(setAgent.ExitCode == ExitCodes.Success, $"auth set agent-secret failed:\n{setAgent.Stderr}\n{setAgent.Stdout}");
+            stdinBytes: Encoding.UTF8.GetBytes("legacy_secret_rejected\n"));
+        Assert.Equal(ExitCodes.UsageError, removedAgentSecret.ExitCode);
 
         var setCaller = await fixture.RunDotRackAsync(
             home,
@@ -66,18 +66,17 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
 
         var show = await fixture.RunDotRackAsync(home, ["mirror", "auth", "show", "--agent-id", "e2e-node", "--output", "json"]);
         Assert.True(show.ExitCode == ExitCodes.Success, $"auth show failed:\n{show.Stderr}");
-        Assert.DoesNotContain(agentSecret, show.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain(callerToken, show.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain(apiToken, show.Stdout, StringComparison.Ordinal);
-        Assert.DoesNotContain(agentSecret, show.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain(callerToken, show.Stderr, StringComparison.Ordinal);
 
         using (var doc = JsonDocument.Parse(show.Stdout))
         {
             Assert.Equal(MirrorProtocolConstants.SecretStoreScope, doc.RootElement.GetProperty("scope").GetString());
             var keys = doc.RootElement.GetProperty("storedKeys").EnumerateArray().Select(static e => e.GetString()!).ToArray();
-            Assert.Contains("agent-secret:e2e-node", keys);
             Assert.Contains("caller-token:e2e-node", keys);
             Assert.Contains("relay-api-token", keys);
+            Assert.DoesNotContain("agent-secret:e2e-node", keys);
         }
 
         // Verify isolated secret file exists and config.json contains no plaintext secret
@@ -87,7 +86,6 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
         if (File.Exists(configFile))
         {
             var configContent = await File.ReadAllTextAsync(configFile);
-            Assert.DoesNotContain(agentSecret, configContent, StringComparison.Ordinal);
             Assert.DoesNotContain(callerToken, configContent, StringComparison.Ordinal);
             Assert.DoesNotContain(apiToken, configContent, StringComparison.Ordinal);
         }
@@ -96,7 +94,7 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
         Assert.True(clear.ExitCode == ExitCodes.Success, $"auth clear failed:\n{clear.Stderr}");
         using (var doc = JsonDocument.Parse(clear.Stdout))
         {
-            Assert.Equal(3, doc.RootElement.GetProperty("deletedCount").GetInt32());
+            Assert.Equal(2, doc.RootElement.GetProperty("deletedCount").GetInt32());
         }
     }
 
@@ -202,7 +200,6 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
         var agentsFile = Path.Combine(fixture.CreateTempDirectory("relay-data"), "agents.json");
 
         const string agentId = "e2e-agent-01";
-        const string agentSecret = "sec_e2e_tunnel_secret_0123456789abcdef";
         const string callerToken = "tok_e2e_caller_secret_fedcba9876543210";
         const string apiToken = "api_e2e_targets_token_1122334455667788";
 
@@ -212,16 +209,15 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
             apiToken: apiToken,
             autoRegister: true);
 
-        // Start real A-side `dotrack mirror agent` subprocess
+        // Start real A-side `dotrack mirror agent` subprocess (Stage 4: unified Ed25519 tunnel auth, zero agent-secret)
         var agentEnv = new Dictionary<string, string?>
         {
-            ["DOTRACK_MIRROR_AGENT_SECRET"] = agentSecret,
             ["DOTRACK_MIRROR_CALLER_TOKEN"] = callerToken,
         };
 
         await using var agentProc = fixture.StartDotRackBackground(
             agentHome,
-            ["mirror", "agent", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir],
+            ["mirror", "agent", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"],
             agentEnv);
 
         await agentProc.WaitForStderrMatchAsync(
@@ -234,7 +230,7 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
             ["DOTRACK_MIRROR_RELAY_API_TOKEN"] = apiToken,
         };
 
-        // 1. `dotrack mirror targets` verifies online agent metadata
+        // 1. `dotrack mirror targets` verifies online agent metadata including Ed25519 deviceId & fingerprint
         var targets = await fixture.RunDotRackAsync(
             callerHome,
             ["mirror", "targets", "--relay", relay.BaseUrl, "--output", "json"],
@@ -248,6 +244,19 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
             Assert.Equal(agentId, agentEntry.GetProperty("agentId").GetString());
             Assert.Equal(1, agentEntry.GetProperty("generation").GetInt64());
             Assert.Equal(workDir, agentEntry.GetProperty("workDir").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(agentEntry.GetProperty("deviceId").GetString()));
+            Assert.Equal(16, agentEntry.GetProperty("fingerprint").GetString()!.Length);
+        }
+
+        // 1b. `dotrack mirror targets` from agentHome without apiToken authenticates automatically via Ed25519 signed headers
+        var signedTargets = await fixture.RunDotRackAsync(
+            agentHome,
+            ["mirror", "targets", "--relay", relay.BaseUrl, "--agent-id", agentId, "--output", "json"]);
+        Assert.True(signedTargets.ExitCode == ExitCodes.Success, $"Ed25519-signed targets failed:\n{signedTargets.Stderr}\n{signedTargets.Stdout}");
+        using (var doc = JsonDocument.Parse(signedTargets.Stdout))
+        {
+            Assert.Equal(1, doc.RootElement.GetProperty("count").GetInt32());
+            Assert.Equal(agentId, doc.RootElement.GetProperty("agents")[0].GetProperty("agentId").GetString());
         }
 
         // 2. `dotrack mirror ping` verifies end-to-end B -> Relay -> A -> Relay -> B RTT probe
@@ -363,8 +372,6 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
         var agentsFile = Path.Combine(fixture.CreateTempDirectory("relay-rel-data"), "agents.json");
 
         const string agentId = "e2e-rel-agent";
-        const string agentSecret = "sec_e2e_rel_secret_9876543210abcdef";
-        const string wrongAgentSecret = "sec_e2e_wrong_secret_00000000000000";
         const string callerToken = "tok_e2e_rel_caller_abcdef0123456789";
         const string wrongCallerToken = "tok_e2e_wrong_caller_000000000000";
         const string apiToken = "api_e2e_rel_token_5566778899001122";
@@ -382,7 +389,6 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
         {
             var agentEnv = new Dictionary<string, string?>
             {
-                ["DOTRACK_MIRROR_AGENT_SECRET"] = agentSecret,
                 ["DOTRACK_MIRROR_CALLER_TOKEN"] = callerToken,
             };
 
@@ -390,7 +396,7 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
                 agentHome,
                 [
                     "mirror", "agent", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir,
-                    "--reconnect-min-ms", "200", "--reconnect-max-ms", "1000",
+                    "--reconnect-min-ms", "200", "--reconnect-max-ms", "1000", "--allow-cleartext-fallback",
                 ],
                 agentEnv);
 
@@ -399,13 +405,12 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
                                line.Contains("generation=1", StringComparison.Ordinal),
                 TimeSpan.FromSeconds(20));
 
-            // 1. Wrong agentSecret against already-registered agentId must fail fast with 255 & auth_failed
+            // 1. Impersonating an already-registered agentId with a different Ed25519 device key must fail fast with 255 & auth_failed
             var badAgent = await fixture.RunDotRackAsync(
                 callerHome,
-                ["mirror", "agent", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir],
+                ["mirror", "agent", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"],
                 new Dictionary<string, string?>
                 {
-                    ["DOTRACK_MIRROR_AGENT_SECRET"] = wrongAgentSecret,
                     ["DOTRACK_MIRROR_CALLER_TOKEN"] = callerToken,
                 });
             Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, badAgent.ExitCode);
@@ -548,7 +553,7 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
             var auditPath = Path.Combine(agentHome, "data", "mirror", "audit.jsonl");
             Assert.True(File.Exists(auditPath), $"Expected audit log at '{auditPath}'.");
             var auditRaw = await File.ReadAllTextAsync(auditPath);
-            Assert.DoesNotContain(agentSecret, auditRaw, StringComparison.Ordinal);
+            Assert.DoesNotContain("device-private-key", auditRaw, StringComparison.Ordinal);
             Assert.DoesNotContain(callerToken, auditRaw, StringComparison.Ordinal);
             Assert.DoesNotContain(wrongCallerToken, auditRaw, StringComparison.Ordinal);
 

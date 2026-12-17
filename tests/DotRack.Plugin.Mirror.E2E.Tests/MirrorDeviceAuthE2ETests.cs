@@ -155,23 +155,16 @@ public sealed class MirrorDeviceAuthE2ETests(MirrorE2EFixture fixture)
         var agentsFile = Path.Combine(fixture.CreateTempDirectory("device-auth-relay"), "agents.json");
 
         const string agentId = "e2e-zero-trust-node";
-        const string agentSecret = "sec_e2e_zt_agent_secret_0123456789abcdef";
 
         await using var relay = await fixture.StartRelayAsync(
             "127.0.0.1:0",
             agentsFile,
             autoRegister: true);
 
-        // NOTE: NO DOTRACK_MIRROR_CALLER_TOKEN set! Default `--auth-mode auto` starts fail-closed for device auth.
-        var agentEnv = new Dictionary<string, string?>
-        {
-            ["DOTRACK_MIRROR_AGENT_SECRET"] = agentSecret,
-        };
-
+        // NOTE: NO DOTRACK_MIRROR_CALLER_TOKEN and NO agent-secret! Unified Ed25519 identity + fail-closed device auth.
         var agentProc = fixture.StartDotRackBackground(
             agentHome,
-            ["mirror", "agent", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir],
-            agentEnv);
+            ["mirror", "agent", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
 
         try
         {
@@ -255,8 +248,7 @@ public sealed class MirrorDeviceAuthE2ETests(MirrorE2EFixture fixture)
             await agentProc.DisposeAsync();
             agentProc = fixture.StartDotRackBackground(
                 agentHome,
-                ["mirror", "agent", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir],
-                agentEnv);
+                ["mirror", "agent", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
 
             await agentProc.WaitForStderrMatchAsync(
                 static line => line.Contains("[mirror:connected]", StringComparison.Ordinal) &&
@@ -337,23 +329,16 @@ public sealed class MirrorDeviceAuthE2ETests(MirrorE2EFixture fixture)
         var agentsFile = Path.Combine(fixture.CreateTempDirectory("revoke-relay"), "agents.json");
 
         const string agentId = "e2e-revoke-node";
-        const string agentSecret = "sec_e2e_revoke_agent_secret_fedcba987654";
 
         await using var relay = await fixture.StartRelayAsync(
             "127.0.0.1:0",
             agentsFile,
             autoRegister: true);
 
-        var agentEnv = new Dictionary<string, string?>
-        {
-            ["DOTRACK_MIRROR_AGENT_SECRET"] = agentSecret,
-        };
-
-        // Run agent in strict `--auth-mode device` (callerToken disabled)
+        // Run agent in strict `--auth-mode device` (callerToken disabled, unified Ed25519 tunnel auth)
         var agentProc = fixture.StartDotRackBackground(
             agentHome,
-            ["mirror", "agent", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--auth-mode", "device"],
-            agentEnv);
+            ["mirror", "agent", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--auth-mode", "device", "--allow-cleartext-fallback"]);
 
         try
         {
@@ -457,8 +442,7 @@ public sealed class MirrorDeviceAuthE2ETests(MirrorE2EFixture fixture)
 
             agentProc = fixture.StartDotRackBackground(
                 agentHome,
-                ["mirror", "agent", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--auth-mode", "device"],
-                agentEnv);
+                ["mirror", "agent", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--auth-mode", "device", "--allow-cleartext-fallback"]);
 
             await agentProc.WaitForStderrMatchAsync(
                 static line => line.Contains("[mirror:connected]", StringComparison.Ordinal) &&
@@ -489,7 +473,7 @@ public sealed class MirrorDeviceAuthE2ETests(MirrorE2EFixture fixture)
             Assert.True(File.Exists(auditPath), $"Expected audit log at '{auditPath}'.");
 
             var auditRaw = await ReadSharedFileTextAsync(auditPath);
-            Assert.DoesNotContain(agentSecret, auditRaw, StringComparison.Ordinal);
+            Assert.DoesNotContain("device-private-key", auditRaw, StringComparison.Ordinal);
             Assert.DoesNotContain("mdt_", auditRaw, StringComparison.Ordinal);
 
             var entries = auditRaw
@@ -565,6 +549,26 @@ public sealed class MirrorDeviceAuthE2ETests(MirrorE2EFixture fixture)
         Assert.Equal("approved", pairDoc.RootElement.GetProperty("status").GetString());
         Assert.Equal(approvedGrantId, pairDoc.RootElement.GetProperty("grantId").GetString());
         Assert.Equal(expectedDeviceId, pairDoc.RootElement.GetProperty("clientDeviceId").GetString());
+
+        // Stage 4: Pairing must return and pin the Agent's Ed25519 identity triplet
+        var agentDeviceJson = await File.ReadAllTextAsync(Path.Combine(agentHome, "data", "mirror", "device.json"));
+        using var agentDeviceDoc = JsonDocument.Parse(agentDeviceJson);
+        var expectedAgentDeviceId = agentDeviceDoc.RootElement.GetProperty("deviceId").GetString()!;
+        var expectedAgentPublicKey = agentDeviceDoc.RootElement.GetProperty("publicKey").GetString()!;
+        var expectedAgentFingerprint = agentDeviceDoc.RootElement.GetProperty("fingerprint").GetString()!;
+
+        Assert.Equal(expectedAgentDeviceId, pairDoc.RootElement.GetProperty("agentDeviceId").GetString());
+        Assert.Equal(expectedAgentPublicKey, pairDoc.RootElement.GetProperty("agentPublicKey").GetString());
+        Assert.Equal(expectedAgentFingerprint, pairDoc.RootElement.GetProperty("agentFingerprint").GetString());
+
+        var pairedTargetsRaw = await File.ReadAllTextAsync(Path.Combine(clientHome, "data", "mirror", "paired-targets.json"));
+        using var pairedTargetsDoc = JsonDocument.Parse(pairedTargetsRaw);
+        var pinnedEntry = pairedTargetsDoc.RootElement.GetProperty("targets")
+            .EnumerateArray()
+            .Single(t => t.GetProperty("agentId").GetString() == agentId);
+        Assert.Equal(expectedAgentDeviceId, pinnedEntry.GetProperty("agentDeviceId").GetString());
+        Assert.Equal(expectedAgentPublicKey, pinnedEntry.GetProperty("agentPublicKey").GetString());
+        Assert.Equal(expectedAgentFingerprint, pinnedEntry.GetProperty("agentFingerprint").GetString());
 
         return (approvedGrantId, confirmCode);
     }

@@ -5,6 +5,7 @@ using DotRack.Plugin.Mirror.Device;
 using DotRack.Plugin.Mirror.Policy;
 using DotRack.Plugin.Mirror.Protocol;
 using DotRack.Plugin.Mirror.Relay;
+using DotRack.Plugin.Mirror.Security;
 
 namespace DotRack.Plugin.Mirror.Agent;
 
@@ -19,8 +20,17 @@ public sealed record AgentRunnerOptions
     /// <summary>Validated <c>agentId</c> identifying this node.</summary>
     public required string AgentId { get; init; }
 
-    /// <summary>Agent tunnel authentication secret presented in <c>AUTH_HELLO</c>.</summary>
-    public required string AgentSecret { get; init; }
+    /// <summary>Agent Ed25519 device identifier presented in <c>AUTH_HELLO</c>.</summary>
+    public required string AgentDeviceId { get; init; }
+
+    /// <summary>Agent 32-byte raw Ed25519 public key (unpadded base64url) presented in <c>AUTH_HELLO</c>.</summary>
+    public required string AgentPublicKey { get; init; }
+
+    /// <summary>16-character lowercase hex SHA-256 fingerprint of <see cref="AgentPublicKey"/>.</summary>
+    public required string AgentFingerprint { get; init; }
+
+    /// <summary>Agent 32-byte raw Ed25519 private key seed (unpadded base64url) used to sign tunnel challenges and E2EE handshakes.</summary>
+    public required string AgentPrivateKeySeed { get; init; }
 
     /// <summary>Default working directory reported to the relay and used for remote commands.</summary>
     public string WorkDir { get; init; } = Environment.CurrentDirectory;
@@ -229,7 +239,9 @@ public sealed class MirrorAgentRunner
             new AuthHelloPayload
             {
                 AgentId = options.AgentId,
-                AgentSecret = options.AgentSecret,
+                DeviceId = options.AgentDeviceId,
+                KeyAlgorithm = MirrorProtocolConstants.DeviceKeyAlgorithmEd25519,
+                PublicKey = options.AgentPublicKey,
                 Os = os,
                 Arch = arch,
                 Hostname = Environment.MachineName,
@@ -242,10 +254,65 @@ public sealed class MirrorAgentRunner
 
         await channel.SendFrameAsync(authHello, connectCts.Token).ConfigureAwait(false);
 
+        // Step 2: Receive AUTH_CHALLENGE (6) or fast-fail AUTH_ERROR (3)
+        var challengeFrame = await channel.ReceiveFrameAsync(connectCts.Token).ConfigureAwait(false);
+        if (challengeFrame is null)
+        {
+            stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Relay closed connection during handshake.");
+            stderrWriter.Flush();
+            return SessionOutcome.Disconnected;
+        }
+
+        if (challengeFrame.Value.Type == MirrorFrameType.AuthError)
+        {
+            var err = challengeFrame.Value.DecodeJsonPayload<AuthErrorPayload>();
+            var code = string.IsNullOrWhiteSpace(err.Code) ? MirrorErrorCodes.AuthFailed : err.Code;
+            var message = string.IsNullOrWhiteSpace(err.Message) ? "Agent authentication rejected by relay." : err.Message;
+            stderrWriter.WriteLine($"[mirror:{code}] {message}");
+            stderrWriter.Flush();
+            await channel.CloseGracefullyAsync(WebSocketCloseStatus.NormalClosure, code, CancellationToken.None).ConfigureAwait(false);
+            return SessionOutcome.AuthRejected;
+        }
+
+        if (challengeFrame.Value.Type != MirrorFrameType.AuthChallenge)
+        {
+            stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.InvalidRequest}] Expected AUTH_CHALLENGE after AUTH_HELLO, got {challengeFrame.Value.Type}.");
+            stderrWriter.Flush();
+            return SessionOutcome.Disconnected;
+        }
+
+        var challenge = challengeFrame.Value.DecodeJsonPayload<AuthChallengePayload>();
+        if (string.IsNullOrWhiteSpace(challenge.ChallengeId) || string.IsNullOrWhiteSpace(challenge.Nonce))
+        {
+            stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.InvalidRequest}] Relay sent malformed AUTH_CHALLENGE without challengeId or nonce.");
+            stderrWriter.Flush();
+            return SessionOutcome.Disconnected;
+        }
+
+        var canonicalTunnelAuth = Ed25519DeviceCrypto.BuildTunnelAuthMessage(
+            options.AgentId,
+            options.AgentDeviceId,
+            options.AgentPublicKey,
+            challenge.ChallengeId,
+            challenge.Nonce);
+        var tunnelSignature = Ed25519DeviceCrypto.SignBase64Url(options.AgentPrivateKeySeed, canonicalTunnelAuth);
+
+        var authResponseFrame = MirrorFrame.CreateJson(
+            MirrorFrameType.AuthResponse,
+            streamId: 0,
+            MirrorFrameFlags.Fin,
+            new AuthResponsePayload
+            {
+                ChallengeId = challenge.ChallengeId,
+                Signature = tunnelSignature,
+            });
+        await channel.SendFrameAsync(authResponseFrame, connectCts.Token).ConfigureAwait(false);
+
+        // Step 3: Receive AUTH_OK (2) or fast-fail AUTH_ERROR (3)
         var authResponse = await channel.ReceiveFrameAsync(connectCts.Token).ConfigureAwait(false);
         if (authResponse is null)
         {
-            stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Relay closed connection during handshake.");
+            stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Relay closed connection while awaiting AUTH_OK.");
             stderrWriter.Flush();
             return SessionOutcome.Disconnected;
         }
@@ -263,7 +330,7 @@ public sealed class MirrorAgentRunner
 
         if (authResponse.Value.Type != MirrorFrameType.AuthOk)
         {
-            stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.InvalidRequest}] Expected AUTH_OK after AUTH_HELLO, got {authResponse.Value.Type}.");
+            stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.InvalidRequest}] Expected AUTH_OK after AUTH_RESPONSE, got {authResponse.Value.Type}.");
             stderrWriter.Flush();
             return SessionOutcome.Disconnected;
         }
@@ -275,7 +342,7 @@ public sealed class MirrorAgentRunner
             authOk.HeartbeatTimeoutSec > 0 ? authOk.HeartbeatTimeoutSec : MirrorProtocolConstants.HeartbeatTimeoutSeconds);
 
         stderrWriter.WriteLine(
-            $"[mirror:connected] agentId={options.AgentId} generation={authOk.Generation} relay={options.RelayBaseUri.ToString().TrimEnd('/')} workdir={options.WorkDir}");
+            $"[mirror:connected] agentId={options.AgentId} deviceId={options.AgentDeviceId} fingerprint={options.AgentFingerprint} generation={authOk.Generation} relay={options.RelayBaseUri.ToString().TrimEnd('/')} workdir={options.WorkDir}");
         stderrWriter.Flush();
 
         using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -292,6 +359,9 @@ public sealed class MirrorAgentRunner
                 DeviceAuthService = deviceAuthService,
                 PolicyEvaluator = policyEvaluator,
                 JobManager = jobManager,
+                AgentDeviceId = options.AgentDeviceId,
+                AgentPublicKey = options.AgentPublicKey,
+                AgentPrivateKeySeed = options.AgentPrivateKeySeed,
                 MaxConcurrentStreams = options.MaxConcurrent,
                 MaxTimeoutSeconds = options.MaxTimeoutSeconds,
                 StreamWindowBytes = windowBytes,
@@ -305,8 +375,7 @@ public sealed class MirrorAgentRunner
 
         // Background control poll loop (~150ms) flushing operator pairing decisions and revocations.
         var controlPollTask = Task.Run(() => RunControlPollLoopAsync(
-            options.DataDirectory,
-            options.ControlPollInterval,
+            options,
             sender,
             executor,
             deviceAuthService,
@@ -383,15 +452,15 @@ public sealed class MirrorAgentRunner
     }
 
     private async Task RunControlPollLoopAsync(
-        string dataDirectory,
-        TimeSpan pollInterval,
+        AgentRunnerOptions options,
         PrioritizedFrameSender sender,
         RemoteProcessExecutor executor,
         DeviceAuthService deviceAuthService,
         TextWriter stderrWriter,
         CancellationToken cancellationToken)
     {
-        var effectiveInterval = pollInterval > TimeSpan.Zero ? pollInterval : TimeSpan.FromMilliseconds(150);
+        var dataDirectory = options.DataDirectory;
+        var effectiveInterval = options.ControlPollInterval > TimeSpan.Zero ? options.ControlPollInterval : TimeSpan.FromMilliseconds(150);
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -411,6 +480,9 @@ public sealed class MirrorAgentRunner
                             GrantId = decision.GrantId,
                             ClientDeviceId = decision.ClientDeviceId,
                             Reason = decision.Reason,
+                            AgentDeviceId = decision.Approved ? options.AgentDeviceId : null,
+                            AgentPublicKey = decision.Approved ? options.AgentPublicKey : null,
+                            AgentFingerprint = decision.Approved ? options.AgentFingerprint : null,
                         });
                     sender.TryEnqueueControl(frame);
                 }

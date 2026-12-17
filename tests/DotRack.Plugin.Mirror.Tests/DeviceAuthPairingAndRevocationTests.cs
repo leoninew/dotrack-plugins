@@ -546,12 +546,18 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         using var agentCts = new CancellationTokenSource();
         using var agentStderr = new StringWriter();
 
+        var agentKp = Ed25519DeviceCrypto.GenerateKeyPair();
+        const string agentDeviceId = "dev-liveagent0001";
+
         var agentTask = runner.RunAsync(
             new AgentRunnerOptions
             {
                 RelayBaseUri = new Uri("http://127.0.0.1:8080"),
                 AgentId = "live-agent-01",
-                AgentSecret = "sec_live_agent_secret_0123456789",
+                AgentDeviceId = agentDeviceId,
+                AgentPublicKey = agentKp.PublicKeyBase64Url,
+                AgentFingerprint = agentKp.Fingerprint,
+                AgentPrivateKeySeed = agentKp.SeedBase64Url,
                 WorkDir = _tempRoot,
                 AuthMode = MirrorAuthMode.Device,
                 DataDirectory = agentDataDir,
@@ -561,14 +567,21 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
             agentStderr,
             agentCts.Token);
 
-        // 1. Handshake AUTH_HELLO -> AUTH_OK
+        // 1. Handshake AUTH_HELLO -> AUTH_CHALLENGE -> AUTH_RESPONSE -> AUTH_OK
         var hello = await ReceiveFrameWithTimeoutAsync(relayChannel);
         Assert.Equal(MirrorFrameType.AuthHello, hello.Type);
+        await relayChannel.SendFrameAsync(MirrorFrame.CreateJson(
+            MirrorFrameType.AuthChallenge,
+            0,
+            MirrorFrameFlags.Fin,
+            new AuthChallengePayload { ChallengeId = "tchl_live00000000000000000001", Nonce = "live_nonce_0123456789abcdef0123456789abcdef", ExpiresAt = "2026-12-17T09:20:00Z" }));
+        var authRespFrame = await ReceiveFrameWithTimeoutAsync(relayChannel);
+        Assert.Equal(MirrorFrameType.AuthResponse, authRespFrame.Type);
         await relayChannel.SendFrameAsync(MirrorFrame.CreateJson(
             MirrorFrameType.AuthOk,
             0,
             MirrorFrameFlags.Fin,
-            new AuthOkPayload { AgentId = "live-agent-01", Generation = 1 }));
+            new AuthOkPayload { AgentId = "live-agent-01", DeviceId = agentDeviceId, Fingerprint = agentKp.Fingerprint, Generation = 1 }));
 
         // 2. Complete DEVICE_AUTH_CHALLENGE + DEVICE_AUTH_EXCHANGE over tunnel RPC
         await relayChannel.SendFrameAsync(MirrorFrame.CreateJson(
@@ -824,10 +837,10 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         public Task<RelayHealthResponse> GetHealthAsync(Uri relayBaseUri, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public Task<RelayAgentsResponse> GetAgentsAsync(Uri relayBaseUri, string? bearerToken, string? tag = null, CancellationToken cancellationToken = default) =>
+        public Task<RelayAgentsResponse> GetAgentsAsync(Uri relayBaseUri, string? bearerToken, string? tag = null, RelayApiDeviceAuth? deviceAuth = null, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public Task<RelayAgentDetailResponse> GetAgentAsync(Uri relayBaseUri, string agentId, string? bearerToken, CancellationToken cancellationToken = default) =>
+        public Task<RelayAgentDetailResponse> GetAgentAsync(Uri relayBaseUri, string agentId, string? bearerToken, RelayApiDeviceAuth? deviceAuth = null, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
         public Task<JobControlResultPayload> SendJobControlAsync(Uri relayBaseUri, JobControlHttpRequest request, CancellationToken cancellationToken = default) =>

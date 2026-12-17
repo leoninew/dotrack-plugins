@@ -82,7 +82,10 @@
         "requestId": "pair_0123456789abcdef0123456789abcdef",
         "approved": true,
         "grantId": "grt_0123456789abcdef",
-        "clientDeviceId": "dev-9f8e7d6c5b4a3210"
+        "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+        "agentDeviceId": "dev-agent0123456789ab",
+        "agentPublicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+        "agentFingerprint": "39f713d0a644253f"
       }
     },
     {

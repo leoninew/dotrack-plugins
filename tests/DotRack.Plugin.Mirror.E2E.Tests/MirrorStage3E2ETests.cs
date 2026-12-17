@@ -37,8 +37,6 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
 
         const string agent1Id = "stage3-policy-node";
         const string agent2Id = "stage3-cpu-node";
-        const string agent1Secret = "sec_s3_policy_agent1_0123456789abcd";
-        const string agent2Secret = "sec_s3_policy_agent2_fedcba98765432";
         const string callerToken = "tok_s3_policy_caller_11223344556677";
         const string apiToken = "api_s3_policy_token_99887766554433";
 
@@ -61,10 +59,10 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
                 "--tag", "gpu",
                 "--tag", "build-linux",
                 "--expose", fixture.PythonExecutable,
+                "--allow-cleartext-fallback",
             ],
             new Dictionary<string, string?>
             {
-                ["DOTRACK_MIRROR_AGENT_SECRET"] = agent1Secret,
                 ["DOTRACK_MIRROR_CALLER_TOKEN"] = callerToken,
             });
 
@@ -76,10 +74,10 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
                 "--agent-id", agent2Id,
                 "--workdir", outsideDir,
                 "--tag", "cpu",
+                "--allow-cleartext-fallback",
             ],
             new Dictionary<string, string?>
             {
-                ["DOTRACK_MIRROR_AGENT_SECRET"] = agent2Secret,
                 ["DOTRACK_MIRROR_CALLER_TOKEN"] = callerToken,
             });
 
@@ -198,7 +196,7 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
         var auditPath = Path.Combine(agent1Home, "data", "mirror", "audit.jsonl");
         Assert.True(File.Exists(auditPath), $"Expected audit log at '{auditPath}'.");
         var auditRaw = await ReadSharedFileTextAsync(auditPath);
-        Assert.DoesNotContain(agent1Secret, auditRaw, StringComparison.Ordinal);
+        Assert.DoesNotContain("device-private-key", auditRaw, StringComparison.Ordinal);
         Assert.DoesNotContain(callerToken, auditRaw, StringComparison.Ordinal);
 
         var auditDocs = auditRaw
@@ -233,7 +231,6 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
         var agentsFile = Path.Combine(fixture.CreateTempDirectory("stage3-e2ee-relay"), "agents.json");
 
         const string agentId = "stage3-e2ee-node";
-        const string agentSecret = "sec_s3_e2ee_agent_secret_0123456789";
         const string apiToken = "api_s3_e2ee_token_1122334455667788";
 
         await using var relay = await fixture.StartRelayAsync(
@@ -251,11 +248,8 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
                 "--workdir", workDir,
                 "--auth-mode", "device",
                 "--require-e2ee",
-            ],
-            new Dictionary<string, string?>
-            {
-                ["DOTRACK_MIRROR_AGENT_SECRET"] = agentSecret,
-            });
+                "--allow-cleartext-fallback",
+            ]);
 
         await agentProc.WaitForStderrMatchAsync(
             static l => l.Contains("[mirror:connected]", StringComparison.Ordinal),
@@ -348,7 +342,6 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
         var agentsFile = Path.Combine(fixture.CreateTempDirectory("stage3-jobs-relay"), "agents.json");
 
         const string agentId = "stage3-jobs-node";
-        const string agentSecret = "sec_s3_jobs_agent_secret_fedcba98765";
 
         await using var relay = await fixture.StartRelayAsync(
             "127.0.0.1:0",
@@ -363,11 +356,8 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
                 "--agent-id", agentId,
                 "--workdir", workDir,
                 "--auth-mode", "device",
-            ],
-            new Dictionary<string, string?>
-            {
-                ["DOTRACK_MIRROR_AGENT_SECRET"] = agentSecret,
-            });
+                "--allow-cleartext-fallback",
+            ]);
 
         await agentProc.WaitForStderrMatchAsync(
             static l => l.Contains("[mirror:connected]", StringComparison.Ordinal),

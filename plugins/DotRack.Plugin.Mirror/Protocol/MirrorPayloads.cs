@@ -10,8 +10,14 @@ public sealed record AuthHelloPayload
     /// <summary>Target agent identifier.</summary>
     public string AgentId { get; init; } = string.Empty;
 
-    /// <summary>Agent authentication secret presented over TLS tunnel.</summary>
-    public string AgentSecret { get; init; } = string.Empty;
+    /// <summary>Agent Ed25519 device identifier.</summary>
+    public string DeviceId { get; init; } = string.Empty;
+
+    /// <summary>Public key algorithm identifier (expected <c>ed25519</c>).</summary>
+    public string KeyAlgorithm { get; init; } = MirrorProtocolConstants.DeviceKeyAlgorithmEd25519;
+
+    /// <summary>Agent 32-byte raw Ed25519 public key encoded as unpadded base64url.</summary>
+    public string PublicKey { get; init; } = string.Empty;
 
     /// <summary>Operating system identifier (<c>linux</c>, <c>windows</c>, <c>darwin</c>).</summary>
     public string Os { get; init; } = string.Empty;
@@ -39,12 +45,45 @@ public sealed record AuthHelloPayload
 }
 
 /// <summary>
+/// JSON payload for <see cref="MirrorFrameType.AuthChallenge"/> (<c>type = 6, streamId = 0</c>).
+/// </summary>
+public sealed record AuthChallengePayload
+{
+    /// <summary>Single-use tunnel challenge identifier (<c>tchl_&lt;24hex&gt;</c>).</summary>
+    public string ChallengeId { get; init; } = string.Empty;
+
+    /// <summary>High-entropy 32-byte base64url challenge nonce.</summary>
+    public string Nonce { get; init; } = string.Empty;
+
+    /// <summary>UTC RFC3339 challenge expiration timestamp.</summary>
+    public string ExpiresAt { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// JSON payload for <see cref="MirrorFrameType.AuthResponse"/> (<c>type = 7, streamId = 0</c>).
+/// </summary>
+public sealed record AuthResponsePayload
+{
+    /// <summary>Challenge identifier matching <see cref="AuthChallengePayload.ChallengeId"/>.</summary>
+    public string ChallengeId { get; init; } = string.Empty;
+
+    /// <summary>Unpadded base64url 64-byte Ed25519 signature over the canonical <c>tunnel-auth</c> message.</summary>
+    public string Signature { get; init; } = string.Empty;
+}
+
+/// <summary>
 /// JSON payload for <see cref="MirrorFrameType.AuthOk"/> (<c>type = 2, streamId = 0</c>).
 /// </summary>
 public sealed record AuthOkPayload
 {
     /// <summary>Authenticated agent identifier.</summary>
     public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>Authenticated agent Ed25519 device identifier (Stage 4).</summary>
+    public string? DeviceId { get; init; }
+
+    /// <summary>16-character lowercase hex SHA-256 fingerprint of the authenticated agent public key (Stage 4).</summary>
+    public string? Fingerprint { get; init; }
 
     /// <summary>Monotonically increasing tunnel generation number.</summary>
     public long Generation { get; init; }
@@ -285,6 +324,15 @@ public sealed record PairDecisionPayload
 
     /// <summary>Optional human-readable rejection reason.</summary>
     public string? Reason { get; init; }
+
+    /// <summary>Agent Ed25519 device identifier returned on approval for client TOFU pinning (Stage 4).</summary>
+    public string? AgentDeviceId { get; init; }
+
+    /// <summary>Agent 32-byte raw Ed25519 public key (base64url) returned on approval for pinning (Stage 4).</summary>
+    public string? AgentPublicKey { get; init; }
+
+    /// <summary>16-character lowercase hex SHA-256 fingerprint of <see cref="AgentPublicKey"/> (Stage 4).</summary>
+    public string? AgentFingerprint { get; init; }
 }
 
 /// <summary>
@@ -455,6 +503,15 @@ public sealed record E2eeHandshakePayload
 
     /// <summary>32-byte raw X25519 ephemeral public key encoded as unpadded base64url (43 characters).</summary>
     public string EphemeralPublicKey { get; init; } = string.Empty;
+
+    /// <summary>Agent Ed25519 device identifier authenticating <c>EXEC_STARTED.e2ee</c> (Stage 4).</summary>
+    public string? AgentDeviceId { get; init; }
+
+    /// <summary>Agent 32-byte raw Ed25519 public key (base64url) authenticating <c>EXEC_STARTED.e2ee</c> (Stage 4).</summary>
+    public string? AgentPublicKey { get; init; }
+
+    /// <summary>Unpadded base64url 64-byte Ed25519 signature over the canonical <c>e2ee-handshake</c> message (Stage 4).</summary>
+    public string? Signature { get; init; }
 }
 
 /// <summary>

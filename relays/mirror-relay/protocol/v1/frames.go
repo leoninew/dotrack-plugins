@@ -47,6 +47,8 @@ const (
 	FrameAuthError                 FrameType = 3
 	FramePing                      FrameType = 4
 	FramePong                      FrameType = 5
+	FrameAuthChallenge             FrameType = 6
+	FrameAuthResponse              FrameType = 7
 	FramePairRequest               FrameType = 10
 	FramePairDecision              FrameType = 11
 	FrameGrantRevoked              FrameType = 12
@@ -71,6 +73,7 @@ const (
 func IsValidFrameType(ft FrameType) bool {
 	switch ft {
 	case FrameAuthHello, FrameAuthOK, FrameAuthError, FramePing, FramePong,
+		FrameAuthChallenge, FrameAuthResponse,
 		FramePairRequest, FramePairDecision, FrameGrantRevoked, FrameGrantRevokedAck,
 		FrameDeviceAuthChallenge, FrameDeviceAuthChallengeResult,
 		FrameDeviceAuthExchange, FrameDeviceAuthExchangeResult,
@@ -94,6 +97,7 @@ func IsControlPriority(ft FrameType, streamID uint32) bool {
 	}
 	switch ft {
 	case FrameAuthHello, FrameAuthOK, FrameAuthError, FramePing, FramePong,
+		FrameAuthChallenge, FrameAuthResponse,
 		FramePairRequest, FramePairDecision, FrameGrantRevoked, FrameGrantRevokedAck,
 		FrameDeviceAuthChallenge, FrameDeviceAuthChallengeResult,
 		FrameDeviceAuthExchange, FrameDeviceAuthExchangeResult,
@@ -187,7 +191,9 @@ func DecodeJSONPayload[T any](frame Frame) (T, error) {
 
 type AuthHelloPayload struct {
 	AgentID         string                    `json:"agentId"`
-	AgentSecret     string                    `json:"agentSecret"`
+	DeviceID        string                    `json:"deviceId"`
+	KeyAlgorithm    string                    `json:"keyAlgorithm"`
+	PublicKey       string                    `json:"publicKey"`
 	OS              string                    `json:"os,omitempty"`
 	Arch            string                    `json:"arch,omitempty"`
 	Hostname        string                    `json:"hostname,omitempty"`
@@ -198,8 +204,21 @@ type AuthHelloPayload struct {
 	Capabilities    *AgentCapabilitiesPayload `json:"capabilities,omitempty"`
 }
 
+type AuthChallengePayload struct {
+	ChallengeID string `json:"challengeId"`
+	Nonce       string `json:"nonce"`
+	ExpiresAt   string `json:"expiresAt"`
+}
+
+type AuthResponsePayload struct {
+	ChallengeID string `json:"challengeId"`
+	Signature   string `json:"signature"`
+}
+
 type AuthOKPayload struct {
 	AgentID              string `json:"agentId"`
+	DeviceID             string `json:"deviceId,omitempty"`
+	Fingerprint          string `json:"fingerprint,omitempty"`
 	Generation           uint64 `json:"generation"`
 	HeartbeatIntervalSec int    `json:"heartbeatIntervalSec"`
 	HeartbeatTimeoutSec  int    `json:"heartbeatTimeoutSec"`
@@ -265,11 +284,14 @@ type PairRequestPayload struct {
 }
 
 type PairDecisionPayload struct {
-	RequestID      string `json:"requestId"`
-	Approved       bool   `json:"approved"`
-	GrantID        string `json:"grantId,omitempty"`
-	ClientDeviceID string `json:"clientDeviceId,omitempty"`
-	Reason         string `json:"reason,omitempty"`
+	RequestID        string `json:"requestId"`
+	Approved         bool   `json:"approved"`
+	GrantID          string `json:"grantId,omitempty"`
+	ClientDeviceID   string `json:"clientDeviceId,omitempty"`
+	AgentDeviceID    string `json:"agentDeviceId,omitempty"`
+	AgentPublicKey   string `json:"agentPublicKey,omitempty"`
+	AgentFingerprint string `json:"agentFingerprint,omitempty"`
+	Reason           string `json:"reason,omitempty"`
 }
 
 type GrantRevokedPayload struct {

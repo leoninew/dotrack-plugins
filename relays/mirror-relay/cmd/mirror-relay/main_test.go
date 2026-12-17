@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,7 +11,14 @@ import (
 	"testing"
 
 	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/config"
+	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
 )
+
+func testPubKey(seedByte byte) (string, string) {
+	priv := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seedByte}, ed25519.SeedSize))
+	pub := priv.Public().(ed25519.PublicKey)
+	return base64.RawURLEncoding.EncodeToString(pub), v1.PublicKeyFingerprint(pub)
+}
 
 func TestCLIVersionAndAgentCommands(t *testing.T) {
 	// version text & json
@@ -34,28 +43,50 @@ func TestCLIVersionAndAgentCommands(t *testing.T) {
 		t.Fatalf("unexpected protocolVersion: %+v", ver)
 	}
 
-	// agent add -> list -> rotate -> revoke
+	// agent add -> list -> rotate -> revoke (pure Ed25519 schema v2)
 	agentsFile := filepath.Join(t.TempDir(), "agents.json")
+	pub1, fp1 := testPubKey(0x11)
+	pub2, fp2 := testPubKey(0x22)
+
+	// Legacy --secret flag must be rejected with exit code 2.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"agent", "add", "--agents-file", agentsFile, "--id", "build-win-01", "--secret", "sec_legacy_123456"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("expected exit code 2 for removed --secret flag, got %d", code)
+	}
+
+	// Missing --device-id or --public-key fails with exit code 2.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"agent", "add", "--agents-file", agentsFile, "--id", "build-win-01"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("expected exit code 2 when missing --device-id/--public-key, got %d", code)
+	}
 
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"agent", "add", "--agents-file", agentsFile, "--id", "build-win-01", "--relay-url", "https://relay.example.com"}, &stdout, &stderr); code != 0 {
+	if code := run([]string{
+		"agent", "add",
+		"--agents-file", agentsFile,
+		"--id", "build-win-01",
+		"--device-id", "dev-win0000000001",
+		"--public-key", pub1,
+	}, &stdout, &stderr); code != 0 {
 		t.Fatalf("agent add exit=%d stderr=%s", code, stderr.String())
 	}
-	var added config.AgentConnectConfig
+	var added config.AgentRecord
 	if err := json.Unmarshal(stdout.Bytes(), &added); err != nil {
 		t.Fatalf("unmarshal add output: %v", err)
 	}
-	if added.AgentID != "build-win-01" || added.RelayURL != "https://relay.example.com" || len(added.AgentSecret) < 16 {
-		t.Fatalf("unexpected add config: %+v", added)
+	if added.AgentID != "build-win-01" || added.DeviceID != "dev-win0000000001" || added.PublicKey != pub1 || added.Fingerprint != fp1 {
+		t.Fatalf("unexpected add record: %+v", added)
 	}
 
 	rawStore, err := os.ReadFile(agentsFile)
 	if err != nil {
 		t.Fatalf("read agents.json: %v", err)
 	}
-	if strings.Contains(string(rawStore), added.AgentSecret) {
-		t.Fatal("plaintext secret must not appear in agents.json")
+	if !strings.Contains(string(rawStore), `"version": 2`) || !strings.Contains(string(rawStore), pub1) {
+		t.Fatalf("expected schema v2 agents.json with publicKey, got %s", string(rawStore))
 	}
 
 	stdout.Reset()
@@ -67,21 +98,27 @@ func TestCLIVersionAndAgentCommands(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &list); err != nil {
 		t.Fatalf("unmarshal list output: %v", err)
 	}
-	if len(list) != 1 || list[0].AgentID != "build-win-01" || list[0].Status != "active" {
+	if len(list) != 1 || list[0].AgentID != "build-win-01" || list[0].DeviceID != "dev-win0000000001" || list[0].Fingerprint != fp1 || list[0].Status != "active" {
 		t.Fatalf("unexpected list output: %+v", list)
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"agent", "rotate", "--agents-file", agentsFile, "--id", "build-win-01"}, &stdout, &stderr); code != 0 {
+	if code := run([]string{
+		"agent", "rotate",
+		"--agents-file", agentsFile,
+		"--id", "build-win-01",
+		"--device-id", "dev-win0000000002",
+		"--public-key", pub2,
+	}, &stdout, &stderr); code != 0 {
 		t.Fatalf("agent rotate exit=%d stderr=%s", code, stderr.String())
 	}
-	var rotated config.AgentConnectConfig
+	var rotated config.AgentRecord
 	if err := json.Unmarshal(stdout.Bytes(), &rotated); err != nil {
 		t.Fatalf("unmarshal rotate output: %v", err)
 	}
-	if rotated.AgentSecret == added.AgentSecret {
-		t.Fatal("expected rotate to issue a new secret")
+	if rotated.DeviceID != "dev-win0000000002" || rotated.PublicKey != pub2 || rotated.Fingerprint != fp2 {
+		t.Fatalf("unexpected rotate output: %+v", rotated)
 	}
 
 	stdout.Reset()

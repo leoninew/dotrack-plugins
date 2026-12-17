@@ -1,6 +1,6 @@
 # DotRack Mirror 使用与运维指南
 
-本指南涵盖 `DotRack.Plugin.Mirror`（顶层命令 `dotrack mirror`）与轻量 Go 中继 `mirror-relay` 的本地快速上手、零信任双端设备认证与配对、阶段 3 能力增强（执行策略白名单、节点能力发现、本地命令映射/垫片、端到端加密、后台异步任务）、生产部署、凭据管理、`mirror exec` 用法细节以及构建测试流程。
+本指南涵盖 `DotRack.Plugin.Mirror`（顶层命令 `dotrack mirror`）与轻量 Go 中继 `mirror-relay` 的本地快速上手、统一双端 Ed25519 设备身份（阶段 4）、零信任设备配对与撤销、策略白名单与能力发现、本地命令映射/垫片、防中继 MITM 的端到端加密（E2EE）、后台异步任务、生产部署、凭据管理、`mirror exec` 用法细节以及构建测试流程。
 
 ## 1. 前置条件
 
@@ -32,16 +32,15 @@ dotrack mirror relay start \
 dotrack mirror relay status -r http://127.0.0.1:8080
 ```
 
-### 步骤 2：环境 A 配置节点密钥并启动 Agent
+### 步骤 2：环境 A 零配置启动 Agent（统一 Ed25519 身份）
 
-不要将凭据写入 `config.json`，统一使用 `dotrack mirror auth set` 写入 `ISecretStore`（作用域 `dotrack.mirror`）。无桌面密钥环的 Headless Linux 主机需追加 `--allow-cleartext-fallback`（落盘为 `0600` 文件）。
+无需预共享 `agent-secret`：`dotrack mirror agent` 会自动复用或生成本机统一 Ed25519 设备身份（公开元数据落盘 `<DataDir>/mirror/device.json`，私钥种子存入 `ISecretStore` 键 `device-private-key`），并通过 `/tunnel/v1` 完成三步挑战-签名握手（首次连接在 `--auto-register=true` 下自动 TOFU 绑定公钥，阻止后续异钥顶号）。
+
+- `-a|--agent-id` 可选，省略时自动使用规范化后的本机 `hostname`。
+- 无桌面密钥环的 Headless Linux 主机追加 `--allow-cleartext-fallback`（允许 `0600` 文件回退）。
 
 ```bash
-# 环境 A：配置节点接入密钥（TOFU 自动注册要求长度 >= 16）
-printf '%s' 'sec_demo_agent_secret_0123456789' | \
-  dotrack mirror auth set agent-secret -a dev-box-01 --token-stdin
-
-# 环境 A：启动 Agent（默认 --auth-mode auto，无需 caller-token 但保持 fail-closed）
+# 环境 A：直接启动 Agent（零 agent-secret；省略 -a 时默认取本机 hostname）
 dotrack mirror agent \
   -r http://127.0.0.1:8080 \
   -a dev-box-01 \
@@ -61,33 +60,42 @@ dotrack mirror trust pending
 dotrack mirror trust approve <6位确认码>
 ```
 
+批准后，环境 B 会核验中继透传的 Agent 公钥与指纹并将其钉扎写入 `<DataDir>/mirror/paired-targets.json`，后续 `--e2ee` 握手自动防中继 MITM。
+
 ### 步骤 4：环境 B 查询、探测并免确认执行远端命令
 
 ```bash
-# 配置中继查询令牌（仅 targets / capabilities 查询需要；也可复用有效 agent-secret）
+# 方式 1：配置中继管理令牌查询在线节点（--api-token / DOTRACK_MIRROR_RELAY_API_TOKEN / ISecretStore）
 printf '%s' 'relay_api_token_local_demo_01' | \
   dotrack mirror auth set relay-api-token --token-stdin
 
-# 查看在线节点与端到端 RTT 探测
+# 方式 2：若当前机器本身已注册为活跃 Agent，省略 relay-api-token 时 targets/caps 会自动使用本机 Ed25519 签名头鉴权
 dotrack mirror targets -r http://127.0.0.1:8080
 dotrack mirror ping dev-box-01 -r http://127.0.0.1:8080
 
 # 透明执行远端命令（自动静默走 Ed25519 challenge-exchange 获取短期令牌并缓存复用）
-dotrack mirror exec -r http://127.0.0.1:8080 -t dev-box-01 -- git status --short
+dotrack mirror exec -r http://127.0.0.1:8080 -t dev-box-01 --e2ee -- git status --short
 ```
 
 可在 DotRack 配置中设置非机密默认值以省略 `-r` 与 `-t`：
 - `mirror:relayUrl`：默认中继基址（如 `https://relay.example.com`）
 - `mirror:defaultTarget`：默认目标 `agentId`（如 `dev-box-01`）
 
-## 3. 零信任双端设备认证与配对（阶段 2）
+## 3. 统一双端 Ed25519 设备身份与零信任配对（阶段 2 & 阶段 4）
 
-阶段 2 基于 RFC 8032 Ed25519 签名实现调用端（环境 B）与受控节点（环境 A）的端到端设备信任。中继仅负责限流与协议透传，无法伪造签名，也不持久化短期会话令牌。
+基于 RFC 8032 Ed25519 统一身份模型，每台主机仅需维护**一套**持久化 Ed25519 密钥对，同时用于：
+1. 作为受控端（环境 A）连接中继 `/tunnel/v1` 的三步挑战-签名认证（`AUTH_HELLO(1)` → `AUTH_CHALLENGE(6)` → `AUTH_RESPONSE(7)` → `AUTH_OK(2)`）；
+2. 作为已注册节点通过 4 个签名头调用中继只读 HTTP API（`GET /v1/agents`、`GET /v1/agents/{agentId}`）；
+3. 作为调用端（环境 B）发起配对、完成静默 `challenge-exchange` 鉴权；
+4. 在配对批准与 `--e2ee` 握手中进行 Agent 公钥钉扎与签名验证，彻底杜绝中继中间人（MITM）攻击。
+
+中继仅负责限流、公钥登记与协议透传，不持有任何节点或设备私钥，也不持久化短期会话令牌。
 
 ### 3.1 本地设备身份管理（`mirror device`）
 
 - 私钥种子（32 字节 raw base64url）**仅**保存在 `ISecretStore`（作用域 `dotrack.mirror`，键名 `device-private-key`），绝不写入普通 JSON 文件或输出到终端。
 - 公开元数据（`deviceId`、`label`、`keyAlgorithm: "ed25519"`、`publicKey`、16 位小写十六进制 `fingerprint`）以原子方式持久化在 `<DataDir>/mirror/device.json`。
+- `dotrack mirror agent` 与 `dotrack mirror pair` 在本地尚未初始化身份时都会自动调用 `EnsureInitialized` 创建设备身份。
 
 ```bash
 # 显式初始化本地设备身份（可选自定义 --id / --label；--force 强制重新生成 ID 与密钥对）
@@ -96,18 +104,19 @@ dotrack mirror device init --id dev-laptop-01 --label "Leon Laptop"
 # Headless Linux 无桌面密钥环时显式允许 0600 文件回退
 dotrack mirror device init --allow-cleartext-fallback
 
-# 查看公开设备信息与指纹（支持 --output json，绝不打印私钥）
+# 查看公开设备信息（deviceId / publicKey / fingerprint，供生产预注册 mirror-relay agent add 使用）
 dotrack mirror device show
+dotrack mirror device show --output json
 
 # 轮换密钥对（保留原 deviceId，自动清理 ISecretStore 中全部 device-grant-token:* 缓存）
 dotrack mirror device rotate --label "Leon Laptop (2026)"
 ```
 
-> 注意：执行 `mirror device rotate` 或 `mirror device init --force` 后，本地已缓存的短期设备授权令牌会自动清除，需使用 `dotrack mirror pair` 与目标节点重新配对。
+> 注意：执行 `mirror device rotate` 或 `mirror device init --force` 后，本地已缓存的短期设备授权令牌会自动清除；作为调用端需使用 `dotrack mirror pair` 重新配对，作为受控端需在中继执行 `mirror-relay agent rotate` 更新登记公钥并让已配对客户端重新配对更新钉扎公钥。
 
-### 3.2 首次 6 位确认码配对（`mirror pair` 与 `mirror trust`）
+### 3.2 首次 6 位确认码配对与 Agent 公钥钉扎（`mirror pair` 与 `mirror trust`）
 
-1. 环境 A 启动 `dotrack mirror agent -r <relay> -a <agentId>`（默认 `--auth-mode auto` 无需预共享 `callerToken`，未授权请求仍按 fail-closed 拒绝）。
+1. 环境 A 启动 `dotrack mirror agent -r <relay> [-a <agentId>]`（默认 `--auth-mode auto` 无需预共享 `callerToken`，未授权请求仍按 fail-closed 拒绝）。
 2. 环境 B 执行配对请求（确认码、设备 ID、指纹及操作提示写入 `stderr`，`--output json` 时 `stdout` 保持纯净 JSON）：
 
 ```bash
@@ -131,7 +140,7 @@ dotrack mirror trust approve 482913
 dotrack mirror trust reject 482913 --reason "unexpected device"
 ```
 
-4. 批准后，环境 A 将该设备持久化至 `<DataDir>/mirror/trusted-devices.json`（含 `grantId`），环境 B 将配对记录保存至 `<DataDir>/mirror/paired-targets.json`。
+4. 批准后，环境 A 将该客户端设备的信任记录持久化至 `<DataDir>/mirror/trusted-devices.json`（含 `grantId`），并在 `PAIR_DECISION` 中附带自身的 `agentDeviceId`、`agentPublicKey`、`agentFingerprint`；中继核对与已认证隧道会话一致后随 `GET /v1/pairings/{requestId}` 返回；环境 B 校验 `SHA-256(agentPublicKey)` 与 `agentFingerprint` 一致后，将配对记录连同 Agent 公钥三元组钉扎持久化至 `<DataDir>/mirror/paired-targets.json`。
 
 ### 3.3 后续免确认静默执行与令牌自动刷新
 
@@ -226,11 +235,16 @@ dotrack mirror agent \
 
 ### 4.2 节点能力声明与发现（`mirror targets --tag` / `mirror capabilities`）
 
-Agent 在 `AUTH_HELLO` 中上报 `tags` 与 `capabilities`（`policyMode`、`allowShell`、`allowedCommands`、`exposedTools`、`supportsE2EE`、`requireE2EE`、`supportsDetach`），中继原样保存在会话快照中并通过 `GET /v1/agents?tag=<tag>`（大小写不敏感精确匹配）和 `GET /v1/agents/{agentId}`（均受 Bearer 鉴权保护）提供查询：
+Agent 在 `AUTH_HELLO` 中上报 `tags` 与 `capabilities`（`policyMode`、`allowShell`、`allowedCommands`、`exposedTools`、`supportsE2EE`、`requireE2EE`、`supportsDetach`），中继将其与已认证的 `deviceId`/`publicKey`/`fingerprint` 一并保存在在线会话快照中，通过 `GET /v1/agents?tag=<tag>`（大小写不敏感精确匹配）和 `GET /v1/agents/{agentId}` 提供查询：
+
+- **双模鉴权**：支持 `Authorization: Bearer <MIRROR_RELAY_API_TOKEN>`，或当未配置管理令牌时自动使用已注册节点的本机 Ed25519 设备身份签发 4 个请求头（`X-Mirror-Agent-Id`、`X-Mirror-Device-Id`、`X-Mirror-Timestamp` ±300s 窗口、`X-Mirror-Signature`；可传 `-a|--agent-id` 指定签名所用的 `agentId`，缺省为规范化本机 `hostname`）。
 
 ```bash
-# 按标签筛选在线节点
+# 按标签筛选在线节点（同时展示 deviceId 与 fingerprint）
 dotrack mirror targets -r https://relay.example.com --tag gpu
+
+# 使用已注册节点身份自签名查询（无需 relay-api-token）
+dotrack mirror targets -r https://relay.example.com -a build-linux-01
 
 # 查询所有在线节点的策略与工具能力（别名 caps）
 dotrack mirror capabilities -r https://relay.example.com --tag linux
@@ -270,16 +284,16 @@ dotrack mirror alias export-shims --dir "$HOME/.local/bin/mirror-shims" --force
 
 将导出目录加入本地 `PATH` 后，即可像本地命令一样直接运行 `rgit status --short`（底层自动委托给 `dotrack mirror run rgit -- "$@"`）。
 
-### 4.4 可选端到端载荷加密（E2EE）
+### 4.4 可选端到端载荷加密与防中继 MITM（E2EE）
 
-阶段 3 提供基于 **RFC 7748 X25519 + HKDF-SHA256 + AES-256-GCM**（算法标识 `x25519-aes256gcm`）的 0 额外 RTT 临时密钥端到端加密：
+提供基于 **RFC 7748 X25519 + HKDF-SHA256 + AES-256-GCM**（算法标识 `x25519-aes256gcm`）+ **Ed25519 握手签名** 的 0 额外 RTT 端到端加密：
 
-- 握手复用现有 `EXEC_OPEN.e2ee` 与 `EXEC_STARTED.e2ee`，不增加网络往返；
-- 上下行通道（`STDIN_DATA`、`STDOUT_DATA`、`STDERR_DATA`）使用独立单调递增 `uint64` 序列号、防重放 Nonce 与不含 `StreamID` 的 35 字节 AAD，置位 `FlagEncrypted (0x0004)`；中继仅盲透传密文载荷与标志位，无法窥探或篡改任何标准输入/输出字节；
-- 任何篡改、重放、乱序或明文降级均立即中止并返回 `e2ee_handshake_failed`（退出码 `255`）。
+- **防中继 MITM 握手**：`EXEC_OPEN.e2ee` 携带调用端临时 X25519 公钥；Agent A 在 `EXEC_STARTED.e2ee` 中返回自身临时 X25519 公钥，并强制附带 `agentDeviceId`、`agentPublicKey` 以及使用本机 Ed25519 私钥对规范原文（`dotrack-mirror-v1:e2ee-handshake\n<requestId>\n<agentId>\n<agentDeviceId>\n<clientEphemeralPublicKey>\n<agentEphemeralPublicKey>`）生成的 `signature`；
+- **强制验签与钉扎校验**：调用端 B 必检 Ed25519 握手签名有效，且当 `<DataDir>/mirror/paired-targets.json` 中存在该 `agentId` 的钉扎公钥时，强制校验 `agentPublicKey` 与 `agentDeviceId` 完全一致（阻断恶意中继替换临时公钥）；任何缺失、篡改或公钥不匹配均立即以 `STREAM_RESET("e2ee_handshake_failed")` 拒绝（退出码 `255`）；
+- **数据帧保护**：上下行通道（`STDIN_DATA`、`STDOUT_DATA`、`STDERR_DATA`）使用独立单调递增 `uint64` 序列号、防重放 Nonce 与不含 `StreamID` 的 35 字节 AAD，置位 `FlagEncrypted (0x0004)`；中继仅盲透传密文载荷与标志位，无法窥探或篡改任何标准输入/输出字节。
 
 ```bash
-# 调用端按需开启端到端加密
+# 调用端按需开启端到端加密（自动核验 Agent Ed25519 签名及配对钉扎公钥）
 dotrack mirror exec -t build-linux-01 --e2ee -- git diff
 
 # 节点端强制要求 E2EE（未带 --e2ee 的请求立即返回 e2ee_required，退出码 255）
@@ -419,8 +433,8 @@ docker run -d \
 | --- | --- | --- | --- |
 | `--listen` | `MIRROR_RELAY_LISTEN` | `:8443` | 监听地址（支持 `127.0.0.1:0` 随机端口，实际地址输出到启动 `slog` 日志） |
 | `--public-origin` | `MIRROR_RELAY_PUBLIC_ORIGIN` | 空 | `--trusted-proxy` 模式下必填 `https://...` 裸 origin |
-| `--agents-file` | `MIRROR_RELAY_AGENTS_FILE` | `./agents.json` | 节点 SHA-256 凭据库路径 |
-| `--api-token` | `MIRROR_RELAY_API_TOKEN` | 空 | 保护 `GET /v1/agents` 与 `GET /v1/agents/{agentId}` 的管理 Bearer 令牌 |
+| `--agents-file` | `MIRROR_RELAY_AGENTS_FILE` | `./agents.json` | 节点公钥库路径（Schema v2，仅存 Ed25519 公钥与指纹，拒绝旧版 v1 文件） |
+| `--api-token` | `MIRROR_RELAY_API_TOKEN` | 空 | 保护 `GET /v1/agents` 与 `GET /v1/agents/{agentId}` 的可选管理 Bearer 令牌（未传时也可使用已注册节点 Ed25519 签名头鉴权） |
 | `--tls-cert` / `--tls-key` | `MIRROR_RELAY_TLS_CERT` / `MIRROR_RELAY_TLS_KEY` | 空 | 直连 TLS 证书与私钥路径 |
 | `--trusted-proxy` / `--trusted-proxy-cidrs` | `MIRROR_RELAY_TRUSTED_PROXY` / `MIRROR_RELAY_TRUSTED_PROXY_CIDRS` | `false` / 空 | 可信反向代理模式与代理 CIDR 白名单 |
 | `--allow-insecure-http` | `MIRROR_RELAY_ALLOW_INSECURE_HTTP` | `false` | 局域网/本地测试显式允许明文 HTTP |
@@ -433,38 +447,49 @@ docker run -d \
 
 中继暴露的 HTTP / WebSocket 端点：
 - `GET /healthz`：健康检查（无需鉴权）。
-- `GET /v1/agents`：在线节点查询，返回 `tags` 与 `capabilities`，支持 `?tag=<tag>` 大小写不敏感精确过滤（须携带 `Authorization: Bearer <token>`）。
-- `GET /v1/agents/{agentId}`：单节点详情与能力查询（Bearer 鉴权；在线返回 `200 {"agent": ...}`，离线返回 `404 agent_offline`）。
-- `GET /tunnel/v1`（WSS）：Agent A 主动出站隧道。
-- `GET /exec/v1`（WSS）：命令流式执行（盲透传 `FlagEncrypted` 加密帧）与端到端 `PING` 探针。
+- `GET /v1/agents`：在线节点查询，返回 `deviceId`/`publicKey`/`fingerprint`/`tags`/`capabilities`，支持 `?tag=<tag>` 大小写不敏感精确过滤（双模鉴权：`Authorization: Bearer <MIRROR_RELAY_API_TOKEN>` 或已注册未撤销节点的 4 个 `X-Mirror-*` Ed25519 签名头，规范 `PATH` 不含查询串）。
+- `GET /v1/agents/{agentId}`：单节点详情与能力查询（同上双模鉴权；在线返回 `200 {"agent": ...}`，离线返回 `404 agent_offline`）。
+- `GET /tunnel/v1`（WSS）：Agent A 主动出站隧道，强制执行三步 Ed25519 挑战-签名握手：`AUTH_HELLO(1)` → `AUTH_CHALLENGE(6)` → `AUTH_RESPONSE(7)` → `AUTH_OK(2)`（失败发 `AUTH_ERROR(3)` 并关闭 WS `4401`；单调 `generation` 原子替换旧连 `4001`）。
+- `GET /exec/v1`（WSS）：命令流式执行（盲透传 `FlagEncrypted` 加密帧与 `EXEC_STARTED.e2ee` 签名）与端到端 `PING` 探针。
 - `POST /v1/pairings`：创建配对票据并下发 `PAIR_REQUEST` 至目标在线 Agent。
-- `GET /v1/pairings/{requestId}`：轮询配对状态（须带请求头 `X-Mirror-Claim-Secret` 常量时间鉴权）。
+- `GET /v1/pairings/{requestId}`：轮询配对状态（须带请求头 `X-Mirror-Claim-Secret` 常量时间鉴权；批准后返回经中继核验的 `agentDeviceId`/`agentPublicKey`/`agentFingerprint`）。
 - `POST /v1/auth/challenge`：向目标在线 Agent 透传设备认证挑战 RPC。
 - `POST /v1/auth/exchange`：向目标在线 Agent 透传 Ed25519 签名校验并换取短期设备令牌（中继严禁记录或落盘 `deviceToken`）。
 - `POST /v1/jobs`：向目标在线 Agent 透传 `JOB_CONTROL`（`list`/`status`/`logs`/`cancel`）控制 RPC（受 IP 限流保护，严禁记录或落盘凭据）。
 
-### 节点凭据管理（`mirror-relay agent`）
+### 节点公钥管理（`mirror-relay agent`，Schema v2）
 
-`agents.json` 仅存储 `sha256:<hex>` 摘要，采用同目录临时文件 + `fsync` + 原子重命名写入（Unix 权限 `0600`），绝不落盘明文。
+`agents.json` 采用 **Schema v2**（`"version": 2`），仅存储 `agentId`、`deviceId`、`keyAlgorithm: "ed25519"`、`publicKey`（32 字节 raw base64url）、`fingerprint` 与状态时间戳，采用同目录临时文件 + `fsync` + 原子重命名写入（Unix 权限 `0600`）。中继启动加载到旧版 v1 文件时会直接报错拒绝（不做向前兼容；请删除或重建为 Schema v2）。
 
 ```bash
-# 预注册节点（自动生成高熵 sec_... 密钥，也可传 --secret 指定 >=16 字符密钥）
-mirror-relay agent add --agents-file /var/lib/mirror-relay/agents.json \
-  --id build-linux-01 --relay-url https://relay.example.com
+# 1. 在环境 A 获取本机 Ed25519 deviceId 与 publicKey
+dotrack mirror device init   # 若尚未初始化
+dotrack mirror device show --output json
 
-# 查看全部节点及状态（支持 --json）
+# 2. 在中继侧预注册节点公钥（--secret 已彻底移除）
+mirror-relay agent add \
+  --agents-file /var/lib/mirror-relay/agents.json \
+  --id build-linux-01 \
+  --device-id dev-agent0123456789ab \
+  --public-key PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw
+
+# 3. 查看全部节点及指纹、状态（支持 --json）
 mirror-relay agent list --agents-file /var/lib/mirror-relay/agents.json --json
 
-# 轮换未撤销节点密钥（旧密钥立即失效）
-mirror-relay agent rotate --agents-file /var/lib/mirror-relay/agents.json \
-  --id build-linux-01 --relay-url https://relay.example.com
+# 4. 轮换未撤销节点公钥（旧私钥与旧 API 签名立即失效）
+mirror-relay agent rotate \
+  --agents-file /var/lib/mirror-relay/agents.json \
+  --id build-linux-01 \
+  --device-id dev-agent0123456789ab \
+  --public-key <new-ed25519-public-key-base64url>
 
-# 撤销节点（即使开启 --auto-register=true，已撤销节点也绝不会被重新注册复活）
-mirror-relay agent revoke --agents-file /var/lib/mirror-relay/agents.json \
+# 5. 撤销节点（立即失效其隧道接入与 Ed25519 API 签名；即使开启 --auto-register=true 也绝不复活）
+mirror-relay agent revoke \
+  --agents-file /var/lib/mirror-relay/agents.json \
   --id build-linux-01
 ```
 
-默认开启 `--auto-register=true`（TOFU 首次连接注册），仅允许长度 `>= 16` 字符的新 `agentSecret` 注册且受 `--max-agents`（默认 `128`）上限限制；公网生产环境建议关闭 `--auto-register=false` 并使用 `mirror-relay agent add` 显式发放凭据。
+默认开启 `--auto-register=true`（TOFU 首次连接在通过 `AUTH_RESPONSE` 验签后原子绑定公钥，受 `--max-agents` 默认 `128` 上限限制，且阻止后续其他密钥顶号）；公网生产环境建议关闭 `--auto-register=false` 并使用 `mirror-relay agent add` 显式登记可信节点公钥。
 
 ## 6. 中继二进制按需下载与离线/镜像源兜底
 
@@ -507,23 +532,22 @@ dotrack mirror relay start --no-download --allow-insecure-http --listen 127.0.0.
 
 ### 7.1 `ISecretStore` 键清单与解析优先级
 
-所有插件机密均通过 `ISecretStore` 作用域 `dotrack.mirror` 或环境变量管理，**绝不写入 `config.json`**。
+所有插件机密均通过 `ISecretStore` 作用域 `dotrack.mirror` 或环境变量管理，**绝不写入 `config.json`**。`mirror auth` 仅管理 `caller-token` 与 `relay-api-token`（对称 `agent-secret` 及 `DOTRACK_MIRROR_AGENT_SECRET` 已在阶段 4 彻底移除）。
 
 | 凭据 / 作用域 Key | 对应环境变量 | 用途 |
 | --- | --- | --- |
-| `device-private-key` | 无（仅存 `ISecretStore`） | 阶段 2 本地设备 Ed25519 32 字节私钥种子 |
-| `device-grant-token:<agentId>` | 无（自动缓存管理） | 阶段 2/3 针对目标节点的短期授权令牌缓存 |
-| `agent-secret:<agentId>` 或 `agent-secret` | `DOTRACK_MIRROR_AGENT_SECRET` | A 端连接 `/tunnel/v1`，也可用作 `GET /v1/agents*` 鉴权 |
+| `device-private-key` | 无（仅存 `ISecretStore`） | 统一本机 Ed25519 32 字节私钥种子（用于 `/tunnel/v1` 隧道认证、中继只读 API 签名、设备配对/挑战交换及 E2EE 握手签名） |
+| `device-grant-token:<agentId>` | 无（自动缓存管理） | 针对目标节点的短期设备授权令牌缓存 |
 | `caller-token:<agentId>` 或 `caller-token` | `DOTRACK_MIRROR_CALLER_TOKEN` | 阶段 1 兼容模式：B 端在 `EXEC_OPEN`/`JOB_CONTROL` 中透传给 A 端校验 |
-| `relay-api-token`（全局，不支持 `-a`） | `DOTRACK_MIRROR_RELAY_API_TOKEN` | 查询 `GET /v1/agents*` 的管理 Bearer 令牌 |
+| `relay-api-token`（全局，不支持 `-a`） | `DOTRACK_MIRROR_RELAY_API_TOKEN` | 查询 `GET /v1/agents*` 的可选管理 Bearer 令牌 |
 
-阶段 1 共享凭据统一解析优先级（高 → 低）：
+`caller-token` 与 `relay-api-token` 统一解析优先级（高 → 低）：
 1. 显式命令行选项（仅 `dotrack mirror targets --api-token` 与 `dotrack mirror capabilities --api-token` 支持）
-2. 环境变量（`DOTRACK_MIRROR_*`）
-3. `ISecretStore` 节点级 Key（`<kind>:<agentId>`）
-4. `ISecretStore` 默认 Key（`<kind>`）
+2. 环境变量（`DOTRACK_MIRROR_CALLER_TOKEN` / `DOTRACK_MIRROR_RELAY_API_TOKEN`）
+3. `ISecretStore` 节点级 Key（`caller-token:<agentId>`）
+4. `ISecretStore` 默认 Key（`caller-token` / `relay-api-token`）
 
-说明：`dotrack mirror targets` 与 `dotrack mirror capabilities` 还会按 `relay-api-token` → `agent-secret`（按 `-a`/`-t` / `mirror:defaultTarget` / 默认 Key）→ 作用域内首个已存 `agent-secret:<id>` 顺序回退解析 `Authorization: Bearer` 令牌。
+说明：`dotrack mirror targets` 与 `dotrack mirror capabilities` 优先使用解析到的 `relay-api-token`（`Authorization: Bearer`）；当未配置 `relay-api-token` 且本地已初始化 Ed25519 设备身份时，自动改用 4 个 `X-Mirror-*` Ed25519 签名头向中继鉴权。
 
 查看当前生效来源（绝不打印明文）与清理凭据：
 
@@ -540,7 +564,7 @@ dotrack mirror auth clear --all
   - 基础字段：`timestamp`、`requestId`、`agentId`、`generation`、`outcome`、`argv`、`shell`、`cwd`、`envKeys`（仅记录追加环境变量的**键名**，不记录值）、`exitCode`、`durationMs`、`timedOut`、`cancelled`、`errorCode`；
   - 阶段 2 鉴权字段：`clientDeviceId`、`grantId`、`authMethod`（`device`、`token` 或 `none`）；
   - 阶段 3 策略字段：`policyReason`（当执行被策略拦截时记录拒绝原因）。
-- 审计日志绝不记录私钥、`callerToken`、`deviceAuthToken`、`agentSecret` 或任何环境变量值。
+- 审计日志绝不记录私钥、`callerToken`、`deviceAuthToken` 或任何环境变量值。
 
 ## 8. `mirror exec` 用法细节
 
@@ -610,7 +634,7 @@ dotrack mirror exec -t dev-box-01 --raw -- cat archive.tar.gz > local.tar.gz
 ### 9.1 Go 中继测试与 5 平台构建
 
 ```bash
-# 协议夹具（frames.json + device_auth.json + stage3.json）、配对限流、并发/背压/重连/撤销/任务控制全量测试
+# 协议夹具（frames.json + device_auth.json + stage3.json + unified_identity.json）、Ed25519 握手与 API 签名、配对限流、并发/背压/重连/撤销/任务控制全量测试
 cd relays/mirror-relay
 go vet ./...
 go test -race -count=1 ./...

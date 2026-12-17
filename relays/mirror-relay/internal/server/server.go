@@ -251,11 +251,26 @@ type agentDetailResponse struct {
 	Agent registry.AgentSnapshot `json:"agent"`
 }
 
+func (s *RelayServer) authorizeAgentReadAPI(r *http.Request) bool {
+	if token, ok := extractBearerToken(r.Header.Get("Authorization")); ok {
+		if config.VerifyAPIToken(token, s.cfg.APIToken) {
+			return true
+		}
+	}
+	agentID := strings.TrimSpace(r.Header.Get(v1.HeaderAgentID))
+	deviceID := strings.TrimSpace(r.Header.Get(v1.HeaderDeviceID))
+	timestamp := strings.TrimSpace(r.Header.Get(v1.HeaderTimestamp))
+	signature := strings.TrimSpace(r.Header.Get(v1.HeaderSignature))
+	if agentID != "" && deviceID != "" && timestamp != "" && signature != "" {
+		return s.store.VerifySignedAPIRequest(r.Method, r.URL.Path, agentID, deviceID, timestamp, signature, time.Now().UTC())
+	}
+	return false
+}
+
 func (s *RelayServer) handleListAgents(w http.ResponseWriter, r *http.Request) {
-	token, ok := extractBearerToken(r.Header.Get("Authorization"))
-	if !ok || !config.VerifyBearerToken(token, s.cfg.APIToken, s.store) {
+	if !s.authorizeAgentReadAPI(r) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="mirror-relay"`)
-		v1.WriteJSONError(w, http.StatusUnauthorized, v1.CodeUnauthorized, "Missing or invalid bearer token")
+		v1.WriteJSONError(w, http.StatusUnauthorized, v1.CodeUnauthorized, "Missing or invalid bearer token or device signature")
 		return
 	}
 
@@ -279,10 +294,9 @@ func (s *RelayServer) handleListAgents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *RelayServer) handleGetAgent(w http.ResponseWriter, r *http.Request, agentID string) {
-	token, ok := extractBearerToken(r.Header.Get("Authorization"))
-	if !ok || !config.VerifyBearerToken(token, s.cfg.APIToken, s.store) {
+	if !s.authorizeAgentReadAPI(r) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="mirror-relay"`)
-		v1.WriteJSONError(w, http.StatusUnauthorized, v1.CodeUnauthorized, "Missing or invalid bearer token")
+		v1.WriteJSONError(w, http.StatusUnauthorized, v1.CodeUnauthorized, "Missing or invalid bearer token or device signature")
 		return
 	}
 

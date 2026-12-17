@@ -149,17 +149,69 @@ public sealed class MirrorE2eeSession : IDisposable
     }
 
     /// <summary>
-    /// Creates an E2EE session on the caller (client B) side after receiving <c>EXEC_STARTED.e2ee</c>.
+    /// Signs the agent's ephemeral X25519 handshake response with the agent's Ed25519 identity key
+    /// to prevent relay MITM attacks (<c>SPEC.md</c> Section 10.3).
+    /// </summary>
+    public static E2eeHandshakePayload SignAgentHandshake(
+        string requestId,
+        string agentId,
+        string agentDeviceId,
+        string agentPublicKey,
+        string agentPrivateKeySeed,
+        string clientEphemeralPublicKey,
+        string agentEphemeralPublicKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(requestId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentDeviceId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentPublicKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentPrivateKeySeed);
+        ArgumentException.ThrowIfNullOrWhiteSpace(clientEphemeralPublicKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentEphemeralPublicKey);
+
+        var canonical = Ed25519DeviceCrypto.BuildE2eeHandshakeMessage(
+            requestId,
+            agentId,
+            agentDeviceId,
+            clientEphemeralPublicKey,
+            agentEphemeralPublicKey);
+
+        var signature = Ed25519DeviceCrypto.SignBase64Url(agentPrivateKeySeed, canonical);
+
+        return new E2eeHandshakePayload
+        {
+            Algorithm = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm,
+            EphemeralPublicKey = agentEphemeralPublicKey,
+            AgentDeviceId = agentDeviceId,
+            AgentPublicKey = agentPublicKey,
+            Signature = signature,
+        };
+    }
+
+    /// <summary>
+    /// Creates an E2EE session on the caller (client B) side after receiving <c>EXEC_STARTED.e2ee</c>,
+    /// enforcing mandatory Stage 4 Ed25519 signature verification and optional pinned agent public-key / device-ID matching.
     /// </summary>
     public static MirrorE2eeSession CreateForClient(
         string requestId,
+        string agentId,
         X25519KeyPair clientEphemeral,
-        E2eeHandshakePayload? agentHandshake)
+        E2eeHandshakePayload? agentHandshake,
+        string? pinnedAgentPublicKey = null,
+        string? pinnedAgentDeviceId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requestId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
         ArgumentNullException.ThrowIfNull(clientEphemeral);
 
         ValidateHandshakePayload(agentHandshake, "agent");
+        VerifyAgentHandshakeSignature(
+            requestId,
+            agentId,
+            clientEphemeral.PublicKeyBase64Url,
+            agentHandshake!,
+            pinnedAgentPublicKey,
+            pinnedAgentDeviceId);
 
         var keys = DeriveKeys(
             requestId,
@@ -177,6 +229,54 @@ public sealed class MirrorE2eeSession : IDisposable
             keys.C2ABaseIv,
             keys.A2CKey,
             keys.A2CBaseIv);
+    }
+
+    private static void VerifyAgentHandshakeSignature(
+        string requestId,
+        string agentId,
+        string clientEphemeralPublicKey,
+        E2eeHandshakePayload agentHandshake,
+        string? pinnedAgentPublicKey,
+        string? pinnedAgentDeviceId)
+    {
+        if (string.IsNullOrWhiteSpace(agentHandshake.AgentDeviceId) ||
+            string.IsNullOrWhiteSpace(agentHandshake.AgentPublicKey) ||
+            string.IsNullOrWhiteSpace(agentHandshake.Signature))
+        {
+            throw new MirrorProtocolException(
+                MirrorErrorCodes.E2eeHandshakeFailed,
+                "Agent E2EE handshake is missing required Ed25519 authentication fields (agentDeviceId, agentPublicKey, signature).");
+        }
+
+        if (!string.IsNullOrWhiteSpace(pinnedAgentPublicKey) &&
+            !string.Equals(agentHandshake.AgentPublicKey, pinnedAgentPublicKey.Trim(), StringComparison.Ordinal))
+        {
+            throw new MirrorProtocolException(
+                MirrorErrorCodes.E2eeHandshakeFailed,
+                $"Agent E2EE handshake public key does not match pinned public key for '{agentId}' (possible relay MITM).");
+        }
+
+        if (!string.IsNullOrWhiteSpace(pinnedAgentDeviceId) &&
+            !string.Equals(agentHandshake.AgentDeviceId, pinnedAgentDeviceId.Trim(), StringComparison.Ordinal))
+        {
+            throw new MirrorProtocolException(
+                MirrorErrorCodes.E2eeHandshakeFailed,
+                $"Agent E2EE handshake deviceId '{agentHandshake.AgentDeviceId}' does not match pinned deviceId '{pinnedAgentDeviceId}' for '{agentId}'.");
+        }
+
+        var canonical = Ed25519DeviceCrypto.BuildE2eeHandshakeMessage(
+            requestId,
+            agentId,
+            agentHandshake.AgentDeviceId,
+            clientEphemeralPublicKey,
+            agentHandshake.EphemeralPublicKey);
+
+        if (!Ed25519DeviceCrypto.VerifyBase64Url(agentHandshake.AgentPublicKey, canonical, agentHandshake.Signature))
+        {
+            throw new MirrorProtocolException(
+                MirrorErrorCodes.E2eeHandshakeFailed,
+                $"Invalid Ed25519 signature on agent E2EE handshake for '{agentId}'.");
+        }
     }
 
     /// <summary>

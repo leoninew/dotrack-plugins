@@ -43,6 +43,9 @@ func (c *AgentCapabilitiesPayload) Clone() *AgentCapabilitiesPayload {
 type E2EEHandshakePayload struct {
 	Algorithm          string `json:"algorithm"`
 	EphemeralPublicKey string `json:"ephemeralPublicKey"`
+	AgentDeviceID      string `json:"agentDeviceId,omitempty"`
+	AgentPublicKey     string `json:"agentPublicKey,omitempty"`
+	Signature          string `json:"signature,omitempty"`
 }
 
 type JobSummary struct {

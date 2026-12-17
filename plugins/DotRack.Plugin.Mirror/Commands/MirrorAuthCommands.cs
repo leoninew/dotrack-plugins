@@ -21,7 +21,7 @@ public sealed class MirrorAuthCommand : CommandBase<MirrorRootCommand>
 [Command("set", Description = "Store a credential in ISecretStore under scope 'dotrack.mirror'.")]
 public sealed class MirrorAuthSetCommand : CommandBase<MirrorAuthCommand>
 {
-    [Argument(0, "kind", Description = "Credential kind: agent-secret, caller-token, or relay-api-token.", Required = true)]
+    [Argument(0, "kind", Description = "Credential kind: caller-token or relay-api-token.", Required = true)]
     public string Kind { get; set; } = string.Empty;
 
     [Option("-a|--agent-id", Description = "Optional target agent ID for node-scoped credentials.")]
@@ -156,13 +156,11 @@ public sealed class MirrorAuthShowCommand(MirrorCredentialResolver credentialRes
 
         var storedKeys = context.Secrets.ListKeys(MirrorProtocolConstants.SecretStoreScope);
 
-        var agentSecret = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.AgentSecret, validatedAgentId);
         var callerToken = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.CallerToken, validatedAgentId);
         var relayApiToken = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.RelayApiToken);
 
         var effective = new[]
         {
-            BuildEffectiveView(MirrorSecretKeys.DefaultAgentSecretKey, agentSecret),
             BuildEffectiveView(MirrorSecretKeys.DefaultCallerTokenKey, callerToken),
             BuildEffectiveView(MirrorSecretKeys.DefaultRelayApiTokenKey, relayApiToken),
         };
@@ -220,7 +218,7 @@ public sealed class MirrorAuthShowCommand(MirrorCredentialResolver credentialRes
 [Command("clear", Description = "Remove stored mirror credentials from ISecretStore.")]
 public sealed class MirrorAuthClearCommand : CommandBase<MirrorAuthCommand>
 {
-    [Argument(0, "kind", Description = "Credential kind to delete (agent-secret, caller-token, relay-api-token), or omit with --all.", Required = false)]
+    [Argument(0, "kind", Description = "Credential kind to delete (caller-token or relay-api-token), or omit with --all.", Required = false)]
     public string? Kind { get; set; }
 
     [Option("-a|--agent-id", Description = "Optional agent ID for deleting a node-scoped credential.")]
@@ -276,7 +274,7 @@ public sealed class MirrorAuthClearCommand : CommandBase<MirrorAuthCommand>
         if (string.IsNullOrWhiteSpace(Kind))
         {
             throw new CommandUsageException(
-                "Specify a credential kind (agent-secret, caller-token, relay-api-token) or pass --all.",
+                "Specify a credential kind (caller-token or relay-api-token) or pass --all.",
                 "mirror auth clear",
                 "kind");
         }

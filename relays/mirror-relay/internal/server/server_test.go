@@ -3,6 +3,8 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -20,9 +22,50 @@ import (
 	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
 )
 
-func newTestRelay(t *testing.T, mod func(*config.Config), initialAgents map[string]string) (*server.RelayServer, *config.AgentStore, *httptest.Server) {
+type mockAgentIdentity struct {
+	AgentID     string
+	DeviceID    string
+	Priv        ed25519.PrivateKey
+	PublicKey   string
+	Fingerprint string
+}
+
+func makeAgentIdentity(agentID, deviceID string, seedByte byte) mockAgentIdentity {
+	seed := bytes.Repeat([]byte{seedByte}, ed25519.SeedSize)
+	priv := ed25519.NewKeyFromSeed(seed)
+	pub := priv.Public().(ed25519.PublicKey)
+	return mockAgentIdentity{
+		AgentID:     agentID,
+		DeviceID:    deviceID,
+		Priv:        priv,
+		PublicKey:   base64.RawURLEncoding.EncodeToString(pub),
+		Fingerprint: v1.PublicKeyFingerprint(pub),
+	}
+}
+
+func (id mockAgentIdentity) record() config.AgentRecord {
+	return config.AgentRecord{
+		AgentID:      id.AgentID,
+		DeviceID:     id.DeviceID,
+		KeyAlgorithm: v1.KeyAlgorithmEd25519,
+		PublicKey:    id.PublicKey,
+		Fingerprint:  id.Fingerprint,
+	}
+}
+
+func (id mockAgentIdentity) signRequest(req *http.Request, ts time.Time) {
+	tsStr := ts.UTC().Format(time.RFC3339)
+	canonical := v1.BuildRelayAPIMessage(req.Method, req.URL.Path, id.AgentID, id.DeviceID, tsStr)
+	sig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(id.Priv, []byte(canonical)))
+	req.Header.Set(v1.HeaderAgentID, id.AgentID)
+	req.Header.Set(v1.HeaderDeviceID, id.DeviceID)
+	req.Header.Set(v1.HeaderTimestamp, tsStr)
+	req.Header.Set(v1.HeaderSignature, sig)
+}
+
+func newTestRelay(t *testing.T, mod func(*config.Config), initialAgents ...config.AgentRecord) (*server.RelayServer, *config.AgentStore, *httptest.Server) {
 	t.Helper()
-	store, err := config.NewMemoryAgentStore(initialAgents)
+	store, err := config.NewMemoryAgentStore(initialAgents...)
 	if err != nil {
 		t.Fatalf("NewMemoryAgentStore: %v", err)
 	}
@@ -46,10 +89,23 @@ func newTestRelay(t *testing.T, mod func(*config.Config), initialAgents map[stri
 	return srv, store, ts
 }
 
-func connectMockAgent(t *testing.T, ts *httptest.Server, hello v1.AuthHelloPayload) (*websocket.Conn, v1.AuthOKPayload) {
+func connectMockAgent(t *testing.T, ts *httptest.Server, id mockAgentIdentity, hello v1.AuthHelloPayload) (*websocket.Conn, v1.AuthOKPayload) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+
+	if hello.AgentID == "" {
+		hello.AgentID = id.AgentID
+	}
+	if hello.DeviceID == "" {
+		hello.DeviceID = id.DeviceID
+	}
+	if hello.KeyAlgorithm == "" {
+		hello.KeyAlgorithm = v1.KeyAlgorithmEd25519
+	}
+	if hello.PublicKey == "" {
+		hello.PublicKey = id.PublicKey
+	}
 
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/tunnel/v1"
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -65,11 +121,36 @@ func connectMockAgent(t *testing.T, ts *httptest.Server, hello v1.AuthHelloPaylo
 	if err := conn.Write(ctx, websocket.MessageBinary, rawHello); err != nil {
 		t.Fatalf("write AUTH_HELLO: %v", err)
 	}
-	_, rawResp, err := conn.Read(ctx)
+	_, rawChal, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read AUTH_CHALLENGE: %v", err)
+	}
+	chalFrame, err := v1.DecodeFrame(rawChal)
+	if err != nil || chalFrame.Type != v1.FrameAuthChallenge {
+		t.Fatalf("expected AUTH_CHALLENGE frame, got %+v err=%v", chalFrame, err)
+	}
+	chal, err := v1.DecodeJSONPayload[v1.AuthChallengePayload](chalFrame)
+	if err != nil {
+		t.Fatalf("decode AUTH_CHALLENGE: %v", err)
+	}
+	canonical := v1.BuildTunnelAuthMessage(hello.AgentID, hello.DeviceID, hello.PublicKey, chal.ChallengeID, chal.Nonce)
+	sig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(id.Priv, []byte(canonical)))
+	rawRespBytes, err := v1.EncodeJSONFrame(v1.FrameAuthResponse, 0, v1.FlagFin, v1.AuthResponsePayload{
+		ChallengeID: chal.ChallengeID,
+		Signature:   sig,
+	})
+	if err != nil {
+		t.Fatalf("encode AUTH_RESPONSE: %v", err)
+	}
+	if err := conn.Write(ctx, websocket.MessageBinary, rawRespBytes); err != nil {
+		t.Fatalf("write AUTH_RESPONSE: %v", err)
+	}
+
+	_, rawOK, err := conn.Read(ctx)
 	if err != nil {
 		t.Fatalf("read AUTH_OK: %v", err)
 	}
-	frame, err := v1.DecodeFrame(rawResp)
+	frame, err := v1.DecodeFrame(rawOK)
 	if err != nil || frame.Type != v1.FrameAuthOK {
 		t.Fatalf("expected AUTH_OK frame, got %+v err=%v", frame, err)
 	}
@@ -80,16 +161,14 @@ func connectMockAgent(t *testing.T, ts *httptest.Server, hello v1.AuthHelloPaylo
 	return conn, okPayload
 }
 
-func TestHealthzAndAgentsBearerAuth(t *testing.T) {
-	const (
-		agentSecret = "sec_linux_agent_secret_123456"
-		apiToken    = "tok_relay_admin_api_secret_789"
-	)
+func TestHealthzAndAgentsBearerAndEd25519SignedAuth(t *testing.T) {
+	const apiToken = "tok_relay_admin_api_secret_789"
+	linuxAgent := makeAgentIdentity("build-linux-01", "dev-linux00000001", 0x11)
+	rogueAgent := makeAgentIdentity("build-linux-01", "dev-linux00000001", 0x99)
+
 	_, store, ts := newTestRelay(t, func(c *config.Config) {
 		c.APIToken = apiToken
-	}, map[string]string{
-		"build-linux-01": agentSecret,
-	})
+	}, linuxAgent.record())
 
 	// /healthz works without auth and reports onlineAgents=0 initially.
 	resp, err := http.Get(ts.URL + "/healthz")
@@ -113,17 +192,17 @@ func TestHealthzAndAgentsBearerAuth(t *testing.T) {
 		t.Fatalf("unexpected /healthz payload: %+v", hz)
 	}
 
-	// /v1/agents requires Authorization: Bearer.
+	// /v1/agents requires Authorization: Bearer or Ed25519 signature headers.
 	unauthResp, err := http.Get(ts.URL + "/v1/agents")
 	if err != nil {
 		t.Fatalf("GET /v1/agents unauth: %v", err)
 	}
 	defer unauthResp.Body.Close()
 	if unauthResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 without bearer token, got %d", unauthResp.StatusCode)
+		t.Fatalf("expected 401 without auth, got %d", unauthResp.StatusCode)
 	}
 
-	// Wrong token rejected with 401.
+	// Wrong bearer token rejected with 401.
 	badReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/agents", nil)
 	badReq.Header.Set("Authorization", "Bearer wrong_token_value")
 	badResp, err := http.DefaultClient.Do(badReq)
@@ -135,68 +214,119 @@ func TestHealthzAndAgentsBearerAuth(t *testing.T) {
 		t.Fatalf("expected 401 for wrong bearer token, got %d", badResp.StatusCode)
 	}
 
-	// Connect agent and verify /v1/agents works with both --api-token and active agentSecret.
-	agentConn, _ := connectMockAgent(t, ts, v1.AuthHelloPayload{
-		AgentID:         "build-linux-01",
-		AgentSecret:     agentSecret,
+	// Connect agent and verify /v1/agents & /v1/agents/{id} work with both --api-token and Ed25519 signature headers.
+	agentConn, _ := connectMockAgent(t, ts, linuxAgent, v1.AuthHelloPayload{
 		OS:              "linux",
 		Arch:            "amd64",
 		Hostname:        "dev-box",
 		WorkDir:         "/workspace",
-		AgentVersion:    "0.1.0",
+		AgentVersion:    "0.4.0",
 		ProtocolVersion: 1,
+		Tags:            []string{"linux"},
 	})
 	defer agentConn.CloseNow()
 
-	for _, tok := range []string{apiToken, agentSecret} {
-		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/agents", nil)
-		req.Header.Set("Authorization", "Bearer "+tok)
-		r, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("GET /v1/agents: %v", err)
-		}
-		if r.StatusCode != http.StatusOK {
-			t.Fatalf("expected 200 for valid token, got %d", r.StatusCode)
-		}
-		var body struct {
-			Agents []struct {
-				AgentID      string `json:"agentId"`
-				Generation   uint64 `json:"generation"`
-				OS           string `json:"os"`
-				Arch         string `json:"arch"`
-				Hostname     string `json:"hostname"`
-				WorkDir      string `json:"workDir"`
-				AgentVersion string `json:"agentVersion"`
-			} `json:"agents"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			r.Body.Close()
-			t.Fatalf("decode /v1/agents: %v", err)
-		}
-		r.Body.Close()
-		if len(body.Agents) != 1 || body.Agents[0].AgentID != "build-linux-01" || body.Agents[0].Generation != 1 || body.Agents[0].Hostname != "dev-box" {
-			t.Fatalf("unexpected agents response: %+v", body)
-		}
+	// 1. Bearer --api-token
+	bearerReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/agents", nil)
+	bearerReq.Header.Set("Authorization", "Bearer "+apiToken)
+	bearerResp, err := http.DefaultClient.Do(bearerReq)
+	if err != nil {
+		t.Fatalf("GET /v1/agents bearer: %v", err)
+	}
+	var bearerBody struct {
+		Agents []struct {
+			AgentID     string `json:"agentId"`
+			DeviceID    string `json:"deviceId"`
+			PublicKey   string `json:"publicKey"`
+			Fingerprint string `json:"fingerprint"`
+			Generation  uint64 `json:"generation"`
+			Hostname    string `json:"hostname"`
+		} `json:"agents"`
+	}
+	_ = json.NewDecoder(bearerResp.Body).Decode(&bearerBody)
+	bearerResp.Body.Close()
+	if bearerResp.StatusCode != http.StatusOK || len(bearerBody.Agents) != 1 ||
+		bearerBody.Agents[0].AgentID != linuxAgent.AgentID ||
+		bearerBody.Agents[0].DeviceID != linuxAgent.DeviceID ||
+		bearerBody.Agents[0].PublicKey != linuxAgent.PublicKey ||
+		bearerBody.Agents[0].Fingerprint != linuxAgent.Fingerprint ||
+		bearerBody.Agents[0].Generation != 1 || bearerBody.Agents[0].Hostname != "dev-box" {
+		t.Fatalf("unexpected bearer agents response: status=%d body=%+v", bearerResp.StatusCode, bearerBody)
 	}
 
-	// Revoking agent immediately invalidates its secret for /v1/agents while apiToken still works.
-	if err := store.Revoke("build-linux-01"); err != nil {
+	// 2. Ed25519 signed request to /v1/agents?tag=linux (query excluded from canonical path)
+	signedReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/agents?tag=linux", nil)
+	linuxAgent.signRequest(signedReq, time.Now().UTC())
+	signedResp, err := http.DefaultClient.Do(signedReq)
+	if err != nil {
+		t.Fatalf("GET /v1/agents signed: %v", err)
+	}
+	signedResp.Body.Close()
+	if signedResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for Ed25519 signed /v1/agents?tag=linux, got %d", signedResp.StatusCode)
+	}
+
+	// 3. Ed25519 signed request to /v1/agents/{agentId}
+	detailReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/agents/"+linuxAgent.AgentID, nil)
+	linuxAgent.signRequest(detailReq, time.Now().UTC())
+	detailResp, err := http.DefaultClient.Do(detailReq)
+	if err != nil {
+		t.Fatalf("GET /v1/agents/{id} signed: %v", err)
+	}
+	detailResp.Body.Close()
+	if detailResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for Ed25519 signed /v1/agents/{id}, got %d", detailResp.StatusCode)
+	}
+
+	// 4. Expired timestamp (>300s skew) -> 401
+	expiredReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/agents", nil)
+	linuxAgent.signRequest(expiredReq, time.Now().UTC().Add(-305*time.Second))
+	expiredResp, err := http.DefaultClient.Do(expiredReq)
+	if err != nil {
+		t.Fatalf("GET /v1/agents expired sig: %v", err)
+	}
+	expiredResp.Body.Close()
+	if expiredResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for expired signature timestamp, got %d", expiredResp.StatusCode)
+	}
+
+	// 5. Wrong private key signature -> 401
+	rogueReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/agents", nil)
+	rogueAgent.signRequest(rogueReq, time.Now().UTC())
+	rogueResp, err := http.DefaultClient.Do(rogueReq)
+	if err != nil {
+		t.Fatalf("GET /v1/agents rogue sig: %v", err)
+	}
+	rogueResp.Body.Close()
+	if rogueResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for rogue Ed25519 signature, got %d", rogueResp.StatusCode)
+	}
+
+	// 6. Revoking agent immediately invalidates its Ed25519 signed API access while apiToken still works.
+	if err := store.Revoke(linuxAgent.AgentID); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 	revokedReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/agents", nil)
-	revokedReq.Header.Set("Authorization", "Bearer "+agentSecret)
+	linuxAgent.signRequest(revokedReq, time.Now().UTC())
 	revokedResp, err := http.DefaultClient.Do(revokedReq)
 	if err != nil {
-		t.Fatalf("GET /v1/agents revoked secret: %v", err)
+		t.Fatalf("GET /v1/agents revoked sig: %v", err)
 	}
 	revokedResp.Body.Close()
 	if revokedResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 after agent secret revoked, got %d", revokedResp.StatusCode)
+		t.Fatalf("expected 401 after agent revoked, got %d", revokedResp.StatusCode)
+	}
+	adminStillOK, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/agents", nil)
+	adminStillOK.Header.Set("Authorization", "Bearer "+apiToken)
+	adminResp, _ := http.DefaultClient.Do(adminStillOK)
+	adminResp.Body.Close()
+	if adminResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected apiToken to remain valid after agent revoke, got %d", adminResp.StatusCode)
 	}
 }
 
 func TestTrustedProxyCIDREnforcement(t *testing.T) {
-	store, err := config.NewMemoryAgentStore(nil)
+	store, err := config.NewMemoryAgentStore()
 	if err != nil {
 		t.Fatalf("NewMemoryAgentStore: %v", err)
 	}
@@ -262,18 +392,13 @@ func TestExecBidirectionalBridgeWindowAndNoCallerTokenLeak(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(prevLogger)
 
-	const (
-		agentSecret = "sec_exec_agent_secret_1234567"
-		callerToken = "tok_ultra_secret_caller_never_log_987654"
-	)
+	const callerToken = "tok_ultra_secret_caller_never_log_987654"
+	execAgent := makeAgentIdentity("build-linux-01", "dev-exec000000001", 0x21)
 
-	srv, _, ts := newTestRelay(t, nil, map[string]string{
-		"build-linux-01": agentSecret,
-	})
+	srv, _, ts := newTestRelay(t, nil, execAgent.record())
 
-	agentConn, _ := connectMockAgent(t, ts, v1.AuthHelloPayload{
-		AgentID:     "build-linux-01",
-		AgentSecret: agentSecret,
+	agentConn, _ := connectMockAgent(t, ts, execAgent, v1.AuthHelloPayload{
+		ProtocolVersion: 1,
 	})
 	defer agentConn.CloseNow()
 
@@ -469,10 +594,8 @@ func TestExecBidirectionalBridgeWindowAndNoCallerTokenLeak(t *testing.T) {
 }
 
 func TestExecPingOnlineAndOffline(t *testing.T) {
-	const agentSecret = "sec_ping_agent_secret_1234567"
-	_, _, ts := newTestRelay(t, nil, map[string]string{
-		"build-ping-01": agentSecret,
-	})
+	pingAgent := makeAgentIdentity("build-ping-01", "dev-ping000000001", 0x31)
+	_, _, ts := newTestRelay(t, nil, pingAgent.record())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -503,9 +626,8 @@ func TestExecPingOnlineAndOffline(t *testing.T) {
 	}
 
 	// Bring agent online and echo PING -> PONG.
-	agentConn, _ := connectMockAgent(t, ts, v1.AuthHelloPayload{
-		AgentID:     "build-ping-01",
-		AgentSecret: agentSecret,
+	agentConn, _ := connectMockAgent(t, ts, pingAgent, v1.AuthHelloPayload{
+		ProtocolVersion: 1,
 	})
 	defer agentConn.CloseNow()
 
@@ -548,14 +670,11 @@ func TestExecPingOnlineAndOffline(t *testing.T) {
 }
 
 func TestConcurrentExecMultiplexingAndCallerDisconnectCleanup(t *testing.T) {
-	const agentSecret = "sec_mux_agent_secret_12345678"
-	srv, _, ts := newTestRelay(t, nil, map[string]string{
-		"build-mux-01": agentSecret,
-	})
+	muxAgent := makeAgentIdentity("build-mux-01", "dev-mux0000000001", 0x41)
+	srv, _, ts := newTestRelay(t, nil, muxAgent.record())
 
-	agentConn, _ := connectMockAgent(t, ts, v1.AuthHelloPayload{
-		AgentID:     "build-mux-01",
-		AgentSecret: agentSecret,
+	agentConn, _ := connectMockAgent(t, ts, muxAgent, v1.AuthHelloPayload{
+		ProtocolVersion: 1,
 	})
 	defer agentConn.CloseNow()
 
@@ -717,7 +836,7 @@ func TestListenAndServeEphemeralPortLogsActualAddress(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	defer slog.SetDefault(prevLogger)
 
-	store, err := config.NewMemoryAgentStore(nil)
+	store, err := config.NewMemoryAgentStore()
 	if err != nil {
 		t.Fatalf("NewMemoryAgentStore: %v", err)
 	}

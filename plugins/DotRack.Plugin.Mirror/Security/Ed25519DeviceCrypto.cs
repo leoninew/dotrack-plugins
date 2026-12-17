@@ -192,6 +192,87 @@ public static class Ed25519DeviceCrypto
     }
 
     /// <summary>
+    /// Builds the domain-separated canonical <c>tunnel-auth</c> message for Stage 4 Ed25519 tunnel handshakes
+    /// (<c>SPEC.md</c> Section 10.1, UTF-8, LF-separated, no trailing LF).
+    /// </summary>
+    public static string BuildTunnelAuthMessage(
+        string agentId,
+        string deviceId,
+        string publicKey,
+        string challengeId,
+        string nonce)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(agentId);
+        ArgumentException.ThrowIfNullOrEmpty(deviceId);
+        ArgumentException.ThrowIfNullOrEmpty(publicKey);
+        ArgumentException.ThrowIfNullOrEmpty(challengeId);
+        ArgumentException.ThrowIfNullOrEmpty(nonce);
+
+        return string.Join(
+            '\n',
+            MirrorProtocolConstants.TunnelAuthPrefix,
+            agentId,
+            deviceId,
+            publicKey,
+            challengeId,
+            nonce);
+    }
+
+    /// <summary>
+    /// Builds the domain-separated canonical <c>relay-api</c> message for Stage 4 Ed25519 signed HTTP requests
+    /// (<c>SPEC.md</c> Section 10.2, UTF-8, LF-separated, <paramref name="path"/> excludes query string).
+    /// </summary>
+    public static string BuildRelayApiMessage(
+        string method,
+        string path,
+        string agentId,
+        string deviceId,
+        string timestamp)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(method);
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        ArgumentException.ThrowIfNullOrEmpty(agentId);
+        ArgumentException.ThrowIfNullOrEmpty(deviceId);
+        ArgumentException.ThrowIfNullOrEmpty(timestamp);
+
+        return string.Join(
+            '\n',
+            MirrorProtocolConstants.RelayApiPrefix,
+            method.ToUpperInvariant(),
+            path,
+            agentId,
+            deviceId,
+            timestamp);
+    }
+
+    /// <summary>
+    /// Builds the domain-separated canonical <c>e2ee-handshake</c> message authenticating the agent's
+    /// ephemeral X25519 public key against relay MITM (<c>SPEC.md</c> Section 10.3).
+    /// </summary>
+    public static string BuildE2eeHandshakeMessage(
+        string requestId,
+        string agentId,
+        string agentDeviceId,
+        string clientEphemeralPublicKey,
+        string agentEphemeralPublicKey)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(requestId);
+        ArgumentException.ThrowIfNullOrEmpty(agentId);
+        ArgumentException.ThrowIfNullOrEmpty(agentDeviceId);
+        ArgumentException.ThrowIfNullOrEmpty(clientEphemeralPublicKey);
+        ArgumentException.ThrowIfNullOrEmpty(agentEphemeralPublicKey);
+
+        return string.Join(
+            '\n',
+            MirrorProtocolConstants.E2eeHandshakePrefix,
+            requestId,
+            agentId,
+            agentDeviceId,
+            clientEphemeralPublicKey,
+            agentEphemeralPublicKey);
+    }
+
+    /// <summary>
     /// Signs <paramref name="message"/> (UTF-8) with the raw 32-byte Ed25519 seed and returns an unpadded base64url 64-byte signature.
     /// </summary>
     public static string SignBase64Url(string seedBase64Url, string message)

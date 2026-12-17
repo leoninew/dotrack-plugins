@@ -5,9 +5,6 @@ namespace DotRack.Plugin.Mirror.Security;
 /// </summary>
 public enum MirrorSecretKind
 {
-    /// <summary>Agent tunnel authentication secret (<c>agent-secret</c>).</summary>
-    AgentSecret,
-
     /// <summary>Caller execution token verified locally by the target agent (<c>caller-token</c>).</summary>
     CallerToken,
 

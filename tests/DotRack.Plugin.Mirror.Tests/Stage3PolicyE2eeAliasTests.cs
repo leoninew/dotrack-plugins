@@ -350,16 +350,27 @@ public sealed class Stage3PolicyE2eeAliasTests : IDisposable
     {
         var clientKeys = MirrorE2eeSession.GenerateEphemeralKeyPair();
         var agentKeys = MirrorE2eeSession.GenerateEphemeralKeyPair();
+        var agentIdentity = Ed25519DeviceCrypto.GenerateKeyPair();
+        const string agentId = "agent-e2ee-01";
+        const string agentDeviceId = "dev-agente2ee0001";
         const string requestId = "req_e2ee_large_stream_01";
+
+        var signedAgentHandshake = MirrorE2eeSession.SignAgentHandshake(
+            requestId,
+            agentId,
+            agentDeviceId,
+            agentIdentity.PublicKeyBase64Url,
+            agentIdentity.SeedBase64Url,
+            clientKeys.PublicKeyBase64Url,
+            agentKeys.PublicKeyBase64Url);
 
         using var clientSession = MirrorE2eeSession.CreateForClient(
             requestId,
+            agentId,
             clientKeys,
-            new E2eeHandshakePayload
-            {
-                Algorithm = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm,
-                EphemeralPublicKey = agentKeys.PublicKeyBase64Url,
-            });
+            signedAgentHandshake,
+            pinnedAgentPublicKey: agentIdentity.PublicKeyBase64Url,
+            pinnedAgentDeviceId: agentDeviceId);
         using var agentSession = MirrorE2eeSession.CreateForAgent(
             requestId,
             agentKeys,

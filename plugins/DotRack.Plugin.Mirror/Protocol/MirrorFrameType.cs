@@ -20,6 +20,12 @@ public enum MirrorFrameType : byte
     /// <summary>Heartbeat or end-to-end probe response (<c>StreamID = 0</c>).</summary>
     Pong = 5,
 
+    /// <summary>Relay Ed25519 tunnel authentication challenge (<c>StreamID = 0</c>).</summary>
+    AuthChallenge = 6,
+
+    /// <summary>Agent Ed25519 tunnel authentication signature response (<c>StreamID = 0</c>).</summary>
+    AuthResponse = 7,
+
     /// <summary>Pairing request forwarded from relay to agent (<c>StreamID = 0</c>).</summary>
     PairRequest = 10,
 
@@ -93,6 +99,8 @@ public static class MirrorFrameTypeExtensions
         (byte)MirrorFrameType.AuthError => true,
         (byte)MirrorFrameType.Ping => true,
         (byte)MirrorFrameType.Pong => true,
+        (byte)MirrorFrameType.AuthChallenge => true,
+        (byte)MirrorFrameType.AuthResponse => true,
         (byte)MirrorFrameType.PairRequest => true,
         (byte)MirrorFrameType.PairDecision => true,
         (byte)MirrorFrameType.GrantRevoked => true,
@@ -131,6 +139,8 @@ public static class MirrorFrameTypeExtensions
         MirrorFrameType.AuthError => true,
         MirrorFrameType.Ping => true,
         MirrorFrameType.Pong => true,
+        MirrorFrameType.AuthChallenge => true,
+        MirrorFrameType.AuthResponse => true,
         MirrorFrameType.PairRequest => true,
         MirrorFrameType.PairDecision => true,
         MirrorFrameType.GrantRevoked => true,

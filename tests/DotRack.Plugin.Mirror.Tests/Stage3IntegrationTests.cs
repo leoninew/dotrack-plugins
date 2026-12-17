@@ -137,6 +137,9 @@ public sealed class Stage3IntegrationTests : IDisposable
         await using var agentSender = new PrioritizedFrameSender(agentChannel);
         using var agentDiag = new StringWriter();
 
+        var agentIdentity = Ed25519DeviceCrypto.GenerateKeyPair();
+        const string agentDeviceId = "dev-e2eeagent0001";
+
         await using var executor = new RemoteProcessExecutor(
             new AgentExecutionOptions
             {
@@ -146,6 +149,9 @@ public sealed class Stage3IntegrationTests : IDisposable
                 ExpectedCallerToken = callerToken,
                 AuthMode = MirrorAuthMode.Token,
                 PolicyEvaluator = new AgentPolicyEvaluator(new AgentPolicyConfig { RequireE2ee = true }),
+                AgentDeviceId = agentDeviceId,
+                AgentPublicKey = agentIdentity.PublicKeyBase64Url,
+                AgentPrivateKeySeed = agentIdentity.SeedBase64Url,
                 StreamWindowBytes = 64 * 1024,
                 WindowReplenishThresholdBytes = 32 * 1024,
             },
@@ -272,6 +278,8 @@ public sealed class Stage3IntegrationTests : IDisposable
                 Shell = false,
                 HasStdin = true,
                 UseE2ee = true,
+                PinnedAgentPublicKey = agentIdentity.PublicKeyBase64Url,
+                PinnedAgentDeviceId = agentDeviceId,
                 StreamWindowBytes = 64 * 1024,
                 WindowReplenishThresholdBytes = 32 * 1024,
             },
@@ -306,6 +314,14 @@ public sealed class Stage3IntegrationTests : IDisposable
 
             var agentKeys = MirrorE2eeSession.GenerateEphemeralKeyPair();
             using var agentSession = MirrorE2eeSession.CreateForAgent(open.RequestId, agentKeys, open.E2ee);
+            var signedE2ee = MirrorE2eeSession.SignAgentHandshake(
+                open.RequestId,
+                open.AgentId,
+                agentDeviceId,
+                agentIdentity.PublicKeyBase64Url,
+                agentIdentity.SeedBase64Url,
+                open.E2ee.EphemeralPublicKey,
+                agentKeys.PublicKeyBase64Url);
 
             await tamperServer.SendFrameAsync(MirrorFrame.CreateJson(
                 MirrorFrameType.ExecStarted,
@@ -316,11 +332,7 @@ public sealed class Stage3IntegrationTests : IDisposable
                     RequestId = open.RequestId,
                     Pid = 777,
                     StartedAt = "2026-12-17T06:00:00Z",
-                    E2ee = new E2eeHandshakePayload
-                    {
-                        Algorithm = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm,
-                        EphemeralPublicKey = agentKeys.PublicKeyBase64Url,
-                    },
+                    E2ee = signedE2ee,
                 }));
 
             var legitEncrypted = agentSession.EncryptFrame(MirrorFrameType.StdoutData, 1, "secret-data"u8, fin: true);
@@ -517,8 +529,9 @@ public sealed class Stage3IntegrationTests : IDisposable
     [Fact]
     public async Task MirrorAgentRunner_AdvertisesTagsCapabilities_AndHandlesAuthorizedJobControlAndDetach()
     {
-        const string agentSecret = "sec_agent_stage3_01";
         const string callerToken = "tok_caller_stage3_01";
+        var agentKp = Ed25519DeviceCrypto.GenerateKeyPair();
+        const string agentDeviceId = "dev-capsagent0001";
         var (agentWs, relayWs) = InMemoryWebSocket.CreatePair();
         await using var relayChannel = new MirrorWebSocketFrameChannel(relayWs);
 
@@ -532,7 +545,10 @@ public sealed class Stage3IntegrationTests : IDisposable
             {
                 RelayBaseUri = new Uri("https://relay.example.com"),
                 AgentId = "caps-agent-01",
-                AgentSecret = agentSecret,
+                AgentDeviceId = agentDeviceId,
+                AgentPublicKey = agentKp.PublicKeyBase64Url,
+                AgentFingerprint = agentKp.Fingerprint,
+                AgentPrivateKeySeed = agentKp.SeedBase64Url,
                 WorkDir = _tempRoot,
                 ExpectedCallerToken = callerToken,
                 AuthMode = MirrorAuthMode.Token,
@@ -547,16 +563,32 @@ public sealed class Stage3IntegrationTests : IDisposable
             stderr,
             runnerCts.Token);
 
-        // 1. Verify AUTH_HELLO carries Stage 3 tags and capabilities
+        // 1. Verify AUTH_HELLO carries Stage 3 tags/capabilities and complete Stage 4 3-step Ed25519 handshake
         var helloFrame = await relayChannel.ReceiveFrameAsync();
         Assert.NotNull(helloFrame);
         Assert.Equal(MirrorFrameType.AuthHello, helloFrame.Value.Type);
         var hello = helloFrame.Value.DecodeJsonPayload<AuthHelloPayload>();
         Assert.Equal(["linux", "gpu"], hello.Tags);
+        Assert.Equal(agentDeviceId, hello.DeviceId);
+        Assert.Equal(agentKp.PublicKeyBase64Url, hello.PublicKey);
         Assert.NotNull(hello.Capabilities);
         Assert.Equal("allowlist", hello.Capabilities!.PolicyMode);
         Assert.True(hello.Capabilities.SupportsE2ee);
         Assert.True(hello.Capabilities.SupportsDetach);
+
+        await relayChannel.SendFrameAsync(MirrorFrame.CreateJson(
+            MirrorFrameType.AuthChallenge,
+            0,
+            MirrorFrameFlags.Fin,
+            new AuthChallengePayload
+            {
+                ChallengeId = "tchl_caps00000000000000000001",
+                Nonce = "caps_nonce_0123456789abcdef0123456789abcdef",
+                ExpiresAt = "2026-12-17T09:20:00Z",
+            }));
+        var authRespFrame = await relayChannel.ReceiveFrameAsync();
+        Assert.NotNull(authRespFrame);
+        Assert.Equal(MirrorFrameType.AuthResponse, authRespFrame.Value.Type);
 
         await relayChannel.SendFrameAsync(MirrorFrame.CreateJson(
             MirrorFrameType.AuthOk,
@@ -565,6 +597,8 @@ public sealed class Stage3IntegrationTests : IDisposable
             new AuthOkPayload
             {
                 AgentId = "caps-agent-01",
+                DeviceId = agentDeviceId,
+                Fingerprint = agentKp.Fingerprint,
                 Generation = 1,
                 HeartbeatIntervalSec = 30,
                 HeartbeatTimeoutSec = 10,

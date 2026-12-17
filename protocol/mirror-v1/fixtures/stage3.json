@@ -98,9 +98,11 @@
       "name": "auth_hello_with_capabilities",
       "payload": {
         "agentId": "build-linux-01",
-        "agentSecret": "sec_fixture_secret_0123456789",
         "agentVersion": "0.1.0",
         "arch": "amd64",
+        "deviceId": "dev-agent0123456789ab",
+        "keyAlgorithm": "ed25519",
+        "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
         "capabilities": {
           "allowShell": false,
           "allowedCommands": [

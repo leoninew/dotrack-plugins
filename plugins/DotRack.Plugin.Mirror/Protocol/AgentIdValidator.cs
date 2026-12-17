@@ -46,4 +46,41 @@ public static partial class AgentIdValidator
 
         return trimmed;
     }
+
+    /// <summary>
+    /// Derives a valid default <c>agentId</c> from <paramref name="machineName"/> (or <see cref="Environment.MachineName"/>):
+    /// invalid characters are replaced with <c>'-'</c>, leading non-alphanumerics are stripped, length is clamped to 64,
+    /// and unrecoverable names fall back to <c>"mirror-host"</c>.
+    /// </summary>
+    public static string ResolveDefaultFromHostname(string? machineName = null)
+    {
+        const string fallback = "mirror-host";
+        var raw = (machineName ?? Environment.MachineName)?.Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            return fallback;
+        }
+
+        var buffer = new char[raw.Length];
+        for (var i = 0; i < raw.Length; i++)
+        {
+            var ch = raw[i];
+            buffer[i] = char.IsAsciiLetterOrDigit(ch) || ch is '.' or '_' or '-'
+                ? ch
+                : '-';
+        }
+
+        var sanitized = new string(buffer).TrimStart('.', '_', '-');
+        if (sanitized.Length > 64)
+        {
+            sanitized = sanitized[..64];
+        }
+
+        if (sanitized.Length < 2 || !IsValid(sanitized))
+        {
+            return fallback;
+        }
+
+        return sanitized;
+    }
 }

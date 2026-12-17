@@ -39,17 +39,13 @@ func TestGrantRevokedTerminatesMatchingStreamsAndAcksWithoutAffectingOtherGrants
 
 	const (
 		agentID         = "build-revoke-01"
-		agentSecret     = "sec_revoke_agent_secret_123456"
 		deviceAuthToken = "mdt_sensitive_exec_token_never_log_777"
 	)
+	revokeAgent := makeAgentIdentity(agentID, "dev-revoke0000001", 0x51)
 
-	srv, _, ts := newTestRelay(t, nil, map[string]string{
-		agentID: agentSecret,
-	})
+	srv, _, ts := newTestRelay(t, nil, revokeAgent.record())
 
-	agentConn, _ := connectMockAgent(t, ts, v1.AuthHelloPayload{
-		AgentID:         agentID,
-		AgentSecret:     agentSecret,
+	agentConn, _ := connectMockAgent(t, ts, revokeAgent, v1.AuthHelloPayload{
 		ProtocolVersion: 1,
 	})
 	defer agentConn.CloseNow()

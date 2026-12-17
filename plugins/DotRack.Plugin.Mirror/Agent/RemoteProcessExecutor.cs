@@ -61,6 +61,15 @@ public sealed record AgentExecutionOptions
     /// <summary>Optional Stage 3 detached background job manager for <c>--detach</c> executions.</summary>
     public DetachedJobManager? JobManager { get; init; }
 
+    /// <summary>Agent Ed25519 device identifier used to sign Stage 4 E2EE handshakes.</summary>
+    public string? AgentDeviceId { get; init; }
+
+    /// <summary>Agent 32-byte raw Ed25519 public key (base64url) included in signed Stage 4 E2EE handshakes.</summary>
+    public string? AgentPublicKey { get; init; }
+
+    /// <summary>Agent 32-byte raw Ed25519 private key seed (base64url) used to sign Stage 4 E2EE handshakes.</summary>
+    public string? AgentPrivateKeySeed { get; init; }
+
     /// <summary>Optional audit log writer receiving one record per execution attempt.</summary>
     public AuditLogWriter? AuditWriter { get; init; }
 }
@@ -570,20 +579,48 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
             return;
         }
 
-        // 4.5. Stage 3 E2EE handshake (when caller requested E2EE)
+        // 4.5. Stage 3/4 E2EE handshake with mandatory Agent Ed25519 anti-MITM signature
         MirrorE2eeSession? e2eeSession = null;
         E2eeHandshakePayload? agentE2eeHandshake = null;
         if (open.E2ee is not null)
         {
+            if (string.IsNullOrWhiteSpace(_options.AgentDeviceId) ||
+                string.IsNullOrWhiteSpace(_options.AgentPublicKey) ||
+                string.IsNullOrWhiteSpace(_options.AgentPrivateKeySeed))
+            {
+                const string reason = "Agent Ed25519 identity is not configured to sign E2EE handshakes.";
+                SendResetControl(streamId, MirrorErrorCodes.E2eeHandshakeFailed, reason);
+                await WriteAuditSafeAsync(new MirrorAuditEntry
+                {
+                    RequestId = requestId,
+                    AgentId = _options.AgentId,
+                    Generation = _options.Generation,
+                    Outcome = MirrorErrorCodes.E2eeHandshakeFailed,
+                    Argv = open.Argv,
+                    Shell = open.Shell,
+                    Cwd = effectiveWorkDir,
+                    EnvKeys = envKeys,
+                    DurationMs = ElapsedMs(startedTimestamp),
+                    ErrorCode = MirrorErrorCodes.E2eeHandshakeFailed,
+                    ClientDeviceId = auth.ClientDeviceId,
+                    GrantId = auth.GrantId,
+                    AuthMethod = auth.AuthMethod,
+                }).ConfigureAwait(false);
+                return;
+            }
+
             try
             {
                 var agentEphemeral = MirrorE2eeSession.GenerateEphemeralKeyPair();
                 e2eeSession = MirrorE2eeSession.CreateForAgent(requestId, agentEphemeral, open.E2ee);
-                agentE2eeHandshake = new E2eeHandshakePayload
-                {
-                    Algorithm = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm,
-                    EphemeralPublicKey = agentEphemeral.PublicKeyBase64Url,
-                };
+                agentE2eeHandshake = MirrorE2eeSession.SignAgentHandshake(
+                    requestId,
+                    _options.AgentId,
+                    _options.AgentDeviceId,
+                    _options.AgentPublicKey,
+                    _options.AgentPrivateKeySeed,
+                    open.E2ee.EphemeralPublicKey,
+                    agentEphemeral.PublicKeyBase64Url);
             }
             catch (MirrorProtocolException ex)
             {

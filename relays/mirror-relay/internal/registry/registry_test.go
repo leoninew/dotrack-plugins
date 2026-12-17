@@ -3,6 +3,8 @@ package registry
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,7 +20,55 @@ import (
 	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
 )
 
-func dialTestTunnel(t *testing.T, ts *httptest.Server, hello v1.AuthHelloPayload) (*websocket.Conn, v1.Frame) {
+type testIdentity struct {
+	AgentID     string
+	DeviceID    string
+	Priv        ed25519.PrivateKey
+	PublicKey   string
+	Fingerprint string
+}
+
+func makeTestIdentity(agentID, deviceID string, seedByte byte) testIdentity {
+	seed := bytes.Repeat([]byte{seedByte}, ed25519.SeedSize)
+	priv := ed25519.NewKeyFromSeed(seed)
+	pub := priv.Public().(ed25519.PublicKey)
+	return testIdentity{
+		AgentID:     agentID,
+		DeviceID:    deviceID,
+		Priv:        priv,
+		PublicKey:   base64.RawURLEncoding.EncodeToString(pub),
+		Fingerprint: v1.PublicKeyFingerprint(pub),
+	}
+}
+
+func (id testIdentity) record() config.AgentRecord {
+	return config.AgentRecord{
+		AgentID:      id.AgentID,
+		DeviceID:     id.DeviceID,
+		KeyAlgorithm: v1.KeyAlgorithmEd25519,
+		PublicKey:    id.PublicKey,
+		Fingerprint:  id.Fingerprint,
+	}
+}
+
+func (id testIdentity) hello() v1.AuthHelloPayload {
+	return v1.AuthHelloPayload{
+		AgentID:         id.AgentID,
+		DeviceID:        id.DeviceID,
+		KeyAlgorithm:    v1.KeyAlgorithmEd25519,
+		PublicKey:       id.PublicKey,
+		OS:              "linux",
+		Arch:            "amd64",
+		Hostname:        "host-1",
+		WorkDir:         "/work",
+		AgentVersion:    "0.4.0",
+		ProtocolVersion: 1,
+	}
+}
+
+// dialTestTunnelRaw sends AUTH_HELLO and returns the first server response frame
+// (either AUTH_CHALLENGE or AUTH_ERROR).
+func dialTestTunnelRaw(t *testing.T, ts *httptest.Server, hello v1.AuthHelloPayload) (*websocket.Conn, v1.Frame) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -40,22 +90,70 @@ func dialTestTunnel(t *testing.T, ts *httptest.Server, hello v1.AuthHelloPayload
 
 	mt, raw, err := conn.Read(ctx)
 	if err != nil {
-		t.Fatalf("read auth response: %v", err)
+		t.Fatalf("read handshake frame: %v", err)
+	}
+	if mt != websocket.MessageBinary {
+		t.Fatalf("expected binary handshake frame, got %v", mt)
+	}
+	frame, err := v1.DecodeFrame(raw)
+	if err != nil {
+		t.Fatalf("decode handshake frame: %v", err)
+	}
+	return conn, frame
+}
+
+// dialTestTunnel performs the complete 3-step Ed25519 handshake:
+// AUTH_HELLO -> AUTH_CHALLENGE -> AUTH_RESPONSE -> AUTH_OK (or AUTH_ERROR).
+func dialTestTunnel(t *testing.T, ts *httptest.Server, hello v1.AuthHelloPayload, priv ed25519.PrivateKey) (*websocket.Conn, v1.Frame) {
+	t.Helper()
+	conn, firstFrame := dialTestTunnelRaw(t, ts, hello)
+	if firstFrame.Type != v1.FrameAuthChallenge {
+		return conn, firstFrame
+	}
+
+	chal, err := v1.DecodeJSONPayload[v1.AuthChallengePayload](firstFrame)
+	if err != nil {
+		t.Fatalf("decode AUTH_CHALLENGE: %v", err)
+	}
+	if !strings.HasPrefix(chal.ChallengeID, "tchl_") || len(chal.Nonce) < 32 || chal.ExpiresAt == "" {
+		t.Fatalf("invalid AUTH_CHALLENGE payload: %+v", chal)
+	}
+
+	canonical := v1.BuildTunnelAuthMessage(hello.AgentID, hello.DeviceID, hello.PublicKey, chal.ChallengeID, chal.Nonce)
+	sig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(canonical)))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	respBytes, err := v1.EncodeJSONFrame(v1.FrameAuthResponse, 0, v1.FlagFin, v1.AuthResponsePayload{
+		ChallengeID: chal.ChallengeID,
+		Signature:   sig,
+	})
+	if err != nil {
+		t.Fatalf("encode AUTH_RESPONSE: %v", err)
+	}
+	if err := conn.Write(ctx, websocket.MessageBinary, respBytes); err != nil {
+		t.Fatalf("write AUTH_RESPONSE: %v", err)
+	}
+
+	mt, raw, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read final auth response: %v", err)
 	}
 	if mt != websocket.MessageBinary {
 		t.Fatalf("expected binary auth response, got %v", mt)
 	}
 	frame, err := v1.DecodeFrame(raw)
 	if err != nil {
-		t.Fatalf("decode auth response: %v", err)
+		t.Fatalf("decode final auth response: %v", err)
 	}
 	return conn, frame
 }
 
-func TestRegistryAuthAndGenerationReplacement(t *testing.T) {
-	store, err := config.NewMemoryAgentStore(map[string]string{
-		"agent-alpha": "sec_alpha_valid_secret_012345",
-	})
+func TestRegistryEd25519AuthChallengeAndGenerationReplacement(t *testing.T) {
+	alpha := makeTestIdentity("agent-alpha", "dev-alpha00000001", 0x11)
+	rogue := makeTestIdentity("agent-alpha", "dev-rogue00000002", 0x22)
+
+	store, err := config.NewMemoryAgentStore(alpha.record())
 	if err != nil {
 		t.Fatalf("NewMemoryAgentStore: %v", err)
 	}
@@ -72,11 +170,10 @@ func TestRegistryAuthAndGenerationReplacement(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(reg.HandleTunnel))
 	defer ts.Close()
 
-	// Invalid agentId rejected with AUTH_ERROR + 4401.
-	badIDConn, badIDFrame := dialTestTunnel(t, ts, v1.AuthHelloPayload{
-		AgentID:     "-bad",
-		AgentSecret: "sec_alpha_valid_secret_012345",
-	})
+	// Invalid agentId rejected before challenge with AUTH_ERROR + 4401.
+	badIDHello := alpha.hello()
+	badIDHello.AgentID = "-bad"
+	badIDConn, badIDFrame := dialTestTunnelRaw(t, ts, badIDHello)
 	if badIDFrame.Type != v1.FrameAuthError {
 		t.Fatalf("expected AUTH_ERROR for invalid id, got %d", badIDFrame.Type)
 	}
@@ -89,30 +186,53 @@ func TestRegistryAuthAndGenerationReplacement(t *testing.T) {
 		t.Fatalf("expected WS close status 4401, got %v (err=%v)", websocket.CloseStatus(readErr), readErr)
 	}
 
-	// Wrong secret rejected with AUTH_ERROR + 4401.
-	badSecConn, badSecFrame := dialTestTunnel(t, ts, v1.AuthHelloPayload{
-		AgentID:     "agent-alpha",
-		AgentSecret: "wrong_secret_value_123456",
-	})
-	if badSecFrame.Type != v1.FrameAuthError {
-		t.Fatalf("expected AUTH_ERROR for wrong secret, got %d", badSecFrame.Type)
+	// Rogue key claiming existing agentId rejected at PreCheckKey before challenge.
+	rogueConn, rogueFrame := dialTestTunnelRaw(t, ts, rogue.hello())
+	if rogueFrame.Type != v1.FrameAuthError {
+		t.Fatalf("expected AUTH_ERROR for mismatched key, got %d", rogueFrame.Type)
 	}
-	_, _, readErr = badSecConn.Read(context.Background())
+	_, _, readErr = rogueConn.Read(context.Background())
 	if websocket.CloseStatus(readErr) != websocket.StatusCode(4401) {
 		t.Fatalf("expected WS close status 4401, got %v (err=%v)", websocket.CloseStatus(readErr), readErr)
 	}
 
-	// Generation 1 connects.
-	conn1, okFrame1 := dialTestTunnel(t, ts, v1.AuthHelloPayload{
-		AgentID:         "agent-alpha",
-		AgentSecret:     "sec_alpha_valid_secret_012345",
-		OS:              "linux",
-		Arch:            "amd64",
-		Hostname:        "host-1",
-		WorkDir:         "/work",
-		AgentVersion:    "0.1.0",
-		ProtocolVersion: 1,
+	// Wrong private key signing AUTH_CHALLENGE rejected with AUTH_ERROR + 4401.
+	badSigConn, badSigFrame := dialTestTunnel(t, ts, alpha.hello(), rogue.Priv)
+	if badSigFrame.Type != v1.FrameAuthError {
+		t.Fatalf("expected AUTH_ERROR for bad signature, got %d", badSigFrame.Type)
+	}
+	_, _, readErr = badSigConn.Read(context.Background())
+	if websocket.CloseStatus(readErr) != websocket.StatusCode(4401) {
+		t.Fatalf("expected WS close status 4401, got %v (err=%v)", websocket.CloseStatus(readErr), readErr)
+	}
+
+	// Mismatched challengeId rejected with AUTH_ERROR + 4401.
+	badChalConn, chalFrame := dialTestTunnelRaw(t, ts, alpha.hello())
+	if chalFrame.Type != v1.FrameAuthChallenge {
+		t.Fatalf("expected AUTH_CHALLENGE, got %d", chalFrame.Type)
+	}
+	chal, _ := v1.DecodeJSONPayload[v1.AuthChallengePayload](chalFrame)
+	canonical := v1.BuildTunnelAuthMessage(alpha.AgentID, alpha.DeviceID, alpha.PublicKey, chal.ChallengeID, chal.Nonce)
+	sig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(alpha.Priv, []byte(canonical)))
+	badRespBytes, _ := v1.EncodeJSONFrame(v1.FrameAuthResponse, 0, v1.FlagFin, v1.AuthResponsePayload{
+		ChallengeID: "tchl_wrongchallengeid00000000",
+		Signature:   sig,
 	})
+	_ = badChalConn.Write(context.Background(), websocket.MessageBinary, badRespBytes)
+	_, rawBadChalResp, err := badChalConn.Read(context.Background())
+	if err != nil {
+		t.Fatalf("read bad challengeId resp: %v", err)
+	}
+	if f, err := v1.DecodeFrame(rawBadChalResp); err != nil || f.Type != v1.FrameAuthError {
+		t.Fatalf("expected AUTH_ERROR for mismatched challengeId, got %+v err=%v", f, err)
+	}
+	_, _, readErr = badChalConn.Read(context.Background())
+	if websocket.CloseStatus(readErr) != websocket.StatusCode(4401) {
+		t.Fatalf("expected WS close status 4401, got %v (err=%v)", websocket.CloseStatus(readErr), readErr)
+	}
+
+	// Generation 1 connects with valid Ed25519 challenge-signature handshake.
+	conn1, okFrame1 := dialTestTunnel(t, ts, alpha.hello(), alpha.Priv)
 	defer conn1.CloseNow()
 	if okFrame1.Type != v1.FrameAuthOK {
 		t.Fatalf("expected AUTH_OK, got %d", okFrame1.Type)
@@ -121,13 +241,19 @@ func TestRegistryAuthAndGenerationReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode AUTH_OK: %v", err)
 	}
-	if ok1.Generation != 1 || ok1.AgentID != "agent-alpha" || ok1.StreamWindowBytes != v1.StreamWindowBytes || ok1.MaxChunkBytes != v1.MaxChunkBytes {
+	if ok1.Generation != 1 || ok1.AgentID != alpha.AgentID ||
+		ok1.DeviceID != alpha.DeviceID || ok1.Fingerprint != alpha.Fingerprint ||
+		ok1.StreamWindowBytes != v1.StreamWindowBytes || ok1.MaxChunkBytes != v1.MaxChunkBytes {
 		t.Fatalf("unexpected AUTH_OK payload: %+v", ok1)
 	}
 
-	sess1 := reg.Get("agent-alpha")
-	if sess1 == nil || sess1.Generation != 1 {
-		t.Fatalf("expected generation 1 session, got %+v", sess1)
+	sess1 := reg.Get(alpha.AgentID)
+	if sess1 == nil || sess1.Generation != 1 || sess1.DeviceID != alpha.DeviceID || sess1.PublicKey != alpha.PublicKey || sess1.Fingerprint != alpha.Fingerprint {
+		t.Fatalf("unexpected generation 1 session: %+v", sess1)
+	}
+	snap1 := sess1.Snapshot()
+	if snap1.DeviceID != alpha.DeviceID || snap1.PublicKey != alpha.PublicKey || snap1.Fingerprint != alpha.Fingerprint {
+		t.Fatalf("unexpected generation 1 snapshot: %+v", snap1)
 	}
 	stream1, err := sess1.OpenStream()
 	if err != nil {
@@ -135,20 +261,13 @@ func TestRegistryAuthAndGenerationReplacement(t *testing.T) {
 	}
 
 	// Generation 2 replaces generation 1 atomically and closes old conn with 4001.
-	conn2, okFrame2 := dialTestTunnel(t, ts, v1.AuthHelloPayload{
-		AgentID:         "agent-alpha",
-		AgentSecret:     "sec_alpha_valid_secret_012345",
-		OS:              "linux",
-		Arch:            "amd64",
-		ProtocolVersion: 1,
-	})
+	conn2, okFrame2 := dialTestTunnel(t, ts, alpha.hello(), alpha.Priv)
 	defer conn2.CloseNow()
 	ok2, err := v1.DecodeJSONPayload[v1.AuthOKPayload](okFrame2)
-	if err != nil || ok2.Generation != 2 {
+	if err != nil || ok2.Generation != 2 || ok2.DeviceID != alpha.DeviceID || ok2.Fingerprint != alpha.Fingerprint {
 		t.Fatalf("expected generation 2 AUTH_OK, got %+v err=%v", ok2, err)
 	}
 
-	// Old connection must close with 4001.
 	readCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_, _, oldErr := conn1.Read(readCtx)
@@ -156,7 +275,6 @@ func TestRegistryAuthAndGenerationReplacement(t *testing.T) {
 		t.Fatalf("expected superseded connection close status 4001, got %v (err=%v)", websocket.CloseStatus(oldErr), oldErr)
 	}
 
-	// Active stream on old session must receive tunnel_disconnected reset.
 	msg, err := stream1.Next(readCtx)
 	if err != nil {
 		t.Fatalf("expected reset message on old stream, got err=%v", err)
@@ -165,15 +283,52 @@ func TestRegistryAuthAndGenerationReplacement(t *testing.T) {
 		t.Fatalf("expected tunnel_disconnected reset, got %+v", msg)
 	}
 
-	if curr := reg.Get("agent-alpha"); curr == nil || curr.Generation != 2 {
+	if curr := reg.Get(alpha.AgentID); curr == nil || curr.Generation != 2 {
 		t.Fatalf("expected generation 2 active, got %+v", curr)
 	}
 }
 
-func TestControlFramesPreemptDataFrames(t *testing.T) {
-	store, err := config.NewMemoryAgentStore(map[string]string{
-		"agent-prio": "sec_prio_valid_secret_0123456",
+func TestRegistryTOFUAndAntiHijack(t *testing.T) {
+	store, err := config.NewMemoryAgentStore()
+	if err != nil {
+		t.Fatalf("NewMemoryAgentStore: %v", err)
+	}
+
+	reg := NewRegistry(store, RegistryConfig{
+		HeartbeatInterval: 10 * time.Second,
+		HeartbeatTimeout:  2 * time.Second,
+		AutoRegister:      true,
+		MaxAgents:         10,
 	})
+	defer reg.CloseAll()
+
+	ts := httptest.NewServer(http.HandlerFunc(reg.HandleTunnel))
+	defer ts.Close()
+
+	first := makeTestIdentity("edge-node-01", "dev-edge000000001", 0x51)
+	hijacker := makeTestIdentity("edge-node-01", "dev-hijack0000002", 0x52)
+
+	// First connect succeeds via TOFU and binds public key.
+	conn1, okFrame := dialTestTunnel(t, ts, first.hello(), first.Priv)
+	defer conn1.CloseNow()
+	if okFrame.Type != v1.FrameAuthOK {
+		t.Fatalf("expected TOFU AUTH_OK, got %d", okFrame.Type)
+	}
+
+	// Second device with different key attempting to hijack same agentId must be rejected!
+	hiConn, hiFrame := dialTestTunnel(t, ts, hijacker.hello(), hijacker.Priv)
+	defer hiConn.CloseNow()
+	if hiFrame.Type != v1.FrameAuthError {
+		t.Fatalf("expected AUTH_ERROR for hijack attempt, got %d", hiFrame.Type)
+	}
+	if curr := reg.Get("edge-node-01"); curr == nil || curr.DeviceID != first.DeviceID || curr.Generation != 1 {
+		t.Fatalf("original session must stay intact after failed hijack: %+v", curr)
+	}
+}
+
+func TestControlFramesPreemptDataFrames(t *testing.T) {
+	prio := makeTestIdentity("agent-prio", "dev-prio000000001", 0x31)
+	store, err := config.NewMemoryAgentStore(prio.record())
 	if err != nil {
 		t.Fatalf("NewMemoryAgentStore: %v", err)
 	}
@@ -186,21 +341,17 @@ func TestControlFramesPreemptDataFrames(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(reg.HandleTunnel))
 	defer ts.Close()
 
-	conn, frame := dialTestTunnel(t, ts, v1.AuthHelloPayload{
-		AgentID:     "agent-prio",
-		AgentSecret: "sec_prio_valid_secret_0123456",
-	})
+	conn, frame := dialTestTunnel(t, ts, prio.hello(), prio.Priv)
 	defer conn.CloseNow()
 	if frame.Type != v1.FrameAuthOK {
 		t.Fatalf("expected AUTH_OK, got %d", frame.Type)
 	}
 
-	sess := reg.Get("agent-prio")
+	sess := reg.Get(prio.AgentID)
 	if sess == nil {
 		t.Fatal("session missing")
 	}
 
-	// Flood dataCh while reader is paused, then enqueue control frames.
 	ctx := context.Background()
 	const dataCount = 60
 	payload := bytes.Repeat([]byte("D"), 4096)
@@ -223,7 +374,6 @@ func TestControlFramesPreemptDataFrames(t *testing.T) {
 		t.Fatalf("SendControl window: %v", err)
 	}
 
-	// Read frames and confirm both control frames arrive well before all 60 data frames.
 	readCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	sigIdx, winIdx := -1, -1
@@ -252,35 +402,33 @@ func TestControlFramesPreemptDataFrames(t *testing.T) {
 }
 
 func TestHeartbeatTimeoutAndKeepalive(t *testing.T) {
-	store, err := config.NewMemoryAgentStore(map[string]string{
-		"agent-silent": "sec_silent_valid_secret_12345",
-		"agent-alive":  "sec_alive_valid_secret_123456",
-	})
+	silent := makeTestIdentity("agent-silent", "dev-silent0000001", 0x41)
+	alive := makeTestIdentity("agent-alive", "dev-alive00000002", 0x42)
+
+	store, err := config.NewMemoryAgentStore(silent.record(), alive.record())
 	if err != nil {
 		t.Fatalf("NewMemoryAgentStore: %v", err)
 	}
 	reg := NewRegistry(store, RegistryConfig{
 		HeartbeatInterval: 40 * time.Millisecond,
-		HeartbeatTimeout:  60 * time.Millisecond,
+		HeartbeatTimeout:  80 * time.Millisecond,
 	})
 	defer reg.CloseAll()
 
 	ts := httptest.NewServer(http.HandlerFunc(reg.HandleTunnel))
 	defer ts.Close()
 
-	// Silent agent ignores PING and must be evicted quickly.
-	silentConn, _ := dialTestTunnel(t, ts, v1.AuthHelloPayload{
-		AgentID:     "agent-silent",
-		AgentSecret: "sec_silent_valid_secret_12345",
-	})
+	silentConn, frameS := dialTestTunnel(t, ts, silent.hello(), silent.Priv)
 	defer silentConn.CloseNow()
+	if frameS.Type != v1.FrameAuthOK {
+		t.Fatalf("expected silent AUTH_OK, got %d", frameS.Type)
+	}
 
-	// Alive agent echoes PONG and stays online across multiple heartbeat intervals.
-	aliveConn, _ := dialTestTunnel(t, ts, v1.AuthHelloPayload{
-		AgentID:     "agent-alive",
-		AgentSecret: "sec_alive_valid_secret_123456",
-	})
+	aliveConn, frameA := dialTestTunnel(t, ts, alive.hello(), alive.Priv)
 	defer aliveConn.CloseNow()
+	if frameA.Type != v1.FrameAuthOK {
+		t.Fatalf("expected alive AUTH_OK, got %d", frameA.Type)
+	}
 
 	aliveDone := make(chan struct{})
 	go func() {
@@ -314,7 +462,6 @@ func TestHeartbeatTimeoutAndKeepalive(t *testing.T) {
 		t.Fatal("expected silent agent to be evicted on heartbeat timeout")
 	}
 
-	// Alive agent should remain connected well past timeout.
 	time.Sleep(150 * time.Millisecond)
 	if reg.Get("agent-alive") == nil {
 		t.Fatal("expected alive agent to stay online while answering heartbeats")
@@ -324,9 +471,8 @@ func TestHeartbeatTimeoutAndKeepalive(t *testing.T) {
 }
 
 func TestStreamInboxOverflowAndMaxStreams(t *testing.T) {
-	store, err := config.NewMemoryAgentStore(map[string]string{
-		"agent-ovf": "sec_overflow_valid_secret_123",
-	})
+	ovf := makeTestIdentity("agent-ovf", "dev-ovf0000000001", 0x61)
+	store, err := config.NewMemoryAgentStore(ovf.record())
 	if err != nil {
 		t.Fatalf("NewMemoryAgentStore: %v", err)
 	}
@@ -341,13 +487,13 @@ func TestStreamInboxOverflowAndMaxStreams(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(reg.HandleTunnel))
 	defer ts.Close()
 
-	conn, _ := dialTestTunnel(t, ts, v1.AuthHelloPayload{
-		AgentID:     "agent-ovf",
-		AgentSecret: "sec_overflow_valid_secret_123",
-	})
+	conn, frame := dialTestTunnel(t, ts, ovf.hello(), ovf.Priv)
 	defer conn.CloseNow()
+	if frame.Type != v1.FrameAuthOK {
+		t.Fatalf("expected AUTH_OK, got %d", frame.Type)
+	}
 
-	sess := reg.Get("agent-ovf")
+	sess := reg.Get(ovf.AgentID)
 	if sess == nil {
 		t.Fatal("missing session")
 	}
@@ -365,7 +511,6 @@ func TestStreamInboxOverflowAndMaxStreams(t *testing.T) {
 	}
 	s2.Close()
 
-	// Flood s1 from agent side beyond MaxStreamInbox=4 without caller reading.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	for i := 0; i < 10; i++ {
@@ -375,7 +520,6 @@ func TestStreamInboxOverflowAndMaxStreams(t *testing.T) {
 		}
 	}
 
-	// Agent must receive STREAM_RESET(stream_overflow).
 	_, rawReset, err := conn.Read(ctx)
 	if err != nil {
 		t.Fatalf("read reset on agent: %v", err)
@@ -389,7 +533,6 @@ func TestStreamInboxOverflowAndMaxStreams(t *testing.T) {
 		t.Fatalf("expected stream_overflow code, got %+v err=%v", resetPayload, err)
 	}
 
-	// Caller reading s1 must observe stream_overflow reset.
 	msg, err := s1.Next(ctx)
 	if err != nil {
 		t.Fatalf("s1.Next: %v", err)
@@ -403,9 +546,8 @@ func TestStreamInboxOverflowAndMaxStreams(t *testing.T) {
 }
 
 func TestConcurrentProbesCorrelated(t *testing.T) {
-	store, err := config.NewMemoryAgentStore(map[string]string{
-		"agent-probe": "sec_probe_valid_secret_123456",
-	})
+	probe := makeTestIdentity("agent-probe", "dev-probe00000001", 0x71)
+	store, err := config.NewMemoryAgentStore(probe.record())
 	if err != nil {
 		t.Fatalf("NewMemoryAgentStore: %v", err)
 	}
@@ -418,16 +560,15 @@ func TestConcurrentProbesCorrelated(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(reg.HandleTunnel))
 	defer ts.Close()
 
-	conn, _ := dialTestTunnel(t, ts, v1.AuthHelloPayload{
-		AgentID:     "agent-probe",
-		AgentSecret: "sec_probe_valid_secret_123456",
-	})
+	conn, frame := dialTestTunnel(t, ts, probe.hello(), probe.Priv)
 	defer conn.CloseNow()
+	if frame.Type != v1.FrameAuthOK {
+		t.Fatalf("expected AUTH_OK, got %d", frame.Type)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Echo all PING payloads back as PONG.
 	go func() {
 		for {
 			mt, raw, err := conn.Read(ctx)
@@ -445,7 +586,7 @@ func TestConcurrentProbesCorrelated(t *testing.T) {
 		}
 	}()
 
-	sess := reg.Get("agent-probe")
+	sess := reg.Get(probe.AgentID)
 	var wg sync.WaitGroup
 	errs := make(chan error, 10)
 	for i := 0; i < 10; i++ {

@@ -86,8 +86,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	configPath := fs.String("config", "", "Path to JSON config file")
 	listenAddr := fs.String("listen", "", "Listen address (e.g. :8443 or 127.0.0.1:0)")
 	publicOrigin := fs.String("public-origin", "", "Public origin (e.g. https://relay.example.com)")
-	agentsFile := fs.String("agents-file", "", "Path to hashed agents JSON store")
-	apiToken := fs.String("api-token", "", "Optional bearer token for GET /v1/agents")
+	agentsFile := fs.String("agents-file", "", "Path to agents JSON store (schema v2)")
+	apiToken := fs.String("api-token", "", "Optional bearer token for GET /v1/agents*")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file path (direct TLS mode)")
 	tlsKey := fs.String("tls-key", "", "TLS private key file path (direct TLS mode)")
 	trustedProxy := fs.Bool("trusted-proxy", false, "Run behind a TLS-terminating reverse proxy")
@@ -225,11 +225,10 @@ func runAgent(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 
 	configPath := fs.String("config", "", "Path to JSON config file")
-	agentsFile := fs.String("agents-file", "", "Path to hashed agents JSON store")
+	agentsFile := fs.String("agents-file", "", "Path to agents JSON store (schema v2)")
 	agentID := fs.String("id", "", "Agent ID matching "+v1.AgentIDPattern)
-	secret := fs.String("secret", "", "Optional explicit agent secret (min 16 chars; auto-generated if omitted)")
-	publicOrigin := fs.String("public-origin", "", "Relay URL / public origin for connect config JSON")
-	relayURL := fs.String("relay-url", "", "Alias for --public-origin")
+	deviceID := fs.String("device-id", "", "Ed25519 device ID matching "+v1.ClientDeviceIDPattern)
+	publicKey := fs.String("public-key", "", "Ed25519 32-byte raw public key (base64url, no padding)")
 	jsonOutput := fs.Bool("json", false, "Format list output as JSON")
 
 	if err := fs.Parse(args[1:]); err != nil {
@@ -252,16 +251,6 @@ func runAgent(args []string, stdout, stderr io.Writer) int {
 	if *agentsFile != "" {
 		cfg.AgentsFile = *agentsFile
 	}
-	origin := cfg.PublicOrigin
-	if strings.TrimSpace(*publicOrigin) != "" {
-		origin = strings.TrimSpace(*publicOrigin)
-	}
-	if strings.TrimSpace(*relayURL) != "" {
-		origin = strings.TrimSpace(*relayURL)
-	}
-	if origin == "" {
-		origin = "https://relay.example.com"
-	}
 
 	store, err := config.OpenAgentStore(cfg.AgentsFile)
 	if err != nil {
@@ -271,45 +260,40 @@ func runAgent(args []string, stdout, stderr io.Writer) int {
 
 	switch action {
 	case "add":
-		if strings.TrimSpace(*agentID) == "" {
-			fmt.Fprintln(stderr, "--id is required")
+		if strings.TrimSpace(*agentID) == "" || strings.TrimSpace(*deviceID) == "" || strings.TrimSpace(*publicKey) == "" {
+			fmt.Fprintln(stderr, "--id, --device-id, and --public-key are required")
 			return 2
 		}
-		var out config.AgentConnectConfig
-		if strings.TrimSpace(*secret) != "" {
-			out, err = store.AddWithSecret(*agentID, *secret, origin)
-		} else {
-			out, err = store.Add(*agentID, origin)
-		}
+		rec, err := store.AddKey(strings.TrimSpace(*agentID), strings.TrimSpace(*deviceID), strings.TrimSpace(*publicKey))
 		if err != nil {
 			fmt.Fprintf(stderr, "add agent failed: %v\n", err)
 			return 1
 		}
-		return printJSON(stdout, stderr, out)
+		return printJSON(stdout, stderr, rec)
 
 	case "rotate":
-		if strings.TrimSpace(*agentID) == "" {
-			fmt.Fprintln(stderr, "--id is required")
+		if strings.TrimSpace(*agentID) == "" || strings.TrimSpace(*deviceID) == "" || strings.TrimSpace(*publicKey) == "" {
+			fmt.Fprintln(stderr, "--id, --device-id, and --public-key are required")
 			return 2
 		}
-		out, err := store.Rotate(*agentID, origin)
+		rec, err := store.RotateKey(strings.TrimSpace(*agentID), strings.TrimSpace(*deviceID), strings.TrimSpace(*publicKey))
 		if err != nil {
 			fmt.Fprintf(stderr, "rotate agent failed: %v\n", err)
 			return 1
 		}
-		return printJSON(stdout, stderr, out)
+		return printJSON(stdout, stderr, rec)
 
 	case "revoke":
 		if strings.TrimSpace(*agentID) == "" {
 			fmt.Fprintln(stderr, "--id is required")
 			return 2
 		}
-		if err := store.Revoke(*agentID); err != nil {
+		if err := store.Revoke(strings.TrimSpace(*agentID)); err != nil {
 			fmt.Fprintf(stderr, "revoke agent failed: %v\n", err)
 			return 1
 		}
 		return printJSON(stdout, stderr, map[string]string{
-			"agentId": *agentID,
+			"agentId": strings.TrimSpace(*agentID),
 			"status":  "revoked",
 		})
 
@@ -319,7 +303,7 @@ func runAgent(args []string, stdout, stderr io.Writer) int {
 			return printJSON(stdout, stderr, items)
 		}
 		for _, item := range items {
-			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", item.AgentID, item.Status, item.UpdatedAt.Format(time.RFC3339), item.SecretDigestHint)
+			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\n", item.AgentID, item.DeviceID, item.Status, item.UpdatedAt.Format(time.RFC3339), item.Fingerprint)
 		}
 		return 0
 

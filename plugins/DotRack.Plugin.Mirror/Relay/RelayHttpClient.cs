@@ -1,9 +1,11 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using DotRack.Plugin.Mirror.Configuration;
 using DotRack.Plugin.Mirror.Protocol;
+using DotRack.Plugin.Mirror.Security;
 
 namespace DotRack.Plugin.Mirror.Relay;
 
@@ -44,18 +46,20 @@ public interface IRelayHttpClient
         Uri relayBaseUri,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Calls <c>GET /v1/agents</c> with optional Bearer authentication and tag filter.</summary>
+    /// <summary>Calls <c>GET /v1/agents</c> with optional Bearer token or Ed25519 device signature and tag filter.</summary>
     Task<RelayAgentsResponse> GetAgentsAsync(
         Uri relayBaseUri,
         string? bearerToken,
         string? tag = null,
+        RelayApiDeviceAuth? deviceAuth = null,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Calls <c>GET /v1/agents/{agentId}</c> with optional Bearer authentication.</summary>
+    /// <summary>Calls <c>GET /v1/agents/{agentId}</c> with optional Bearer token or Ed25519 device signature.</summary>
     Task<RelayAgentDetailResponse> GetAgentAsync(
         Uri relayBaseUri,
         string agentId,
         string? bearerToken,
+        RelayApiDeviceAuth? deviceAuth = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>Calls <c>POST /v1/jobs</c> to perform a background job control action.</summary>
@@ -123,19 +127,18 @@ public sealed class RelayHttpClient : IRelayHttpClient
         Uri relayBaseUri,
         string? bearerToken,
         string? tag = null,
+        RelayApiDeviceAuth? deviceAuth = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(relayBaseUri);
 
+        const string relativePath = "/v1/agents";
         var query = string.IsNullOrWhiteSpace(tag)
             ? null
             : $"tag={Uri.EscapeDataString(tag.Trim())}";
-        var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, "/v1/agents", query);
+        var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, relativePath, query);
         using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
-        if (!string.IsNullOrEmpty(bearerToken))
-        {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
-        }
+        ApplyRelayApiAuth(request, relativePath, bearerToken, deviceAuth);
 
         return await SendAndDeserializeAsync<RelayAgentsResponse>(request, cancellationToken).ConfigureAwait(false);
     }
@@ -145,22 +148,56 @@ public sealed class RelayHttpClient : IRelayHttpClient
         Uri relayBaseUri,
         string agentId,
         string? bearerToken,
+        RelayApiDeviceAuth? deviceAuth = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(relayBaseUri);
         ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
 
-        var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, $"/v1/agents/{Uri.EscapeDataString(agentId.Trim())}");
+        var relativePath = $"/v1/agents/{Uri.EscapeDataString(agentId.Trim())}";
+        var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, relativePath);
         using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
-        if (!string.IsNullOrEmpty(bearerToken))
-        {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
-        }
+        ApplyRelayApiAuth(request, relativePath, bearerToken, deviceAuth);
 
         return await SendAndDeserializeAsync<RelayAgentDetailResponse>(
             request,
             cancellationToken,
             notFoundFallbackCode: MirrorErrorCodes.AgentOffline).ConfigureAwait(false);
+    }
+
+    private static void ApplyRelayApiAuth(
+        HttpRequestMessage request,
+        string canonicalPathWithoutQuery,
+        string? bearerToken,
+        RelayApiDeviceAuth? deviceAuth)
+    {
+        if (!string.IsNullOrEmpty(bearerToken))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+            return;
+        }
+
+        if (deviceAuth is null ||
+            string.IsNullOrWhiteSpace(deviceAuth.AgentId) ||
+            string.IsNullOrWhiteSpace(deviceAuth.DeviceId) ||
+            string.IsNullOrWhiteSpace(deviceAuth.PrivateKeySeed))
+        {
+            return;
+        }
+
+        var timestamp = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+        var canonical = Ed25519DeviceCrypto.BuildRelayApiMessage(
+            request.Method.Method,
+            canonicalPathWithoutQuery,
+            deviceAuth.AgentId,
+            deviceAuth.DeviceId,
+            timestamp);
+        var signature = Ed25519DeviceCrypto.SignBase64Url(deviceAuth.PrivateKeySeed, canonical);
+
+        request.Headers.TryAddWithoutValidation(MirrorProtocolConstants.RelayApiAgentIdHeader, deviceAuth.AgentId);
+        request.Headers.TryAddWithoutValidation(MirrorProtocolConstants.RelayApiDeviceIdHeader, deviceAuth.DeviceId);
+        request.Headers.TryAddWithoutValidation(MirrorProtocolConstants.RelayApiTimestampHeader, timestamp);
+        request.Headers.TryAddWithoutValidation(MirrorProtocolConstants.RelayApiSignatureHeader, signature);
     }
 
     /// <inheritdoc />

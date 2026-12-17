@@ -6,7 +6,7 @@ namespace DotRack.Plugin.Mirror.Agent;
 
 /// <summary>
 /// Structured non-sensitive audit entry persisted as one JSON line to <c>&lt;DataDir&gt;/mirror/audit.jsonl</c>.
-/// Never contains <c>callerToken</c>, <c>agentSecret</c>, or environment variable values.
+/// Never contains <c>callerToken</c>, <c>deviceAuthToken</c>, private key seeds, or environment variable values.
 /// </summary>
 public sealed record MirrorAuditEntry
 {

@@ -11,11 +11,15 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/config"
 	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
 )
 
 type AgentSnapshot struct {
 	AgentID         string                       `json:"agentId"`
+	DeviceID        string                       `json:"deviceId,omitempty"`
+	PublicKey       string                       `json:"publicKey,omitempty"`
+	Fingerprint     string                       `json:"fingerprint,omitempty"`
 	Generation      uint64                       `json:"generation"`
 	OS              string                       `json:"os"`
 	Arch            string                       `json:"arch"`
@@ -31,6 +35,9 @@ type AgentSnapshot struct {
 
 type TunnelSession struct {
 	AgentID      string
+	DeviceID     string
+	PublicKey    string
+	Fingerprint  string
 	Generation   uint64
 	OS           string
 	Arch         string
@@ -90,6 +97,7 @@ func normalizeTags(raw []string) []string {
 
 func newTunnelSession(
 	hello v1.AuthHelloPayload,
+	rec config.AgentRecord,
 	generation uint64,
 	conn *websocket.Conn,
 	cfg RegistryConfig,
@@ -100,6 +108,9 @@ func newTunnelSession(
 	sessCtx, cancelCtx := context.WithCancel(context.Background())
 	s := &TunnelSession{
 		AgentID:            hello.AgentID,
+		DeviceID:           rec.DeviceID,
+		PublicKey:          rec.PublicKey,
+		Fingerprint:        rec.Fingerprint,
 		Generation:         generation,
 		OS:                 hello.OS,
 		Arch:               hello.Arch,
@@ -147,6 +158,9 @@ func (s *TunnelSession) Snapshot() AgentSnapshot {
 	}
 	return AgentSnapshot{
 		AgentID:         s.AgentID,
+		DeviceID:        s.DeviceID,
+		PublicKey:       s.PublicKey,
+		Fingerprint:     s.Fingerprint,
 		Generation:      s.Generation,
 		OS:              s.OS,
 		Arch:            s.Arch,

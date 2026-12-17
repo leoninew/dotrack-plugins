@@ -28,6 +28,12 @@ public sealed record RelayAgentInfo
     /// <summary>Agent identifier.</summary>
     public string AgentId { get; init; } = string.Empty;
 
+    /// <summary>Authenticated agent Ed25519 device identifier (Stage 4).</summary>
+    public string? DeviceId { get; init; }
+
+    /// <summary>16-character lowercase hex SHA-256 fingerprint of the agent's Ed25519 public key (Stage 4).</summary>
+    public string? Fingerprint { get; init; }
+
     /// <summary>Current monotonic tunnel generation.</summary>
     public long Generation { get; init; }
 
@@ -190,6 +196,15 @@ public sealed record PairingStatusResponse
     /// <summary>Assigned grant identifier when <see cref="Status"/> is <c>approved</c>.</summary>
     public string? GrantId { get; init; }
 
+    /// <summary>Agent Ed25519 device identifier returned on approval for client TOFU pinning (Stage 4).</summary>
+    public string? AgentDeviceId { get; init; }
+
+    /// <summary>Agent 32-byte raw Ed25519 public key (base64url) returned on approval for pinning (Stage 4).</summary>
+    public string? AgentPublicKey { get; init; }
+
+    /// <summary>16-character lowercase hex SHA-256 fingerprint of <see cref="AgentPublicKey"/> (Stage 4).</summary>
+    public string? AgentFingerprint { get; init; }
+
     /// <summary>UTC RFC3339 expiration timestamp.</summary>
     public string ExpiresAt { get; init; } = string.Empty;
 }
@@ -262,3 +277,12 @@ public sealed record DeviceAuthExchangeResponse
     /// <summary>UTC RFC3339 expiration timestamp of <see cref="DeviceToken"/>.</summary>
     public string ExpiresAt { get; init; } = string.Empty;
 }
+
+/// <summary>
+/// Local Ed25519 device credentials used to sign read-only relay HTTP API calls
+/// (<c>GET /v1/agents</c>, <c>GET /v1/agents/{agentId}</c>) when no Bearer API token is configured.
+/// </summary>
+public sealed record RelayApiDeviceAuth(
+    string AgentId,
+    string DeviceId,
+    string PrivateKeySeed);

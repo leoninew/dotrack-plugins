@@ -62,6 +62,12 @@ public sealed record MirrorExecOptions
     /// <summary>When <see langword="true"/>, negotiates Stage 3 X25519 + AES-256-GCM end-to-end payload encryption.</summary>
     public bool UseE2ee { get; init; }
 
+    /// <summary>Optional pinned Ed25519 public key (base64url) of the target agent from <c>paired-targets.json</c> (Stage 4 anti-MITM).</summary>
+    public string? PinnedAgentPublicKey { get; init; }
+
+    /// <summary>Optional pinned Ed25519 device identifier of the target agent from <c>paired-targets.json</c> (Stage 4 anti-MITM).</summary>
+    public string? PinnedAgentDeviceId { get; init; }
+
     /// <summary>When <see langword="true"/>, runs the command as a detached background job and returns immediately with <c>jobId</c>.</summary>
     public bool Detach { get; init; }
 
@@ -626,7 +632,13 @@ public sealed class MirrorExecRunner
 
                                     try
                                     {
-                                        e2eeSession = MirrorE2eeSession.CreateForClient(requestId, clientEphemeral!, startedPayload.E2ee);
+                                        e2eeSession = MirrorE2eeSession.CreateForClient(
+                                            requestId,
+                                            options.TargetAgentId,
+                                            clientEphemeral!,
+                                            startedPayload.E2ee,
+                                            options.PinnedAgentPublicKey,
+                                            options.PinnedAgentDeviceId);
                                     }
                                     catch (MirrorProtocolException ex)
                                     {

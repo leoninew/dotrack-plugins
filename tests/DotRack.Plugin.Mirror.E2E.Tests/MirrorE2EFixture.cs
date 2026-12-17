@@ -144,6 +144,55 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
         return ManagedProcess.Start(psi);
     }
 
+    public async Task<SubprocessResult> RunRelayCliAsync(
+        IReadOnlyList<string> args,
+        TimeSpan? timeout = null)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = RelayBinaryPath,
+            WorkingDirectory = RepoRoot,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+
+        foreach (var arg in args)
+        {
+            psi.ArgumentList.Add(arg);
+        }
+
+        using var process = Process.Start(psi)
+            ?? throw new InvalidOperationException("Failed to launch mirror-relay CLI subprocess.");
+
+        using var cts = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(15));
+        var stdoutTask = ReadAllBytesAsync(process.StandardOutput.BaseStream, cts.Token);
+        var stderrTask = ReadAllBytesAsync(process.StandardError.BaseStream, cts.Token);
+
+        try
+        {
+            await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex)
+        {
+            TryKillTree(process);
+            throw new TimeoutException(
+                $"mirror-relay CLI timed out running: mirror-relay {string.Join(' ', args)}",
+                ex);
+        }
+
+        var stdoutBytes = await stdoutTask.ConfigureAwait(false);
+        var stderrBytes = await stderrTask.ConfigureAwait(false);
+
+        return new SubprocessResult(
+            process.ExitCode,
+            Encoding.UTF8.GetString(stdoutBytes),
+            Encoding.UTF8.GetString(stderrBytes),
+            stdoutBytes,
+            stderrBytes);
+    }
+
     public async Task<RunningRelayProcess> StartRelayAsync(
         string listenAddr,
         string agentsFile,

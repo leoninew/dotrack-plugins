@@ -38,7 +38,7 @@ public sealed class AgentExecutionTests : IDisposable
     }
 
     [Fact]
-    public async Task MirrorAgentCommand_FailClosed_RequiresCallerTokenAndAgentSecret()
+    public async Task MirrorAgentCommand_FailClosed_ValidatesAuthModeAndDoesNotRequireAgentSecret()
     {
         var connector = new FakeWebSocketConnector((_, _) => throw new InvalidOperationException("Should not connect on usage error."));
         var runner = new MirrorAgentRunner(connector);
@@ -47,17 +47,7 @@ public sealed class AgentExecutionTests : IDisposable
         var store = new InMemorySecretStore();
         var ctx = new FakeCommandContext(secretStore: store, tempRoot: _tempRoot);
 
-        // 1. Missing agentSecret -> CommandUsageException (exit 2)
-        var cmdNoSecret = new MirrorAgentCommand(runner, resolver)
-        {
-            Relay = "https://relay.example.com",
-            AgentId = "agent-01",
-            WorkDir = _tempRoot,
-        };
-        await Assert.ThrowsAsync<CommandUsageException>(() => cmdNoSecret.ExecuteAsync(ctx));
-
-        // 2. Has agentSecret, missing callerToken, --auth-mode token & AllowNoCallerToken=false -> CommandUsageException (fail-closed)
-        store.SetSecret(MirrorProtocolConstants.SecretStoreScope, "agent-secret:agent-01", "sec_valid_agent_secret_0123456");
+        // 1. Missing callerToken in --auth-mode token with AllowNoCallerToken=false -> CommandUsageException (fail-closed)
         var cmdFailClosed = new MirrorAgentCommand(runner, resolver)
         {
             Relay = "https://relay.example.com",
@@ -69,7 +59,7 @@ public sealed class AgentExecutionTests : IDisposable
         var ex = await Assert.ThrowsAsync<CommandUsageException>(() => cmdFailClosed.ExecuteAsync(ctx));
         Assert.Contains("fail-closed", ex.Message, StringComparison.OrdinalIgnoreCase);
 
-        // 3. --auth-mode device forbids --allow-no-caller-token -> CommandUsageException (exit 2)
+        // 2. --auth-mode device forbids --allow-no-caller-token -> CommandUsageException (exit 2)
         var cmdDeviceAnon = new MirrorAgentCommand(runner, resolver)
         {
             Relay = "https://relay.example.com",
@@ -80,7 +70,7 @@ public sealed class AgentExecutionTests : IDisposable
         };
         await Assert.ThrowsAsync<CommandUsageException>(() => cmdDeviceAnon.ExecuteAsync(ctx));
 
-        // 4. Invalid --auth-mode value -> CommandUsageException (exit 2)
+        // 3. Invalid --auth-mode value -> CommandUsageException (exit 2)
         var cmdBadMode = new MirrorAgentCommand(runner, resolver)
         {
             Relay = "https://relay.example.com",
@@ -475,6 +465,9 @@ public sealed class AgentExecutionTests : IDisposable
         Assert.Equal(TimeSpan.FromMilliseconds(2000), d2Mid);
         Assert.Equal(TimeSpan.FromMilliseconds(30000), d10Cap);
 
+        var agentKeys = Ed25519DeviceCrypto.GenerateKeyPair();
+        const string agentDeviceId = "dev-agenttest0001";
+
         // 1. AUTH_ERROR returns 255 immediately without reconnecting
         var authAttempts = 0;
         var authRejectConnector = new FakeWebSocketConnector((_, _) =>
@@ -490,7 +483,7 @@ public sealed class AgentExecutionTests : IDisposable
                     MirrorFrameType.AuthError,
                     0,
                     MirrorFrameFlags.Fin,
-                    new AuthErrorPayload { Code = MirrorErrorCodes.AuthFailed, Message = "Bad secret" }));
+                    new AuthErrorPayload { Code = MirrorErrorCodes.AuthFailed, Message = "Unknown agent public key" }));
             });
             return Task.FromResult(new MirrorWebSocketFrameChannel(clientWs));
         });
@@ -502,7 +495,10 @@ public sealed class AgentExecutionTests : IDisposable
             {
                 RelayBaseUri = new Uri("https://relay.example.com"),
                 AgentId = "node-auth",
-                AgentSecret = "wrong_secret_0123456789",
+                AgentDeviceId = agentDeviceId,
+                AgentPublicKey = agentKeys.PublicKeyBase64Url,
+                AgentFingerprint = agentKeys.Fingerprint,
+                AgentPrivateKeySeed = agentKeys.SeedBase64Url,
                 WorkDir = _tempRoot,
                 AllowNoCallerToken = true,
                 DataDirectory = _tempRoot,
@@ -513,7 +509,7 @@ public sealed class AgentExecutionTests : IDisposable
         Assert.Equal(1, authAttempts);
         Assert.Contains("[mirror:auth_failed]", authStderr.ToString(), StringComparison.Ordinal);
 
-        // 2. Transient disconnect triggers reconnect; PING (empty & probe:<n>) echoed verbatim as PONG
+        // 2. Transient disconnect triggers reconnect; 3-step Ed25519 handshake succeeds; PING echoed verbatim as PONG
         var connectCount = 0;
         var recordedDelays = new List<TimeSpan>();
         using var stopCts = new CancellationTokenSource();
@@ -526,13 +522,39 @@ public sealed class AgentExecutionTests : IDisposable
             _ = Task.Run(async () =>
             {
                 await using var srv = new MirrorWebSocketFrameChannel(serverWs);
-                var hello = await srv.ReceiveFrameAsync();
-                Assert.Equal(MirrorFrameType.AuthHello, hello!.Value.Type);
+                var helloFrame = await srv.ReceiveFrameAsync();
+                Assert.Equal(MirrorFrameType.AuthHello, helloFrame!.Value.Type);
+                var hello = helloFrame.Value.DecodeJsonPayload<AuthHelloPayload>();
+                Assert.Equal(agentDeviceId, hello.DeviceId);
+                Assert.Equal(agentKeys.PublicKeyBase64Url, hello.PublicKey);
+
+                var challengeId = $"tchl_{currentAttempt:d24}";
+                const string nonce = "reconnect_test_nonce_0123456789abcdef01234";
+                await srv.SendFrameAsync(MirrorFrame.CreateJson(
+                    MirrorFrameType.AuthChallenge,
+                    0,
+                    MirrorFrameFlags.Fin,
+                    new AuthChallengePayload { ChallengeId = challengeId, Nonce = nonce, ExpiresAt = "2026-12-17T09:20:00Z" }));
+
+                var respFrame = await srv.ReceiveFrameAsync();
+                Assert.NotNull(respFrame);
+                Assert.Equal(MirrorFrameType.AuthResponse, respFrame.Value.Type);
+                var authResp = respFrame.Value.DecodeJsonPayload<AuthResponsePayload>();
+                Assert.Equal(challengeId, authResp.ChallengeId);
+                var canonical = Ed25519DeviceCrypto.BuildTunnelAuthMessage(hello.AgentId, hello.DeviceId, hello.PublicKey, challengeId, nonce);
+                Assert.True(Ed25519DeviceCrypto.VerifyBase64Url(hello.PublicKey, canonical, authResp.Signature));
+
                 await srv.SendFrameAsync(MirrorFrame.CreateJson(
                     MirrorFrameType.AuthOk,
                     0,
                     MirrorFrameFlags.Fin,
-                    new AuthOkPayload { AgentId = "node-reconn", Generation = currentAttempt }));
+                    new AuthOkPayload
+                    {
+                        AgentId = "node-reconn",
+                        DeviceId = agentDeviceId,
+                        Fingerprint = agentKeys.Fingerprint,
+                        Generation = currentAttempt,
+                    }));
 
                 if (currentAttempt == 1)
                 {
@@ -576,7 +598,10 @@ public sealed class AgentExecutionTests : IDisposable
             {
                 RelayBaseUri = new Uri("http://127.0.0.1:8080"),
                 AgentId = "node-reconn",
-                AgentSecret = "sec_valid_secret_0123456789",
+                AgentDeviceId = agentDeviceId,
+                AgentPublicKey = agentKeys.PublicKeyBase64Url,
+                AgentFingerprint = agentKeys.Fingerprint,
+                AgentPrivateKeySeed = agentKeys.SeedBase64Url,
                 WorkDir = _tempRoot,
                 AllowNoCallerToken = true,
                 ReconnectMinMs = 500,

@@ -145,6 +145,8 @@ func TestSharedFramesFixtureConstantsAndIdentifiers(t *testing.T) {
 		"authError":                 v1.FrameAuthError,
 		"ping":                      v1.FramePing,
 		"pong":                      v1.FramePong,
+		"authChallenge":             v1.FrameAuthChallenge,
+		"authResponse":              v1.FrameAuthResponse,
 		"pairRequest":               v1.FramePairRequest,
 		"pairDecision":              v1.FramePairDecision,
 		"grantRevoked":              v1.FrameGrantRevoked,
@@ -439,6 +441,8 @@ func TestControlPriorityAndSignals(t *testing.T) {
 		{v1.FrameAuthError, 0},
 		{v1.FramePing, 0},
 		{v1.FramePong, 0},
+		{v1.FrameAuthChallenge, 0},
+		{v1.FrameAuthResponse, 0},
 		{v1.FrameExecSignal, 1},
 		{v1.FrameStreamWindow, 42},
 		{v1.FrameStreamReset, 42},
@@ -1075,6 +1079,270 @@ func TestSharedStage3FixtureContract(t *testing.T) {
 			tampered[len(tampered)-1] ^= 0x01
 			if _, err := gcm.Open(nil, nonce, tampered, aad); err == nil {
 				t.Fatal("expected tampered GCM ciphertext to fail authentication")
+			}
+		})
+	}
+}
+
+func TestSharedUnifiedIdentityFixtureContract(t *testing.T) {
+	fixturePath := filepath.Join("..", "..", "..", "..", "protocol", "mirror-v1", "fixtures", "unified_identity.json")
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("read shared unified_identity fixture %s: %v", fixturePath, err)
+	}
+
+	var fx struct {
+		AgentStoreSchemaVersion int               `json:"agentStoreSchemaVersion"`
+		FrameTypes              map[string]uint8  `json:"frameTypes"`
+		Headers                 map[string]string `json:"headers"`
+		Prefixes                map[string]string `json:"prefixes"`
+		AgentEd25519Vector      struct {
+			AgentID            string `json:"agentId"`
+			AgentDeviceID      string `json:"agentDeviceId"`
+			SeedHex            string `json:"seedHex"`
+			SeedBase64Url      string `json:"seedBase64Url"`
+			PublicKeyHex       string `json:"publicKeyHex"`
+			PublicKeyBase64Url string `json:"publicKeyBase64Url"`
+			Fingerprint        string `json:"fingerprint"`
+			TunnelAuth         struct {
+				ChallengeID        string `json:"challengeId"`
+				Nonce              string `json:"nonce"`
+				ExpiresAt          string `json:"expiresAt"`
+				CanonicalMessage   string `json:"canonicalMessage"`
+				SignatureBase64Url string `json:"signatureBase64Url"`
+			} `json:"tunnelAuth"`
+			RelayAPIAuth struct {
+				Method             string `json:"method"`
+				Path               string `json:"path"`
+				Timestamp          string `json:"timestamp"`
+				CanonicalMessage   string `json:"canonicalMessage"`
+				SignatureBase64Url string `json:"signatureBase64Url"`
+			} `json:"relayApiAuth"`
+			E2EEHandshakeAuth struct {
+				RequestID                string `json:"requestId"`
+				AgentID                  string `json:"agentId"`
+				AgentDeviceID            string `json:"agentDeviceId"`
+				ClientEphemeralPublicKey string `json:"clientEphemeralPublicKey"`
+				AgentEphemeralPublicKey  string `json:"agentEphemeralPublicKey"`
+				CanonicalMessage         string `json:"canonicalMessage"`
+				SignatureBase64Url       string `json:"signatureBase64Url"`
+			} `json:"e2eeHandshakeAuth"`
+		} `json:"agentEd25519Vector"`
+		FrameSamples []struct {
+			Name      string          `json:"name"`
+			Version   uint8           `json:"version"`
+			Type      uint8           `json:"type"`
+			StreamID  uint32          `json:"streamId"`
+			Flags     uint16          `json:"flags"`
+			HeaderHex string          `json:"headerHex"`
+			Payload   json.RawMessage `json:"payload"`
+		} `json:"frameSamples"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("unmarshal unified_identity.json: %v", err)
+	}
+
+	if fx.AgentStoreSchemaVersion != 2 {
+		t.Fatalf("expected agentStoreSchemaVersion=2, got %d", fx.AgentStoreSchemaVersion)
+	}
+	if fx.FrameTypes["authChallenge"] != uint8(v1.FrameAuthChallenge) ||
+		fx.FrameTypes["authResponse"] != uint8(v1.FrameAuthResponse) {
+		t.Fatalf("unified_identity frameTypes mismatch: %+v", fx.FrameTypes)
+	}
+	if !v1.IsControlPriority(v1.FrameAuthChallenge, 0) || !v1.IsControlPriority(v1.FrameAuthResponse, 0) {
+		t.Fatal("AUTH_CHALLENGE and AUTH_RESPONSE must be control priority")
+	}
+
+	if fx.Headers["agentId"] != v1.HeaderAgentID ||
+		fx.Headers["deviceId"] != v1.HeaderDeviceID ||
+		fx.Headers["timestamp"] != v1.HeaderTimestamp ||
+		fx.Headers["signature"] != v1.HeaderSignature {
+		t.Fatalf("headers mismatch: %+v", fx.Headers)
+	}
+	if fx.Prefixes["tunnelAuth"] != v1.TunnelAuthPrefix ||
+		fx.Prefixes["relayApi"] != v1.RelayAPIPrefix ||
+		fx.Prefixes["e2eeHandshake"] != v1.E2EEHandshakePrefix {
+		t.Fatalf("prefixes mismatch: %+v", fx.Prefixes)
+	}
+
+	// Verify RFC 8032 Test Vector 2 deterministic key derivation, fingerprint, and all 3 signatures.
+	vec := fx.AgentEd25519Vector
+	seedFromHex, err := hex.DecodeString(vec.SeedHex)
+	if err != nil {
+		t.Fatalf("decode seedHex: %v", err)
+	}
+	seedFromB64, err := base64.RawURLEncoding.DecodeString(vec.SeedBase64Url)
+	if err != nil {
+		t.Fatalf("decode seedBase64Url: %v", err)
+	}
+	if !bytes.Equal(seedFromHex, seedFromB64) {
+		t.Fatal("seedHex and seedBase64Url mismatch")
+	}
+
+	priv := ed25519.NewKeyFromSeed(seedFromHex)
+	pub := priv.Public().(ed25519.PublicKey)
+
+	if gotHex := hex.EncodeToString(pub); gotHex != vec.PublicKeyHex {
+		t.Fatalf("publicKeyHex mismatch: want=%s got=%s", vec.PublicKeyHex, gotHex)
+	}
+	if gotB64 := base64.RawURLEncoding.EncodeToString(pub); gotB64 != vec.PublicKeyBase64Url {
+		t.Fatalf("publicKeyBase64Url mismatch: want=%s got=%s", vec.PublicKeyBase64Url, gotB64)
+	}
+	decodedPub, err := v1.DecodeEd25519PublicKey(vec.PublicKeyBase64Url)
+	if err != nil || !bytes.Equal(decodedPub, pub) {
+		t.Fatalf("DecodeEd25519PublicKey failed: err=%v", err)
+	}
+	if gotFP := v1.PublicKeyFingerprint(pub); gotFP != vec.Fingerprint {
+		t.Fatalf("fingerprint mismatch: want=%s got=%s", vec.Fingerprint, gotFP)
+	}
+
+	// 1. Tunnel Auth signature
+	tunnelMsg := v1.BuildTunnelAuthMessage(
+		vec.AgentID, vec.AgentDeviceID, vec.PublicKeyBase64Url,
+		vec.TunnelAuth.ChallengeID, vec.TunnelAuth.Nonce,
+	)
+	if tunnelMsg != vec.TunnelAuth.CanonicalMessage {
+		t.Fatalf("tunnelAuth canonicalMessage mismatch:\nwant=%q\ngot =%q", vec.TunnelAuth.CanonicalMessage, tunnelMsg)
+	}
+	gotTunnelSig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(tunnelMsg)))
+	if gotTunnelSig != vec.TunnelAuth.SignatureBase64Url {
+		t.Fatalf("tunnelAuth signature mismatch:\nwant=%s\ngot =%s", vec.TunnelAuth.SignatureBase64Url, gotTunnelSig)
+	}
+	if !v1.VerifyEd25519Signature(pub, tunnelMsg, gotTunnelSig) {
+		t.Fatal("VerifyEd25519Signature failed for valid tunnel-auth")
+	}
+	if v1.VerifyEd25519Signature(pub, tunnelMsg+"x", gotTunnelSig) {
+		t.Fatal("VerifyEd25519Signature accepted tampered tunnel-auth")
+	}
+
+	// 2. Relay HTTP API signature
+	apiMsg := v1.BuildRelayAPIMessage(
+		vec.RelayAPIAuth.Method, vec.RelayAPIAuth.Path,
+		vec.AgentID, vec.AgentDeviceID, vec.RelayAPIAuth.Timestamp,
+	)
+	if apiMsg != vec.RelayAPIAuth.CanonicalMessage {
+		t.Fatalf("relayApiAuth canonicalMessage mismatch:\nwant=%q\ngot =%q", vec.RelayAPIAuth.CanonicalMessage, apiMsg)
+	}
+	gotAPISig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(apiMsg)))
+	if gotAPISig != vec.RelayAPIAuth.SignatureBase64Url {
+		t.Fatalf("relayApiAuth signature mismatch:\nwant=%s\ngot =%s", vec.RelayAPIAuth.SignatureBase64Url, gotAPISig)
+	}
+	if !v1.VerifyEd25519Signature(pub, apiMsg, gotAPISig) {
+		t.Fatal("VerifyEd25519Signature failed for valid relay-api")
+	}
+	if v1.VerifyEd25519Signature(pub, apiMsg+"x", gotAPISig) {
+		t.Fatal("VerifyEd25519Signature accepted tampered relay-api")
+	}
+
+	// 3. E2EE Handshake signature
+	e2eeMsg := v1.BuildE2EEHandshakeMessage(
+		vec.E2EEHandshakeAuth.RequestID,
+		vec.E2EEHandshakeAuth.AgentID,
+		vec.E2EEHandshakeAuth.AgentDeviceID,
+		vec.E2EEHandshakeAuth.ClientEphemeralPublicKey,
+		vec.E2EEHandshakeAuth.AgentEphemeralPublicKey,
+	)
+	if e2eeMsg != vec.E2EEHandshakeAuth.CanonicalMessage {
+		t.Fatalf("e2eeHandshakeAuth canonicalMessage mismatch:\nwant=%q\ngot =%q", vec.E2EEHandshakeAuth.CanonicalMessage, e2eeMsg)
+	}
+	gotE2EESig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(e2eeMsg)))
+	if gotE2EESig != vec.E2EEHandshakeAuth.SignatureBase64Url {
+		t.Fatalf("e2eeHandshakeAuth signature mismatch:\nwant=%s\ngot =%s", vec.E2EEHandshakeAuth.SignatureBase64Url, gotE2EESig)
+	}
+	if !v1.VerifyEd25519Signature(pub, e2eeMsg, gotE2EESig) {
+		t.Fatal("VerifyEd25519Signature failed for valid e2ee-handshake")
+	}
+	if v1.VerifyEd25519Signature(pub, e2eeMsg+"x", gotE2EESig) {
+		t.Fatal("VerifyEd25519Signature accepted tampered e2ee-handshake")
+	}
+
+	// Verify all 6 Stage 4 frame samples.
+	if len(fx.FrameSamples) != 6 {
+		t.Fatalf("expected 6 unified_identity frameSamples, got %d", len(fx.FrameSamples))
+	}
+	for _, sample := range fx.FrameSamples {
+		t.Run(sample.Name, func(t *testing.T) {
+			ft := v1.FrameType(sample.Type)
+			wire, err := v1.EncodeFrame(ft, sample.StreamID, sample.Flags, sample.Payload)
+			if err != nil {
+				t.Fatalf("EncodeFrame: %v", err)
+			}
+			if got := hex.EncodeToString(wire[:v1.HeaderSizeBytes]); got != sample.HeaderHex {
+				t.Fatalf("headerHex mismatch: want=%s got=%s", sample.HeaderHex, got)
+			}
+			decoded, err := v1.DecodeFrame(wire)
+			if err != nil {
+				t.Fatalf("DecodeFrame: %v", err)
+			}
+			var reencoded []byte
+			switch decoded.Type {
+			case v1.FrameAuthHello:
+				p, err := v1.DecodeJSONPayload[v1.AuthHelloPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode AuthHelloPayload: %v", err)
+				}
+				reencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode AuthHelloPayload: %v", err)
+				}
+			case v1.FrameAuthChallenge:
+				p, err := v1.DecodeJSONPayload[v1.AuthChallengePayload](decoded)
+				if err != nil {
+					t.Fatalf("decode AuthChallengePayload: %v", err)
+				}
+				reencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode AuthChallengePayload: %v", err)
+				}
+			case v1.FrameAuthResponse:
+				p, err := v1.DecodeJSONPayload[v1.AuthResponsePayload](decoded)
+				if err != nil {
+					t.Fatalf("decode AuthResponsePayload: %v", err)
+				}
+				reencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode AuthResponsePayload: %v", err)
+				}
+			case v1.FrameAuthOK:
+				p, err := v1.DecodeJSONPayload[v1.AuthOKPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode AuthOKPayload: %v", err)
+				}
+				reencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode AuthOKPayload: %v", err)
+				}
+			case v1.FramePairDecision:
+				p, err := v1.DecodeJSONPayload[v1.PairDecisionPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode PairDecisionPayload: %v", err)
+				}
+				reencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode PairDecisionPayload: %v", err)
+				}
+			case v1.FrameExecStarted:
+				p, err := v1.DecodeJSONPayload[v1.ExecStartedPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode ExecStartedPayload: %v", err)
+				}
+				reencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode ExecStartedPayload: %v", err)
+				}
+			default:
+				t.Fatalf("unexpected sample type %d", decoded.Type)
+			}
+
+			var wantObj, gotObj any
+			if err := json.Unmarshal(sample.Payload, &wantObj); err != nil {
+				t.Fatalf("unmarshal sample: %v", err)
+			}
+			if err := json.Unmarshal(reencoded[v1.HeaderSizeBytes:], &gotObj); err != nil {
+				t.Fatalf("unmarshal reencoded: %v", err)
+			}
+			if !reflect.DeepEqual(wantObj, gotObj) {
+				t.Fatalf("unified_identity typed JSON round-trip mismatch:\nwant=%#v\ngot =%#v", wantObj, gotObj)
 			}
 		})
 	}

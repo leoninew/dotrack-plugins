@@ -112,7 +112,8 @@ public sealed class MirrorRunCommand : CommandBase<MirrorRootCommand>
         var identity = _identityStore.TryGet(context.Paths.DataDirectory);
         var deviceSeed = _identityStore.TryGetPrivateKeySeed(context.Secrets);
         var hasLocalDevice = identity is not null && !string.IsNullOrEmpty(deviceSeed);
-        var isTargetPaired = hasLocalDevice && _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId) is not null;
+        var pairedTarget = _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId);
+        var isTargetPaired = hasLocalDevice && pairedTarget is not null;
 
         bool useDeviceAuth;
         switch (authMode)
@@ -167,6 +168,8 @@ public sealed class MirrorRunCommand : CommandBase<MirrorRootCommand>
             HasStdin = hasStdin,
             RawMode = alias.Raw,
             UseE2ee = alias.E2ee,
+            PinnedAgentPublicKey = pairedTarget?.AgentPublicKey,
+            PinnedAgentDeviceId = pairedTarget?.AgentDeviceId,
         };
 
         return await _execRunner

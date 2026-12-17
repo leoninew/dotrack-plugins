@@ -3,6 +3,7 @@ package pairing
 import (
 	"crypto/subtle"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,9 @@ type pairRecord struct {
 	ExpiresAt        time.Time
 	ClaimExpiresAt   time.Time
 	GrantID          string
+	AgentDeviceID    string
+	AgentPublicKey   string
+	AgentFingerprint string
 }
 
 func (p *pairRecord) wipe() {
@@ -29,6 +33,9 @@ func (p *pairRecord) wipe() {
 	}
 	p.ConfirmCode = ""
 	p.GrantID = ""
+	p.AgentDeviceID = ""
+	p.AgentPublicKey = ""
+	p.AgentFingerprint = ""
 }
 
 func (p *pairRecord) isExpired(now time.Time) bool {
@@ -164,6 +171,8 @@ func pruneAttemptMap(attempts map[string][]time.Time, cutoff time.Time) {
 }
 
 func (b *Broker) HandlePairDecision(agentID string, decision v1.PairDecisionPayload) {
+	sess := b.registry.Get(agentID)
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -181,14 +190,52 @@ func (b *Broker) HandlePairDecision(agentID string, decision v1.PairDecisionPayl
 	}
 
 	if decision.Approved && decision.GrantID != "" {
+		if sess == nil {
+			slog.Warn("pairing decision ignored: agent session unavailable",
+				"agentId", agentID,
+				"requestId", decision.RequestID,
+			)
+			return
+		}
+		if devID := strings.TrimSpace(decision.AgentDeviceID); devID != "" && devID != sess.DeviceID {
+			slog.Warn("pairing decision rejected: agentDeviceId mismatch",
+				"agentId", agentID,
+				"requestId", decision.RequestID,
+				"declared", devID,
+				"authenticated", sess.DeviceID,
+			)
+			return
+		}
+		if pubKey := strings.TrimSpace(decision.AgentPublicKey); pubKey != "" && pubKey != sess.PublicKey {
+			slog.Warn("pairing decision rejected: agentPublicKey mismatch",
+				"agentId", agentID,
+				"requestId", decision.RequestID,
+			)
+			return
+		}
+		if fp := strings.TrimSpace(decision.AgentFingerprint); fp != "" && fp != sess.Fingerprint {
+			slog.Warn("pairing decision rejected: agentFingerprint mismatch",
+				"agentId", agentID,
+				"requestId", decision.RequestID,
+				"declared", fp,
+				"authenticated", sess.Fingerprint,
+			)
+			return
+		}
+
 		rec.Status = v1.PairingApproved
 		rec.GrantID = decision.GrantID
+		rec.AgentDeviceID = sess.DeviceID
+		rec.AgentPublicKey = sess.PublicKey
+		rec.AgentFingerprint = sess.Fingerprint
 		rec.ClaimExpiresAt = claimExp
 		slog.Info("pairing decision received",
 			"agentId", agentID,
 			"requestId", decision.RequestID,
 			"approved", true,
 			"grantId", decision.GrantID,
+			"agentDeviceId", sess.DeviceID,
+			"agentFingerprint", sess.Fingerprint,
 		)
 	} else if !decision.Approved {
 		rec.Status = v1.PairingRejected

@@ -56,12 +56,15 @@ type CreatePairingResponse struct {
 }
 
 type PairingStatusResponse struct {
-	RequestID   string        `json:"requestId"`
-	AgentID     string        `json:"agentId"`
-	ConfirmCode string        `json:"confirmCode"`
-	Status      PairingStatus `json:"status"`
-	GrantID     string        `json:"grantId,omitempty"`
-	ExpiresAt   string        `json:"expiresAt"`
+	RequestID        string        `json:"requestId"`
+	AgentID          string        `json:"agentId"`
+	ConfirmCode      string        `json:"confirmCode"`
+	Status           PairingStatus `json:"status"`
+	GrantID          string        `json:"grantId,omitempty"`
+	AgentDeviceID    string        `json:"agentDeviceId,omitempty"`
+	AgentPublicKey   string        `json:"agentPublicKey,omitempty"`
+	AgentFingerprint string        `json:"agentFingerprint,omitempty"`
+	ExpiresAt        string        `json:"expiresAt"`
 }
 
 type DeviceAuthChallengeRequest struct {

@@ -244,6 +244,49 @@ public sealed class MirrorPairCommand(
             {
                 case "approved":
                     var grantId = statusResp.GrantId ?? string.Empty;
+                    var agentDeviceId = string.IsNullOrWhiteSpace(statusResp.AgentDeviceId) ? null : statusResp.AgentDeviceId.Trim();
+                    var agentPublicKey = string.IsNullOrWhiteSpace(statusResp.AgentPublicKey) ? null : statusResp.AgentPublicKey.Trim();
+                    var agentFingerprint = string.IsNullOrWhiteSpace(statusResp.AgentFingerprint) ? null : statusResp.AgentFingerprint.Trim().ToLowerInvariant();
+
+                    if (agentPublicKey is not null)
+                    {
+                        string computedAgentFingerprint;
+                        try
+                        {
+                            computedAgentFingerprint = Ed25519DeviceCrypto.ComputeFingerprintFromBase64Url(agentPublicKey);
+                        }
+                        catch (ArgumentException)
+                        {
+                            return EmitFailure(
+                                context,
+                                relayBaseUri,
+                                targetAgentId,
+                                identity.DeviceId,
+                                created.RequestId,
+                                created.ConfirmCode,
+                                MirrorErrorCodes.InvalidDeviceAuth,
+                                $"Relay returned a malformed agentPublicKey for '{targetAgentId}'.",
+                                MirrorProtocolConstants.ExitCodeTransportError);
+                        }
+
+                        if (agentFingerprint is not null &&
+                            !string.Equals(agentFingerprint, computedAgentFingerprint, StringComparison.Ordinal))
+                        {
+                            return EmitFailure(
+                                context,
+                                relayBaseUri,
+                                targetAgentId,
+                                identity.DeviceId,
+                                created.RequestId,
+                                created.ConfirmCode,
+                                MirrorErrorCodes.InvalidDeviceAuth,
+                                $"Agent public key fingerprint mismatch during pairing for '{targetAgentId}': expected '{computedAgentFingerprint}', got '{agentFingerprint}'.",
+                                MirrorProtocolConstants.ExitCodeTransportError);
+                        }
+
+                        agentFingerprint = computedAgentFingerprint;
+                    }
+
                     var pairedAt = DateTimeOffset.UtcNow.ToString("O");
                     _trustStore.SavePairedTarget(
                         context.Paths.DataDirectory,
@@ -254,6 +297,9 @@ public sealed class MirrorPairCommand(
                             GrantId = grantId,
                             ClientDeviceId = identity.DeviceId,
                             DeviceFingerprint = identity.Fingerprint,
+                            AgentDeviceId = agentDeviceId,
+                            AgentPublicKey = agentPublicKey,
+                            AgentFingerprint = agentFingerprint,
                             PairedAt = pairedAt,
                         });
 
@@ -271,13 +317,19 @@ public sealed class MirrorPairCommand(
                             GrantId = grantId,
                             ClientDeviceId = identity.DeviceId,
                             Fingerprint = identity.Fingerprint,
+                            AgentDeviceId = agentDeviceId,
+                            AgentPublicKey = agentPublicKey,
+                            AgentFingerprint = agentFingerprint,
                             PairedAt = pairedAt,
                         });
                     }
                     else
                     {
+                        var agentPinInfo = !string.IsNullOrEmpty(agentFingerprint)
+                            ? $", agentDeviceId={agentDeviceId ?? "unknown"}, agentFingerprint={agentFingerprint}"
+                            : string.Empty;
                         context.Output.WriteResultLine(
-                            $"Paired device '{identity.DeviceId}' with agent '{targetAgentId}' (grant={grantId}, fingerprint={identity.Fingerprint}).");
+                            $"Paired device '{identity.DeviceId}' with agent '{targetAgentId}' (grant={grantId}, fingerprint={identity.Fingerprint}{agentPinInfo}).");
                     }
 
                     return ExitCodes.Success;

@@ -150,6 +150,15 @@ public sealed record PairedTargetRecord
     /// <summary>Fingerprint of the local device key paired with this agent.</summary>
     public string DeviceFingerprint { get; init; } = string.Empty;
 
+    /// <summary>Pinned Ed25519 device identifier of the paired remote agent (Stage 4).</summary>
+    public string? AgentDeviceId { get; init; }
+
+    /// <summary>Pinned 32-byte raw Ed25519 public key (base64url) of the paired remote agent (Stage 4).</summary>
+    public string? AgentPublicKey { get; init; }
+
+    /// <summary>Pinned 16-character lowercase hex SHA-256 fingerprint of <see cref="AgentPublicKey"/> (Stage 4).</summary>
+    public string? AgentFingerprint { get; init; }
+
     /// <summary>UTC RFC3339 timestamp when pairing completed.</summary>
     public string PairedAt { get; init; } = string.Empty;
 }

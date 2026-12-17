@@ -1,6 +1,6 @@
 # Mirror Protocol v1 Specification (`mirror-v1`)
 
-最后修改时间: 2026-12-17 14:26:00
+最后修改时间: 2026-12-17 17:15:00
 
 本规范是 `dotrack-mirror` 中 Go 中继（`relays/mirror-relay`）与 .NET 插件（`plugins/DotRack.Plugin.Mirror`）共同遵守的**跨语言权威线协议契约**。所有常量、帧头编码、载荷结构与边界样本同步固化在 [fixtures/frames.json](fixtures/frames.json)，双方测试套件必须同时读取同一夹具完成双向编解码核验。
 
@@ -51,6 +51,8 @@
 | `3` | `AUTH_ERROR` | `authError` | `0` | Relay → Peer | Control | UTF-8 JSON |
 | `4` | `PING` | `ping` | `0` | 双向 | Control | 原始字节或 JSON |
 | `5` | `PONG` | `pong` | `0` | 双向 | Control | 原样回显或 JSON |
+| `6` | `AUTH_CHALLENGE` | `authChallenge` | `0` | Relay → Agent | Control | UTF-8 JSON |
+| `7` | `AUTH_RESPONSE` | `authResponse` | `0` | Agent → Relay | Control | UTF-8 JSON |
 | `10` | `PAIR_REQUEST` | `pairRequest` | `0` | Relay → Agent | Control | UTF-8 JSON |
 | `11` | `PAIR_DECISION` | `pairDecision` | `0` | Agent → Relay | Control | UTF-8 JSON |
 | `12` | `GRANT_REVOKED` | `grantRevoked` | `0` | Agent → Relay | Control | UTF-8 JSON |
@@ -82,7 +84,9 @@
 ```json
 {
   "agentId": "build-linux-01",
-  "agentSecret": "sec_example_secret_token_value",
+  "deviceId": "dev-agent0123456789ab",
+  "keyAlgorithm": "ed25519",
+  "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
   "os": "linux",
   "arch": "amd64",
   "hostname": "dev-box",
@@ -92,11 +96,34 @@
 }
 ```
 
+- 统一使用本机持久化 Ed25519 设备身份认证（不兼容历史对称 `agentSecret`）：`deviceId` 须符合 `clientDeviceId` 正则、`keyAlgorithm` 固定为 `"ed25519"`、`publicKey` 为 32 字节 raw 公钥的无填充 `base64url` 编码（43 字符）。
+
+### 4.1.1 `AUTH_CHALLENGE`（type=6, streamId=0, flags=FlagFin）
+
+```json
+{
+  "challengeId": "tchl_0123456789abcdef01234567",
+  "nonce": "tunnel_nonce_fixture_0123456789abcdef012345",
+  "expiresAt": "2026-12-17T09:15:30Z"
+}
+```
+
+### 4.1.2 `AUTH_RESPONSE`（type=7, streamId=0, flags=FlagFin）
+
+```json
+{
+  "challengeId": "tchl_0123456789abcdef01234567",
+  "signature": "<64B raw Ed25519 signature base64url (86 chars)>"
+}
+```
+
 ### 4.2 `AUTH_OK`（type=2, streamId=0, flags=FlagFin）
 
 ```json
 {
   "agentId": "build-linux-01",
+  "deviceId": "dev-agent0123456789ab",
+  "fingerprint": "39f713d0a644253f",
   "generation": 1,
   "heartbeatIntervalSec": 20,
   "heartbeatTimeoutSec": 10,
@@ -216,9 +243,15 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
 
 - `GET /healthz`：无需鉴权，返回 `200 OK` JSON：
   `{"status":"ok","mode":"direct_tls|trusted_proxy|http","version":"...","onlineAgents":1}`。
-- `GET /v1/agents`：**必须鉴权**（`Authorization: Bearer <token>`，支持中继 `--api-token` 或任一有效未撤销的 `agentSecret`，均以常量时间 SHA-256 校验；失败返回 `401` JSON `{"code":"unauthorized","message":"..."}`）。成功返回 `200 OK` JSON：
-  `{"agents":[{"agentId":"...","generation":1,"os":"...","arch":"...","hostname":"...","workDir":"...","agentVersion":"...","connectedAt":"...","lastHeartbeatAt":"...","activeStreams":0}]}`。
-- `GET /tunnel/v1`（WSS）：A 端出站长连隧道。首帧须为 `AUTH_HELLO`，鉴权失败返回 `AUTH_ERROR` 并关闭 WS `4401`；鉴权成功单调递增 `generation`、关闭旧连接 `4001` 并返回 `AUTH_OK`。
+- `GET /v1/agents` 与 `GET /v1/agents/{agentId}`：**必须鉴权**，支持两种方式（任一通过即可；失败返回 `401` JSON `{"code":"unauthorized","message":"..."}`）：
+  1. `Authorization: Bearer <token>`（与中继 `--api-token` 常量时间 SHA-256 校验）；
+  2. 已注册未撤销 Agent 设备的 Ed25519 请求签名头（见第 10.2 节：`X-Mirror-Agent-Id`、`X-Mirror-Device-Id`、`X-Mirror-Timestamp`、`X-Mirror-Signature`）。
+  成功返回 `200 OK` JSON，其中 `AgentSnapshot` 包含 `deviceId` 与 `fingerprint` 字段。
+- `GET /tunnel/v1`（WSS）：A 端出站长连隧道，统一采用 Ed25519 三步挑战-签名握手（不做对称 `agentSecret` 兼容）：
+  1. Agent 发送 `AUTH_HELLO`（`1`）声明 `agentId`、`deviceId`、`keyAlgorithm="ed25519"`、`publicKey`；
+  2. Relay 预校验合法性、撤销状态、已有公钥绑定与 `autoRegister`/`maxAgents` 后返回一次性 `AUTH_CHALLENGE`（`6`）；
+  3. Agent 使用私钥对规范隧道认证原文签名并回发 `AUTH_RESPONSE`（`7`）；
+  4. Relay 验签并在锁内原子完成认证或首次 TOFU 公钥绑定（`agents.json` schema v2），单调递增 `generation`、关闭旧连接 `4001` 并返回 `AUTH_OK`（`2`）；任一步失败返回 `AUTH_ERROR`（`3`）并关闭 WS `4401`。
 - `GET /exec/v1`（WSS，可选查询参数 `?agent=<agentId>`）：
   - 首帧为 `EXEC_OPEN`（`streamId = 1`）：路由至目标在线 Agent 分配新隧道 `streamId` 并双向桥接所有流帧及 `STREAM_WINDOW`/`EXEC_SIGNAL`/`STREAM_RESET`；目标不可用时发 `STREAM_RESET` 并关闭。
   - 首帧为 `PING`（`streamId = 0`，可选载荷 `{"agentId":"...","clientTsMs":...}`）：中继向目标在线 Agent 隧道发送带关联探针的 `PING` 并等待 `PONG`，返回 `PONG`（`streamId = 0`）载荷 `{"agentId":"...","agentOnline":true,"generation":1,"relayRttMs":3,"clientTsMs":...}`；节点离线时发 `STREAM_RESET`（`code: "agent_offline"`）。
@@ -256,7 +289,7 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
 ### 7.2 控制帧载荷（`type = 10..17`, `streamId = 0`, `flags = FlagFin`）
 
 - `PAIR_REQUEST`（10）：`{ requestId, agentId, deviceLabel, confirmCode, expiresAt, clientDeviceId, clientKeyAlgorithm, clientPublicKey, clientFingerprint, clientProof, clientProofIssuedAt }`
-- `PAIR_DECISION`（11）：`{ requestId, approved, grantId?, clientDeviceId?, reason? }`
+- `PAIR_DECISION`（11）：`{ requestId, approved, grantId?, clientDeviceId?, agentDeviceId?, agentPublicKey?, agentFingerprint?, reason? }`
 - `GRANT_REVOKED`（12）：`{ grantId, clientDeviceId? }`
 - `GRANT_REVOKED_ACK`（13）：`{ grantId, closedStreams }`
 - `DEVICE_AUTH_CHALLENGE`（14）：`{ requestId, agentId, clientDeviceId }`
@@ -330,3 +363,57 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
 - 控制帧 `JOB_CONTROL_RESULT`（`19`, `streamId = 0`, `Control` 优先）：
   `{ requestId, ok, errorCode?, message?, jobs?, job?, stdout?, stderr?, truncated? }`
 - 中继端点 `POST /v1/jobs`：接收 `{ agentId, action, jobId?, tailBytes?, callerToken?, clientDeviceId?, deviceAuthToken? }`，校验 `agentId` 与 `action`、执行 IP 速率限制并经隧道 RPC `JOB_CONTROL`/`JOB_CONTROL_RESULT` 透传至目标在线 Agent A（严禁记录日志或落盘 `callerToken`/`deviceAuthToken`）；`ok == true` 返回 `200 OK`，错误按语义映射 `400`/`401`/`403`/`404 (job_not_found)`/`429`/`503 (agent_offline)`。
+
+## 10. 阶段 4 统一双端 Ed25519 设备身份与防中继 MITM（`mirror-unified-identity`）
+
+跨语言确定性向量（RFC 8032 Vector 2 Agent 身份）与帧样本固化于 [fixtures/unified_identity.json](fixtures/unified_identity.json)。本阶段彻底移除对称 `agentSecret`（不做向前兼容），实现一机一 Ed25519 身份贯穿调用端、被控端与中继。
+
+### 10.1 隧道挑战-签名规范原文（`/tunnel/v1`）
+
+域隔离规范原文（UTF-8，LF `\n` 分隔，无末尾换行）：
+
+```text
+dotrack-mirror-v1:tunnel-auth
+<agentId>
+<deviceId>
+<publicKey>
+<challengeId>
+<nonce>
+```
+
+- `challengeId` 格式为 `tchl_<24位小写hex>`（12 字节随机），`nonce` 为 32 字节随机无填充 `base64url`（43 字符），TTL 受中继 `heartbeatTimeout` 约束且绑定单条 WebSocket 握手，永不重放。
+- 中继 `agents.json` 升级至 **Schema v2**（仅存 `agentId`、`deviceId`、`keyAlgorithm`、`publicKey`、`fingerprint`、`revoked`、`createdAt`、`updatedAt`、`revokedAt`），严禁出现对称密钥或旧版 v1 兼容分支。
+
+### 10.2 中继只读 HTTP API 设备签名鉴权（`GET /v1/agents`、`GET /v1/agents/{agentId}`）
+
+除 `Authorization: Bearer <MIRROR_RELAY_API_TOKEN>` 外，已注册且未撤销的 Agent 设备可使用 4 个请求头进行 Ed25519 签名鉴权：
+
+- `X-Mirror-Agent-Id: <agentId>`
+- `X-Mirror-Device-Id: <deviceId>`
+- `X-Mirror-Timestamp: <RFC3339 UTC 时间戳>`（中继校验 `|now - timestamp| <= 300s`）
+- `X-Mirror-Signature: <64B Ed25519 签名 base64url>`
+
+域隔离规范原文（`PATH` 不含查询字符串）：
+
+```text
+dotrack-mirror-v1:relay-api
+<METHOD>
+<PATH>
+<agentId>
+<deviceId>
+<timestamp>
+```
+
+### 10.3 配对公钥钉扎与 E2EE 握手防中继 MITM
+
+- **配对钉扎**：`PAIR_DECISION`（`approved=true`）与 `GET /v1/pairings/{requestId}` 返回 `agentDeviceId`、`agentPublicKey`、`agentFingerprint`（中继侧核对须与当前已认证隧道会话的 `deviceId`/`publicKey` 一致，防止伪造）；客户端 `dotrack mirror pair` 校验指纹匹配后将其持久化钉扎到 `<DataDir>/mirror/paired-targets.json`。
+- **E2EE 防 MITM 签名**：`EXEC_STARTED.e2ee` 强制携带 `agentDeviceId`、`agentPublicKey` 与 `signature`（不再接受无签名的 E2EE 握手响应）：
+  ```text
+  dotrack-mirror-v1:e2ee-handshake
+  <requestId>
+  <agentId>
+  <agentDeviceId>
+  <clientEphemeralPublicKey>
+  <agentEphemeralPublicKey>
+  ```
+  Agent 使用本机 Ed25519 私钥签名；客户端必检签名有效，且当 `paired-targets.json` 中存在该 `agentId` 的钉扎公钥时，强制校验 `agentPublicKey` 与 `agentDeviceId` 完全一致，任何不匹配或缺失立即以 `STREAM_RESET("e2ee_handshake_failed")` 拒绝执行。

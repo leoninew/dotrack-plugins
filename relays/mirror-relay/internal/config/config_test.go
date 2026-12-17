@@ -1,6 +1,9 @@
 package config
 
 import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"net/http/httptest"
 	"os"
@@ -9,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
 )
 
 func TestConfigModeValidation(t *testing.T) {
@@ -221,33 +226,51 @@ func TestConfigApplyEnv(t *testing.T) {
 	}
 }
 
-func TestAgentStoreLifecycleSecurityAndTOFU(t *testing.T) {
+func testEd25519Keypair(seedByte byte) (ed25519.PrivateKey, string, string) {
+	seed := bytes.Repeat([]byte{seedByte}, ed25519.SeedSize)
+	priv := ed25519.NewKeyFromSeed(seed)
+	pub := priv.Public().(ed25519.PublicKey)
+	return priv, base64.RawURLEncoding.EncodeToString(pub), v1.PublicKeyFingerprint(pub)
+}
+
+func TestAgentStoreSchemaV2LifecycleTOFUAndSignedAPI(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "agents.json")
+
+	// Legacy schema v1 agents.json must be strictly rejected (no backward compatibility).
+	legacyPath := filepath.Join(dir, "legacy-v1.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"version":1,"agents":{"old-agent":{"agentId":"old-agent","secretHash":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}`), 0o600); err != nil {
+		t.Fatalf("write legacy v1 file: %v", err)
+	}
+	if _, err := OpenAgentStore(legacyPath); !errors.Is(err, ErrUnsupportedStoreVersion) {
+		t.Fatalf("expected ErrUnsupportedStoreVersion for legacy v1 store, got %v", err)
+	}
 
 	store, err := OpenAgentStore(path)
 	if err != nil {
 		t.Fatalf("OpenAgentStore: %v", err)
 	}
 
-	// Add agent and verify only SHA-256 hash is persisted.
-	added, err := store.Add("build-linux-01", "https://relay.example.com")
+	priv1, pub1, fp1 := testEd25519Keypair(0x11)
+	priv2, pub2, fp2 := testEd25519Keypair(0x22)
+	_, pub3, fp3 := testEd25519Keypair(0x33)
+	_, pub4, _ := testEd25519Keypair(0x44)
+
+	// AddKey stores schema v2 record with 0600 permissions on Unix.
+	added, err := store.AddKey("build-linux-01", "dev-linux00000001", pub1)
 	if err != nil {
-		t.Fatalf("Add: %v", err)
+		t.Fatalf("AddKey: %v", err)
 	}
-	if !strings.HasPrefix(added.AgentSecret, "sec_") || len(added.AgentSecret) < MinAgentSecretLen {
-		t.Fatalf("unexpected generated secret format: %q", added.AgentSecret)
+	if added.AgentID != "build-linux-01" || added.DeviceID != "dev-linux00000001" || added.KeyAlgorithm != v1.KeyAlgorithmEd25519 || added.PublicKey != pub1 || added.Fingerprint != fp1 {
+		t.Fatalf("unexpected added record: %+v", added)
 	}
 
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read agents.json: %v", err)
 	}
-	if strings.Contains(string(raw), added.AgentSecret) {
-		t.Fatal("plaintext secret leaked to agents.json")
-	}
-	if !strings.Contains(string(raw), "sha256:") {
-		t.Fatal("expected sha256: digest in agents.json")
+	if !strings.Contains(string(raw), `"version": 2`) || !strings.Contains(string(raw), pub1) || strings.Contains(string(raw), "secretHash") {
+		t.Fatalf("unexpected schema v2 content: %s", string(raw))
 	}
 	if runtime.GOOS != "windows" {
 		info, err := os.Stat(path)
@@ -260,71 +283,95 @@ func TestAgentStoreLifecycleSecurityAndTOFU(t *testing.T) {
 	}
 
 	// Duplicate add fails.
-	if _, err := store.Add("build-linux-01", "https://relay.example.com"); !errors.Is(err, ErrAgentExists) {
+	if _, err := store.AddKey("build-linux-01", "dev-linux00000001", pub1); !errors.Is(err, ErrAgentExists) {
 		t.Fatalf("expected ErrAgentExists, got %v", err)
 	}
 
-	// Auth with right/wrong secrets.
-	if !store.AuthenticateOrRegister("build-linux-01", added.AgentSecret, false, 10) {
-		t.Fatal("expected valid secret to authenticate")
+	// PreCheckKey & AuthenticateOrRegisterKey accept matching key, reject wrong deviceId/publicKey.
+	if err := store.PreCheckKey("build-linux-01", "dev-linux00000001", pub1, false, 10); err != nil {
+		t.Fatalf("PreCheckKey valid failed: %v", err)
 	}
-	if store.AuthenticateOrRegister("build-linux-01", "wrong_secret_value_1234", true, 10) {
-		t.Fatal("expected wrong secret to fail")
+	if err := store.PreCheckKey("build-linux-01", "dev-other00000001", pub1, true, 10); !errors.Is(err, ErrKeyMismatch) {
+		t.Fatalf("expected ErrKeyMismatch for wrong deviceId, got %v", err)
 	}
-
-	// Bearer token verification against active agent secret and api token.
-	if !VerifyBearerToken(added.AgentSecret, "", store) {
-		t.Fatal("expected active agent secret to pass bearer verification")
+	if err := store.PreCheckKey("build-linux-01", "dev-linux00000001", pub2, true, 10); !errors.Is(err, ErrKeyMismatch) {
+		t.Fatalf("expected ErrKeyMismatch for wrong publicKey, got %v", err)
 	}
-	if !VerifyBearerToken("admin-token-xyz", "admin-token-xyz", store) {
-		t.Fatal("expected api token to pass bearer verification")
-	}
-	if VerifyBearerToken("invalid-token", "admin-token-xyz", store) {
-		t.Fatal("expected invalid token to fail bearer verification")
+	if rec, err := store.AuthenticateOrRegisterKey("build-linux-01", "dev-linux00000001", pub1, false, 10); err != nil || rec.Fingerprint != fp1 {
+		t.Fatalf("AuthenticateOrRegisterKey valid failed: rec=%+v err=%v", rec, err)
 	}
 
-	// Rotate invalidates old secret and accepts new secret.
-	rotated, err := store.Rotate("build-linux-01", "https://relay.example.com")
-	if err != nil {
-		t.Fatalf("Rotate: %v", err)
+	// Signed HTTP API verification (+/-300s window, path, deviceId, signature).
+	now := time.Date(2026, 12, 17, 9, 15, 0, 0, time.UTC)
+	tsValid := now.Format(time.RFC3339)
+	msgValid := v1.BuildRelayAPIMessage("GET", "/v1/agents", "build-linux-01", "dev-linux00000001", tsValid)
+	sigValid := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv1, []byte(msgValid)))
+	if !store.VerifySignedAPIRequest("GET", "/v1/agents", "build-linux-01", "dev-linux00000001", tsValid, sigValid, now) {
+		t.Fatal("expected valid signed API request to pass")
 	}
-	if store.AuthenticateOrRegister("build-linux-01", added.AgentSecret, true, 10) {
-		t.Fatal("expected old secret to fail after rotate")
+	if store.VerifySignedAPIRequest("GET", "/v1/agents/build-linux-01", "build-linux-01", "dev-linux00000001", tsValid, sigValid, now) {
+		t.Fatal("expected mismatched path to fail signature check")
 	}
-	if !store.AuthenticateOrRegister("build-linux-01", rotated.AgentSecret, false, 10) {
-		t.Fatal("expected rotated secret to succeed")
+	if store.VerifySignedAPIRequest("GET", "/v1/agents", "build-linux-01", "dev-linux00000001", tsValid, sigValid, now.Add(301*time.Second)) {
+		t.Fatal("expected timestamp outside +300s skew window to fail")
+	}
+	if store.VerifySignedAPIRequest("GET", "/v1/agents", "build-linux-01", "dev-linux00000001", tsValid, sigValid, now.Add(-301*time.Second)) {
+		t.Fatal("expected timestamp outside -300s skew window to fail")
+	}
+	if !VerifyAPIToken("admin-token-xyz", "admin-token-xyz") {
+		t.Fatal("expected matching API token to pass")
+	}
+	if VerifyAPIToken("wrong", "admin-token-xyz") || VerifyAPIToken("anything", "") {
+		t.Fatal("expected invalid or empty API token to fail")
 	}
 
-	// Revoke invalidates agent and prevents TOFU resurrection and rotation.
+	// RotateKey invalidates old key and activates new key.
+	rotated, err := store.RotateKey("build-linux-01", "dev-linux00000002", pub2)
+	if err != nil || rotated.Fingerprint != fp2 || rotated.DeviceID != "dev-linux00000002" {
+		t.Fatalf("RotateKey failed: rec=%+v err=%v", rotated, err)
+	}
+	if _, err := store.AuthenticateOrRegisterKey("build-linux-01", "dev-linux00000001", pub1, true, 10); !errors.Is(err, ErrKeyMismatch) {
+		t.Fatalf("expected old key to fail after rotate, got %v", err)
+	}
+	if _, err := store.AuthenticateOrRegisterKey("build-linux-01", "dev-linux00000002", pub2, false, 10); err != nil {
+		t.Fatalf("expected rotated key to authenticate, got %v", err)
+	}
+	// Old signature fails, new signature succeeds.
+	if store.VerifySignedAPIRequest("GET", "/v1/agents", "build-linux-01", "dev-linux00000001", tsValid, sigValid, now) {
+		t.Fatal("expected old key API signature to fail after rotate")
+	}
+	msgRotated := v1.BuildRelayAPIMessage("GET", "/v1/agents", "build-linux-01", "dev-linux00000002", tsValid)
+	sigRotated := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv2, []byte(msgRotated)))
+	if !store.VerifySignedAPIRequest("GET", "/v1/agents", "build-linux-01", "dev-linux00000002", tsValid, sigRotated, now) {
+		t.Fatal("expected rotated key API signature to succeed")
+	}
+
+	// Revoke invalidates agent, rejects signed API, prevents TOFU resurrection and rotation.
 	if err := store.Revoke("build-linux-01"); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
-	if store.AuthenticateOrRegister("build-linux-01", rotated.AgentSecret, true, 10) {
-		t.Fatal("expected revoked agent to be rejected")
+	if err := store.PreCheckKey("build-linux-01", "dev-linux00000002", pub2, true, 10); !errors.Is(err, ErrAgentRevoked) {
+		t.Fatalf("expected ErrAgentRevoked on PreCheckKey, got %v", err)
 	}
-	if store.AuthenticateOrRegister("build-linux-01", "brand_new_secret_long_enough_1234", true, 10) {
-		t.Fatal("revoked agent must never be resurrected by auto-register")
+	if _, err := store.AuthenticateOrRegisterKey("build-linux-01", "dev-brandnew00001", pub3, true, 10); !errors.Is(err, ErrAgentRevoked) {
+		t.Fatalf("revoked agent must never be resurrected by TOFU, got %v", err)
 	}
-	if VerifyBearerToken(rotated.AgentSecret, "", store) {
-		t.Fatal("revoked agent secret must fail bearer verification")
+	if store.VerifySignedAPIRequest("GET", "/v1/agents", "build-linux-01", "dev-linux00000002", tsValid, sigRotated, now) {
+		t.Fatal("revoked agent must fail signed API verification")
 	}
-	if _, err := store.Rotate("build-linux-01", "https://relay.example.com"); !errors.Is(err, ErrAgentRevoked) {
-		t.Fatalf("expected ErrAgentRevoked on rotate, got %v", err)
+	if _, err := store.RotateKey("build-linux-01", "dev-linux00000003", pub3); !errors.Is(err, ErrAgentRevoked) {
+		t.Fatalf("expected ErrAgentRevoked on RotateKey, got %v", err)
 	}
 
-	// TOFU auto-register rules: disabled, short secret, max-agents cap.
-	if store.AuthenticateOrRegister("tofu-agent-01", "sec_valid_tofu_secret_1234", false, 10) {
-		t.Fatal("expected auto-register=false to reject unknown agent")
+	// TOFU auto-register rules: disabled, max-agents cap.
+	if err := store.PreCheckKey("tofu-agent-01", "dev-tofu000000001", pub3, false, 10); !errors.Is(err, ErrAutoRegisterDisabled) {
+		t.Fatalf("expected ErrAutoRegisterDisabled, got %v", err)
 	}
-	if store.AuthenticateOrRegister("tofu-agent-01", "short_secret", true, 10) {
-		t.Fatal("expected short secret (<16) to be rejected by TOFU")
+	if rec, err := store.AuthenticateOrRegisterKey("tofu-agent-01", "dev-tofu000000001", pub3, true, 1); err != nil || rec.Fingerprint != fp3 {
+		t.Fatalf("expected TOFU to succeed when active agents (0) < maxAgents (1): rec=%+v err=%v", rec, err)
 	}
-	if !store.AuthenticateOrRegister("tofu-agent-01", "sec_valid_tofu_secret_1234", true, 1) {
-		t.Fatal("expected TOFU to succeed when active agents (0) < maxAgents (1)")
-	}
-	// MaxAgents=1 now reached (revoked build-linux-01 does not count as active, tofu-agent-01 does).
-	if store.AuthenticateOrRegister("tofu-agent-02", "sec_second_tofu_secret_5678", true, 1) {
-		t.Fatal("expected TOFU to fail when maxAgents limit is reached")
+	if err := store.PreCheckKey("tofu-agent-02", "dev-tofu000000002", pub4, true, 1); !errors.Is(err, ErrMaxAgentsReached) {
+		t.Fatalf("expected ErrMaxAgentsReached when maxAgents=1 reached, got %v", err)
 	}
 
 	// Reload from disk verifies persistence.
@@ -332,14 +379,16 @@ func TestAgentStoreLifecycleSecurityAndTOFU(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload OpenAgentStore: %v", err)
 	}
-	if !reloaded.AuthenticateOrRegister("tofu-agent-01", "sec_valid_tofu_secret_1234", false, 10) {
-		t.Fatal("expected reloaded store to authenticate TOFU-registered agent")
+	if _, err := reloaded.AuthenticateOrRegisterKey("tofu-agent-01", "dev-tofu000000001", pub3, false, 10); err != nil {
+		t.Fatalf("expected reloaded store to authenticate TOFU agent: %v", err)
 	}
 	if reloaded.HasActiveAgent("build-linux-01") {
 		t.Fatal("expected revoked agent to stay revoked after reload")
 	}
 	list := reloaded.List()
-	if len(list) != 2 || list[0].AgentID != "build-linux-01" || list[0].Status != "revoked" || list[1].AgentID != "tofu-agent-01" || list[1].Status != "active" {
+	if len(list) != 2 ||
+		list[0].AgentID != "build-linux-01" || list[0].Status != "revoked" || list[0].Fingerprint != fp2 ||
+		list[1].AgentID != "tofu-agent-01" || list[1].Status != "active" || list[1].DeviceID != "dev-tofu000000001" || list[1].Fingerprint != fp3 {
 		t.Fatalf("unexpected agent list: %+v", list)
 	}
 }

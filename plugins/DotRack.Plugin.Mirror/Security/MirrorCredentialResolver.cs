@@ -65,44 +65,15 @@ public sealed class MirrorCredentialResolver
     }
 
     /// <summary>
-    /// Resolves the bearer token used to call <c>GET /v1/agents</c>:
-    /// explicit override -&gt; <see cref="MirrorSecretKind.RelayApiToken"/> -&gt; <see cref="MirrorSecretKind.AgentSecret"/>
-    /// (including falling back to the first stored <c>agent-secret:&lt;id&gt;</c> if no default exists).
+    /// Resolves the optional global bearer token used to call relay management endpoints:
+    /// explicit override -&gt; <see cref="MirrorSecretKind.RelayApiToken"/>.
+    /// When empty, callers fall back to Stage 4 Ed25519 device request signing.
     /// </summary>
     public ResolvedSecret ResolveRelayHttpBearerToken(
         ISecretStore secretStore,
-        string? agentId = null,
         string? explicitApiToken = null)
     {
         ArgumentNullException.ThrowIfNull(secretStore);
-
-        var apiToken = Resolve(secretStore, MirrorSecretKind.RelayApiToken, explicitOverride: explicitApiToken);
-        if (apiToken.HasValue)
-        {
-            return apiToken;
-        }
-
-        var agentSecret = Resolve(secretStore, MirrorSecretKind.AgentSecret, agentId: agentId);
-        if (agentSecret.HasValue)
-        {
-            return agentSecret;
-        }
-
-        // Fall back to any stored node-scoped agent-secret:<id> so operators who only configured
-        // per-agent secrets can still list targets without re-specifying --agent-id.
-        var keys = secretStore.ListKeys(MirrorProtocolConstants.SecretStoreScope);
-        foreach (var key in keys)
-        {
-            if (key.StartsWith($"{MirrorSecretKeys.DefaultAgentSecretKey}:", StringComparison.Ordinal))
-            {
-                var value = secretStore.TryGetSecret(MirrorProtocolConstants.SecretStoreScope, key);
-                if (!string.IsNullOrEmpty(value))
-                {
-                    return new ResolvedSecret(value, SecretSource.SecretStoreAgent, key);
-                }
-            }
-        }
-
-        return ResolvedSecret.Empty;
+        return Resolve(secretStore, MirrorSecretKind.RelayApiToken, explicitOverride: explicitApiToken);
     }
 }

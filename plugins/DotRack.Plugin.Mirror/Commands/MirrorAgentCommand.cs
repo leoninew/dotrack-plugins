@@ -1,6 +1,8 @@
 using DotRack.Abstractions.Commands;
+using DotRack.Abstractions.Security;
 using DotRack.Plugin.Mirror.Agent;
 using DotRack.Plugin.Mirror.Configuration;
+using DotRack.Plugin.Mirror.Device;
 using DotRack.Plugin.Mirror.Policy;
 using DotRack.Plugin.Mirror.Protocol;
 using DotRack.Plugin.Mirror.Security;
@@ -9,13 +11,15 @@ using Microsoft.Extensions.DependencyInjection;
 namespace DotRack.Plugin.Mirror.Commands;
 
 /// <summary>
-/// Connects outbound to <c>mirror-relay</c> (<c>/tunnel/v1</c>) and executes authorized remote CLI commands.
+/// Connects outbound to <c>mirror-relay</c> (<c>/tunnel/v1</c>) using the host's unified Ed25519 device identity
+/// and executes authorized remote CLI commands.
 /// </summary>
 [Command("agent", Description = "Run a mirror agent connected outbound to mirror-relay to serve remote CLI executions.")]
 public sealed class MirrorAgentCommand : CommandBase<MirrorRootCommand>
 {
     private readonly MirrorAgentRunner _agentRunner;
     private readonly MirrorCredentialResolver _credentialResolver;
+    private readonly DeviceIdentityStore _identityStore;
     private readonly ToolCapabilityProber _capabilityProber;
 
     /// <summary>
@@ -25,28 +29,30 @@ public sealed class MirrorAgentCommand : CommandBase<MirrorRootCommand>
     public MirrorAgentCommand(
         MirrorAgentRunner agentRunner,
         MirrorCredentialResolver credentialResolver,
+        DeviceIdentityStore identityStore,
         ToolCapabilityProber capabilityProber)
     {
         _agentRunner = agentRunner ?? throw new ArgumentNullException(nameof(agentRunner));
         _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
+        _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
         _capabilityProber = capabilityProber ?? throw new ArgumentNullException(nameof(capabilityProber));
     }
 
     /// <summary>
-    /// Convenience constructor using the default <see cref="ToolCapabilityProber"/>.
+    /// Convenience constructor using default device store and capability prober.
     /// </summary>
     public MirrorAgentCommand(
         MirrorAgentRunner agentRunner,
         MirrorCredentialResolver credentialResolver)
-        : this(agentRunner, credentialResolver, new ToolCapabilityProber())
+        : this(agentRunner, credentialResolver, new DeviceIdentityStore(), new ToolCapabilityProber())
     {
     }
 
     [Option("-r|--relay", Description = "Relay base URL (overrides mirror:relayUrl).")]
     public string? Relay { get; set; }
 
-    [Option("-a|--agent-id", Description = "Unique agent identifier matching ^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$.", Required = true)]
-    public string AgentId { get; set; } = string.Empty;
+    [Option("-a|--agent-id", Description = "Optional agent identifier matching ^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$ (defaults to sanitized hostname).")]
+    public string? AgentId { get; set; }
 
     [Option("--workdir", Description = "Default working directory for executed commands (defaults to current directory).")]
     public string? WorkDir { get; set; }
@@ -68,6 +74,9 @@ public sealed class MirrorAgentCommand : CommandBase<MirrorRootCommand>
 
     [Option("--allow-no-caller-token", Description = "Explicitly allow anonymous remote executions without callerToken or device auth (forbidden in --auth-mode device).")]
     public bool AllowNoCallerToken { get; set; }
+
+    [Option("--allow-cleartext-fallback", Description = "Allow 0600 file fallback on headless Unix environments without a keyring when initializing device identity.")]
+    public bool AllowCleartextFallback { get; set; }
 
     [Option("--policy-file", Description = "Optional JSON file configuring Stage 3 execution policy (allowedCommands, deniedCommands, allowedCwds, devicePolicies).")]
     public string? PolicyFile { get; set; }
@@ -103,7 +112,9 @@ public sealed class MirrorAgentCommand : CommandBase<MirrorRootCommand>
 
         var settings = MirrorSettings.FromConfiguration(context.Configuration);
         var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror agent");
-        var validatedAgentId = AgentIdValidator.ValidateOrThrow(AgentId, "mirror agent", "--agent-id");
+        var validatedAgentId = string.IsNullOrWhiteSpace(AgentId)
+            ? AgentIdValidator.ResolveDefaultFromHostname()
+            : AgentIdValidator.ValidateOrThrow(AgentId, "mirror agent", "--agent-id");
 
         if (MaxConcurrent <= 0)
         {
@@ -144,14 +155,6 @@ public sealed class MirrorAgentCommand : CommandBase<MirrorRootCommand>
                 "--allow-no-caller-token");
         }
 
-        var agentSecret = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.AgentSecret, validatedAgentId);
-        if (!agentSecret.HasValue)
-        {
-            throw new CommandUsageException(
-                $"Agent secret is required for '{validatedAgentId}'. Store one with 'dotrack mirror auth set agent-secret --agent-id {validatedAgentId} --token-stdin' or set {MirrorSecretKeys.EnvAgentSecret}.",
-                "mirror agent");
-        }
-
         var callerToken = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.CallerToken, validatedAgentId);
         if (authMode == MirrorAuthMode.Token && !AllowNoCallerToken && !callerToken.HasValue)
         {
@@ -159,6 +162,36 @@ public sealed class MirrorAgentCommand : CommandBase<MirrorRootCommand>
                 $"Caller token is required by default (fail-closed) in --auth-mode token for '{validatedAgentId}'. Store one with 'dotrack mirror auth set caller-token --agent-id {validatedAgentId} --token-stdin', set {MirrorSecretKeys.EnvCallerToken}, or pass --allow-no-caller-token explicitly.",
                 "mirror agent",
                 "--allow-no-caller-token");
+        }
+
+        var allowFallback = AllowCleartextFallback || settings.AllowCleartextSecretFallback;
+        DeviceInitResult initResult;
+        try
+        {
+            initResult = _identityStore.EnsureInitialized(
+                context.Paths.DataDirectory,
+                context.Secrets,
+                new DeviceInitOptions
+                {
+                    AllowCleartextFallback = allowFallback,
+                });
+        }
+        catch (SecretStoreException ex)
+        {
+            var hint = allowFallback
+                ? string.Empty
+                : " Pass --allow-cleartext-fallback or set mirror:allowCleartextSecretFallback=true on headless Unix hosts without a keyring.";
+            context.Output.WriteError($"[mirror:secret_store_error] {ex.Message}{hint}");
+            return ExitCodes.RuntimeError;
+        }
+
+        var agentIdentity = initResult.Identity;
+        var agentPrivateKeySeed = _identityStore.TryGetPrivateKeySeed(context.Secrets);
+        if (string.IsNullOrEmpty(agentPrivateKeySeed))
+        {
+            context.Output.WriteError(
+                $"[mirror:{MirrorErrorCodes.InvalidDeviceAuth}] Local device private key is missing from ISecretStore. Run 'dotrack mirror device init --force'.");
+            return MirrorProtocolConstants.ExitCodeTransportError;
         }
 
         var basePolicy = string.IsNullOrWhiteSpace(PolicyFile)
@@ -182,7 +215,10 @@ public sealed class MirrorAgentCommand : CommandBase<MirrorRootCommand>
         {
             RelayBaseUri = relayBaseUri,
             AgentId = validatedAgentId,
-            AgentSecret = agentSecret.Value!,
+            AgentDeviceId = agentIdentity.DeviceId,
+            AgentPublicKey = agentIdentity.PublicKey,
+            AgentFingerprint = agentIdentity.Fingerprint,
+            AgentPrivateKeySeed = agentPrivateKeySeed,
             WorkDir = resolvedWorkDir,
             ExpectedCallerToken = authMode == MirrorAuthMode.Device ? null : callerToken.Value,
             AllowNoCallerToken = AllowNoCallerToken,

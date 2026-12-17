@@ -41,6 +41,30 @@ public static class MirrorProtocolConstants
     /// <summary>HTTP header name carrying the pairing claim secret on <c>GET /v1/pairings/{requestId}</c>.</summary>
     public const string ClaimSecretHeader = "X-Mirror-Claim-Secret";
 
+    /// <summary>HTTP header carrying the signing agent ID for Ed25519-authenticated relay API calls.</summary>
+    public const string RelayApiAgentIdHeader = "X-Mirror-Agent-Id";
+
+    /// <summary>HTTP header carrying the signing device ID for Ed25519-authenticated relay API calls.</summary>
+    public const string RelayApiDeviceIdHeader = "X-Mirror-Device-Id";
+
+    /// <summary>HTTP header carrying the RFC3339 UTC timestamp for Ed25519-authenticated relay API calls.</summary>
+    public const string RelayApiTimestampHeader = "X-Mirror-Timestamp";
+
+    /// <summary>HTTP header carrying the base64url Ed25519 signature for relay API calls.</summary>
+    public const string RelayApiSignatureHeader = "X-Mirror-Signature";
+
+    /// <summary>Domain-separation prefix for Stage 4 Ed25519 tunnel challenge-response authentication.</summary>
+    public const string TunnelAuthPrefix = "dotrack-mirror-v1:tunnel-auth";
+
+    /// <summary>Domain-separation prefix for Stage 4 Ed25519 signed relay HTTP API requests.</summary>
+    public const string RelayApiPrefix = "dotrack-mirror-v1:relay-api";
+
+    /// <summary>Domain-separation prefix for Stage 4 Ed25519 anti-MITM E2EE handshake signing.</summary>
+    public const string E2eeHandshakePrefix = "dotrack-mirror-v1:e2ee-handshake";
+
+    /// <summary>Current relay agent store schema version (Ed25519 public-key only).</summary>
+    public const int AgentStoreSchemaVersion = 2;
+
     /// <summary>Canonical key algorithm identifier for RFC 8032 Ed25519 device keys.</summary>
     public const string DeviceKeyAlgorithmEd25519 = "ed25519";
 

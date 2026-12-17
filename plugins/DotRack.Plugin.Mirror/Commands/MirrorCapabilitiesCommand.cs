@@ -1,9 +1,11 @@
 using DotRack.Abstractions.Commands;
 using DotRack.Abstractions.Output;
 using DotRack.Plugin.Mirror.Configuration;
+using DotRack.Plugin.Mirror.Device;
 using DotRack.Plugin.Mirror.Protocol;
 using DotRack.Plugin.Mirror.Relay;
 using DotRack.Plugin.Mirror.Security;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DotRack.Plugin.Mirror.Commands;
 
@@ -15,12 +17,35 @@ namespace DotRack.Plugin.Mirror.Commands;
     "capabilities",
     Aliases = ["caps"],
     Description = "Inspect declared policy mode, tags, E2EE support, and exposed tools of online mirror agents.")]
-public sealed class MirrorCapabilitiesCommand(
-    IRelayHttpClient relayHttpClient,
-    MirrorCredentialResolver credentialResolver) : CommandBase<MirrorRootCommand>
+public sealed class MirrorCapabilitiesCommand : CommandBase<MirrorRootCommand>
 {
-    private readonly IRelayHttpClient _relayHttpClient = relayHttpClient ?? throw new ArgumentNullException(nameof(relayHttpClient));
-    private readonly MirrorCredentialResolver _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
+    private readonly IRelayHttpClient _relayHttpClient;
+    private readonly MirrorCredentialResolver _credentialResolver;
+    private readonly DeviceIdentityStore _identityStore;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MirrorCapabilitiesCommand"/> class for DI activation.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public MirrorCapabilitiesCommand(
+        IRelayHttpClient relayHttpClient,
+        MirrorCredentialResolver credentialResolver,
+        DeviceIdentityStore identityStore)
+    {
+        _relayHttpClient = relayHttpClient ?? throw new ArgumentNullException(nameof(relayHttpClient));
+        _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
+        _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
+    }
+
+    /// <summary>
+    /// Convenience constructor using the default <see cref="DeviceIdentityStore"/>.
+    /// </summary>
+    public MirrorCapabilitiesCommand(
+        IRelayHttpClient relayHttpClient,
+        MirrorCredentialResolver credentialResolver)
+        : this(relayHttpClient, credentialResolver, new DeviceIdentityStore())
+    {
+    }
 
     [Argument(0, "target", Description = "Optional target agent ID to query directly via GET /v1/agents/{agentId}.", Required = false)]
     public string? TargetArgument { get; set; }
@@ -33,6 +58,9 @@ public sealed class MirrorCapabilitiesCommand(
 
     [Option("--api-token", Description = "Explicit bearer token for relay HTTP API (overrides env and ISecretStore).")]
     public string? ApiToken { get; set; }
+
+    [Option("-a|--agent-id", Description = "Optional agent ID used when signing requests with local Ed25519 device identity (defaults to sanitized hostname).")]
+    public string? AgentId { get; set; }
 
     [Option("--tag", Description = "Optional tag filter when querying all online agents.")]
     public string? Tag { get; set; }
@@ -60,8 +88,21 @@ public sealed class MirrorCapabilitiesCommand(
 
         var bearer = _credentialResolver.ResolveRelayHttpBearerToken(
             context.Secrets,
-            agentId: validatedTarget ?? settings.DefaultTarget,
             explicitApiToken: ApiToken);
+
+        RelayApiDeviceAuth? deviceAuth = null;
+        if (!bearer.HasValue)
+        {
+            var localIdentity = _identityStore.TryGet(context.Paths.DataDirectory);
+            var localSeed = _identityStore.TryGetPrivateKeySeed(context.Secrets);
+            if (localIdentity is not null && !string.IsNullOrEmpty(localSeed))
+            {
+                var signingAgentId = !string.IsNullOrWhiteSpace(AgentId)
+                    ? AgentIdValidator.ValidateOrThrow(AgentId, "mirror capabilities", "--agent-id")
+                    : AgentIdValidator.ResolveDefaultFromHostname();
+                deviceAuth = new RelayApiDeviceAuth(signingAgentId, localIdentity.DeviceId, localSeed);
+            }
+        }
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(TimeoutSeconds));
@@ -71,7 +112,7 @@ public sealed class MirrorCapabilitiesCommand(
             if (validatedTarget is not null)
             {
                 var detail = await _relayHttpClient
-                    .GetAgentAsync(relayBaseUri, validatedTarget, bearer.Value, timeoutCts.Token)
+                    .GetAgentAsync(relayBaseUri, validatedTarget, bearer.Value, deviceAuth, timeoutCts.Token)
                     .ConfigureAwait(false);
 
                 if (context.Format == OutputFormat.Json)
@@ -92,7 +133,7 @@ public sealed class MirrorCapabilitiesCommand(
             }
 
             var list = await _relayHttpClient
-                .GetAgentsAsync(relayBaseUri, bearer.Value, Tag, timeoutCts.Token)
+                .GetAgentsAsync(relayBaseUri, bearer.Value, Tag, deviceAuth, timeoutCts.Token)
                 .ConfigureAwait(false);
 
             var agents = list.Agents ?? [];
@@ -145,6 +186,11 @@ public sealed class MirrorCapabilitiesCommand(
     private static void WriteAgentCapabilitiesText(ICommandContext context, RelayAgentInfo agent)
     {
         context.Output.WriteResultLine($"Agent: {agent.AgentId} ({agent.Os}/{agent.Arch}, host={agent.Hostname}, version={agent.AgentVersion})");
+        if (!string.IsNullOrWhiteSpace(agent.DeviceId) || !string.IsNullOrWhiteSpace(agent.Fingerprint))
+        {
+            context.Output.WriteResultLine($"Identity: deviceId={agent.DeviceId ?? "(unknown)"}, fingerprint={agent.Fingerprint ?? "(unknown)"}");
+        }
+
         if (agent.Tags is { Count: > 0 })
         {
             context.Output.WriteResultLine($"Tags: {string.Join(", ", agent.Tags)}");

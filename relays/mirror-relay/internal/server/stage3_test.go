@@ -18,27 +18,20 @@ import (
 )
 
 func TestAgentsCapabilitiesTagFilteringAndDetailEndpoint(t *testing.T) {
-	const (
-		apiToken = "tok_stage3_admin_api_01234567"
-		secGPU   = "sec_gpu_agent_secret_01234567"
-		secWin   = "sec_win_agent_secret_01234567"
-	)
+	const apiToken = "tok_stage3_admin_api_01234567"
+	gpuAgent := makeAgentIdentity("agent-gpu", "dev-gpu0000000001", 0x61)
+	winAgent := makeAgentIdentity("agent-win", "dev-win0000000002", 0x62)
 
 	_, _, ts := newTestRelay(t, func(c *config.Config) {
 		c.APIToken = apiToken
-	}, map[string]string{
-		"agent-gpu": secGPU,
-		"agent-win": secWin,
-	})
+	}, gpuAgent.record(), winAgent.record())
 
-	gpuConn, _ := connectMockAgent(t, ts, v1.AuthHelloPayload{
-		AgentID:         "agent-gpu",
-		AgentSecret:     secGPU,
+	gpuConn, _ := connectMockAgent(t, ts, gpuAgent, v1.AuthHelloPayload{
 		OS:              "linux",
 		Arch:            "amd64",
 		Hostname:        "gpu-node-01",
 		WorkDir:         "/workspace",
-		AgentVersion:    "0.3.0",
+		AgentVersion:    "0.4.0",
 		ProtocolVersion: 1,
 		Tags:            []string{"linux", "gpu", "dotnet"},
 		Capabilities: &v1.AgentCapabilitiesPayload{
@@ -56,9 +49,7 @@ func TestAgentsCapabilitiesTagFilteringAndDetailEndpoint(t *testing.T) {
 	})
 	defer gpuConn.CloseNow()
 
-	winConn, _ := connectMockAgent(t, ts, v1.AuthHelloPayload{
-		AgentID:         "agent-win",
-		AgentSecret:     secWin,
+	winConn, _ := connectMockAgent(t, ts, winAgent, v1.AuthHelloPayload{
 		OS:              "windows",
 		Arch:            "amd64",
 		Hostname:        "win-box-02",
@@ -158,16 +149,14 @@ func TestJobControlEndpointErrorMappingsRateLimitAndZeroTokenLeak(t *testing.T) 
 
 	const (
 		agentID         = "build-jobs-01"
-		agentSecret     = "sec_jobs_agent_secret_1234567"
 		callerToken     = "tok_jobs_secret_never_log_11111"
 		deviceAuthToken = "mdt_jobs_secret_never_log_22222"
 	)
+	jobsAgent := makeAgentIdentity(agentID, "dev-jobs000000001", 0x63)
 
 	_, _, ts := newTestRelay(t, func(c *config.Config) {
 		c.PairRateLimitPerMinute = 9
-	}, map[string]string{
-		agentID: agentSecret,
-	})
+	}, jobsAgent.record())
 
 	postJob := func(body any) *http.Response {
 		raw, _ := json.Marshal(body)
@@ -202,9 +191,7 @@ func TestJobControlEndpointErrorMappingsRateLimitAndZeroTokenLeak(t *testing.T) 
 	}
 
 	// Connect mock agent answering FrameJobControl.
-	agentConn, _ := connectMockAgent(t, ts, v1.AuthHelloPayload{
-		AgentID:         agentID,
-		AgentSecret:     agentSecret,
+	agentConn, _ := connectMockAgent(t, ts, jobsAgent, v1.AuthHelloPayload{
 		ProtocolVersion: 1,
 	})
 	defer agentConn.CloseNow()
@@ -340,18 +327,12 @@ func TestJobControlEndpointErrorMappingsRateLimitAndZeroTokenLeak(t *testing.T) 
 }
 
 func TestExecEncryptedFramesOpaquePassthrough(t *testing.T) {
-	const (
-		agentID     = "build-e2ee-01"
-		agentSecret = "sec_e2ee_agent_secret_1234567"
-	)
+	const agentID = "build-e2ee-01"
+	e2eeAgent := makeAgentIdentity(agentID, "dev-e2ee000000001", 0x64)
 
-	_, _, ts := newTestRelay(t, nil, map[string]string{
-		agentID: agentSecret,
-	})
+	_, _, ts := newTestRelay(t, nil, e2eeAgent.record())
 
-	agentConn, _ := connectMockAgent(t, ts, v1.AuthHelloPayload{
-		AgentID:         agentID,
-		AgentSecret:     agentSecret,
+	agentConn, _ := connectMockAgent(t, ts, e2eeAgent, v1.AuthHelloPayload{
 		ProtocolVersion: 1,
 	})
 	defer agentConn.CloseNow()
@@ -391,6 +372,9 @@ func TestExecEncryptedFramesOpaquePassthrough(t *testing.T) {
 			E2EE: &v1.E2EEHandshakePayload{
 				Algorithm:          v1.E2EEAlgorithmX25519AES256GCM,
 				EphemeralPublicKey: agentPub,
+				AgentDeviceID:      e2eeAgent.DeviceID,
+				AgentPublicKey:     e2eeAgent.PublicKey,
+				Signature:          "T75nUxT3VUAp544elKPT2KyL5WSlKxDAGZ6akoNLfqQZB1LPPluN0ojxQbzbCsWUezJ6L02UvLBzhE8RaN8NAQ",
 			},
 		})
 		_ = agentConn.Write(ctx, websocket.MessageBinary, started)
@@ -442,8 +426,11 @@ func TestExecEncryptedFramesOpaquePassthrough(t *testing.T) {
 	}
 	fStarted, _ := v1.DecodeFrame(rawStarted)
 	startedPayload, _ := v1.DecodeJSONPayload[v1.ExecStartedPayload](fStarted)
-	if startedPayload.E2EE == nil || startedPayload.E2EE.EphemeralPublicKey != agentPub {
-		t.Fatalf("E2EE handshake not preserved on EXEC_STARTED: %+v", startedPayload)
+	if startedPayload.E2EE == nil || startedPayload.E2EE.EphemeralPublicKey != agentPub ||
+		startedPayload.E2EE.AgentDeviceID != e2eeAgent.DeviceID ||
+		startedPayload.E2EE.AgentPublicKey != e2eeAgent.PublicKey ||
+		startedPayload.E2EE.Signature == "" {
+		t.Fatalf("E2EE signed handshake not preserved on EXEC_STARTED: %+v", startedPayload)
 	}
 
 	stdinFrame, _ := v1.EncodeFrame(v1.FrameStdinData, 1, v1.FlagBinary|v1.FlagFin|v1.FlagEncrypted, opaqueStdinCipher)
