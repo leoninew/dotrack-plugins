@@ -1,0 +1,42 @@
+# China mainland accelerated Dockerfile for mirror-relay
+# Build context: relays/mirror-relay
+# Example:
+#   docker build --build-arg VERSION=0.1.0 \
+#     -f relays/mirror-relay/Dockerfile.cn relays/mirror-relay
+
+FROM docker.m.daocloud.io/library/golang:1.25-alpine AS builder
+WORKDIR /src/mirror-relay
+
+ARG VERSION=0.1.0
+ARG COMMIT=none
+ARG BUILD_DATE=unknown
+
+ENV GOPROXY=https://goproxy.cn,direct
+
+COPY go.mod go.sum ./
+RUN --mount=type=cache,id=go-mod-cache,target=/go/pkg/mod \
+    go mod download
+
+COPY . ./
+RUN --mount=type=cache,id=go-mod-cache,target=/go/pkg/mod \
+    --mount=type=cache,id=go-build-cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux \
+    go build -trimpath \
+    -ldflags="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildDate=${BUILD_DATE}" \
+    -o /out/mirror-relay ./cmd/mirror-relay
+
+FROM docker.m.daocloud.io/library/alpine:3.21 AS runtime
+RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apk/repositories \
+  && apk add --no-cache ca-certificates tzdata \
+  && adduser -D -u 10001 -h /var/lib/mirror-relay relay \
+  && mkdir -p /var/lib/mirror-relay \
+  && chown -R relay:relay /var/lib/mirror-relay
+
+WORKDIR /var/lib/mirror-relay
+COPY --from=builder /out/mirror-relay /usr/local/bin/mirror-relay
+
+USER relay
+EXPOSE 8443
+
+ENTRYPOINT ["/usr/local/bin/mirror-relay"]
+CMD ["serve", "--agents-file", "/var/lib/mirror-relay/agents.json"]
