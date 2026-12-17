@@ -1,14 +1,20 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
-    <PackageId>DotRack.Plugin.Mirror</PackageId>
+    <PackageId>dotrack-mirror-plugin</PackageId>
+    <AssemblyName>DotRack.Plugin.Mirror</AssemblyName>
     <DotRackPluginDisplayName>DotRack Mirror</DotRackPluginDisplayName>
     <DotRackHostApiVersion>0.2</DotRackHostApiVersion>
     <DotRackMinHostVersion>0.0.2</DotRackMinHostVersion>
-    <Description>Cross-network CLI command mirroring plugin for DotRack (mirror agent, exec, relay, targets, ping, auth).</Description>
+    <Description>Cross-network CLI command mirroring plugin for DotRack (mirror agent, exec, pair, trust, device, alias, run, capabilities, jobs, relay, targets, ping, auth).</Description>
     <PackageTags>dotrack;dotrack-plugin;mirror;cli;relay</PackageTags>
-    <RepositoryUrl>https://github.com/leoninew/dotrack-mirror</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/leoninew/dotrack-plugins</RepositoryUrl>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="DotRack.Sdk" />

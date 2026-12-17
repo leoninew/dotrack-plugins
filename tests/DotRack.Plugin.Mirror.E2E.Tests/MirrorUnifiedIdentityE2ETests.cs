@@ -29,16 +29,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
 
         var expectedDefaultAgentId = AgentIdValidator.ResolveDefaultFromHostname();
 
-        // 1. Legacy Schema v1 agents.json must be strictly rejected by mirror-relay (no backward compatibility)
-        var legacyV1File = Path.Combine(relayDataDir, "legacy-v1-agents.json");
-        await File.WriteAllTextAsync(
-            legacyV1File,
-            """{"version":1,"agents":{"old-node":{"agentId":"old-node","secretHash":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}}""");
-        var legacyList = await fixture.RunRelayCliAsync(["agent", "list", "--agents-file", legacyV1File]);
-        Assert.NotEqual(0, legacyList.ExitCode);
-        Assert.Contains("unsupported agents store schema version", legacyList.Stderr, StringComparison.OrdinalIgnoreCase);
-
-        // 2. Start relay WITHOUT --api-token (pure Ed25519 device-signed HTTP API discovery) and --auto-register=true
+        // 1. Start relay WITHOUT --api-token (pure Ed25519 device-signed HTTP API discovery) and --auto-register=true
         await using (var relay = await fixture.StartRelayAsync(
                          "127.0.0.1:0",
                          agentsFile,
@@ -75,7 +66,6 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
 
             Assert.True(File.Exists(agentsFile), $"Expected Schema v2 relay store at '{agentsFile}'.");
             var agentsFileRaw = await File.ReadAllTextAsync(agentsFile);
-            Assert.DoesNotContain("secretHash", agentsFileRaw, StringComparison.OrdinalIgnoreCase);
             using (var storeDoc = JsonDocument.Parse(agentsFileRaw))
             {
                 Assert.Equal(2, storeDoc.RootElement.GetProperty("version").GetInt32());

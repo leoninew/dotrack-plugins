@@ -1,0 +1,198 @@
+name: Release DotRack Mirror Plugin
+
+on:
+  push:
+    tags:
+      - 'dotrack-mirror-plugin-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SemVer package version to pack and verify (e.g. 0.1.0)'
+        required: true
+        type: string
+      publish_nuget:
+        description: 'Push dotrack-mirror-plugin.<version>.nupkg to NuGet.org'
+        required: false
+        default: false
+        type: boolean
+
+# NuGet packages are published exclusively to nuget.org (never attached to GitHub Releases).
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: release-mirror-plugin-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-plugin:
+    name: Build, Test, Pack & Publish NuGet
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and validate plugin release version
+        id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH_NUGET: ${{ inputs.publish_nuget }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+            VERSION="${TAG_NAME#dotrack-mirror-plugin-v}"
+            SHOULD_PUBLISH="true"
+          else
+            VERSION="${INPUT_VERSION#dotrack-mirror-plugin-v}"
+            VERSION="${VERSION#v}"
+            TAG_NAME="dotrack-mirror-plugin-v${VERSION}"
+            SHOULD_PUBLISH="${INPUT_PUBLISH_NUGET}"
+          fi
+
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: invalid SemVer version '${VERSION}'." >&2
+            exit 1
+          fi
+
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag_name=${TAG_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "${GITHUB_OUTPUT}"
+          echo "==> Resolved plugin version: ${VERSION} (tag=${TAG_NAME}, publish_nuget=${SHOULD_PUBLISH})"
+
+      - name: Setup .NET 8 LTS SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Setup .NET 10 LTS SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: relays/mirror-relay/go.mod
+          cache-dependency-path: relays/mirror-relay/go.sum
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Provision DotRack.Host package for cross-process E2E
+        shell: bash
+        env:
+          DOTRACK_SDK_FEED: ${{ vars.DOTRACK_SDK_FEED }}
+        run: |
+          set -euo pipefail
+          HOST_VER="$(sed -n 's/.*<PackageVersion Include="DotRack\.Sdk" Version="\([^"]*\)".*/\1/p' Directory.Packages.props | head -n 1 | tr -d '\r\n ')"
+          HOST_VER="${HOST_VER:-0.0.2}"
+          mkdir -p ./artifacts/dotrack-feed
+          if [[ -n "${DOTRACK_SDK_FEED}" && -d "${DOTRACK_SDK_FEED}" ]]; then
+            cp -f "${DOTRACK_SDK_FEED}"/DotRack.Host.*.nupkg ./artifacts/dotrack-feed/ 2>/dev/null || true
+          fi
+          if ! compgen -G "./artifacts/dotrack-feed/DotRack.Host.*.nupkg" >/dev/null; then
+            HOST_VER_LOWER="$(printf '%s' "${HOST_VER}" | tr '[:upper:]' '[:lower:]')"
+            curl -fsSL "https://api.nuget.org/v3-flatcontainer/dotrack.host/${HOST_VER_LOWER}/dotrack.host.${HOST_VER_LOWER}.nupkg" \
+              -o "./artifacts/dotrack-feed/DotRack.Host.${HOST_VER}.nupkg"
+          fi
+
+      - name: Build and test DotRack.Plugins.sln
+        shell: bash
+        env:
+          DOTRACK_SDK_FEED: ${{ vars.DOTRACK_SDK_FEED }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=(
+            "-p:Version=${RELEASE_VERSION}"
+            "-p:PackageVersion=${RELEASE_VERSION}"
+          )
+          if [[ -n "${DOTRACK_SDK_FEED}" ]]; then
+            EXTRA_ARGS+=("-p:RestoreAdditionalProjectSources=${DOTRACK_SDK_FEED}")
+          fi
+          dotnet build DotRack.Plugins.sln -c Release "${EXTRA_ARGS[@]}"
+          dotnet test DotRack.Plugins.sln -c Release --no-build
+
+      - name: Pack dotrack-mirror-plugin NuGet package
+        shell: bash
+        env:
+          DOTRACK_SDK_FEED: ${{ vars.DOTRACK_SDK_FEED }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p ./artifacts/packages
+          rm -f ./artifacts/packages/*.nupkg ./artifacts/packages/*.snupkg ./artifacts/packages/SHA256SUMS.txt
+
+          EXTRA_ARGS=(
+            "-p:Version=${RELEASE_VERSION}"
+            "-p:PackageVersion=${RELEASE_VERSION}"
+          )
+          if [[ -n "${DOTRACK_SDK_FEED}" ]]; then
+            EXTRA_ARGS+=("-p:RestoreAdditionalProjectSources=${DOTRACK_SDK_FEED}")
+          fi
+
+          dotnet pack plugins/DotRack.Plugin.Mirror/DotRack.Plugin.Mirror.csproj \
+            -c Release \
+            -o ./artifacts/packages \
+            "${EXTRA_ARGS[@]}"
+
+          PKG_FILE="./artifacts/packages/dotrack-mirror-plugin.${RELEASE_VERSION}.nupkg"
+          if [[ ! -f "${PKG_FILE}" ]]; then
+            echo "Error: expected package '${PKG_FILE}' was not produced." >&2
+            ls -la ./artifacts/packages >&2
+            exit 1
+          fi
+
+          (
+            cd ./artifacts/packages
+            sha256sum dotrack-mirror-plugin.*.nupkg > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Archive plugin package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotrack-mirror-plugin-${{ steps.meta.outputs.version }}
+          path: |
+            artifacts/packages/dotrack-mirror-plugin.${{ steps.meta.outputs.version }}.nupkg
+            artifacts/packages/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: NuGet Login (OIDC Trusted Publishing)
+        id: nuget-login
+        if: steps.meta.outputs.should_publish == 'true' && vars.NUGET_USER != ''
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      - name: Push dotrack-mirror-plugin to NuGet.org
+        if: steps.meta.outputs.should_publish == 'true'
+        shell: bash
+        env:
+          NUGET_OIDC_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+          NUGET_SECRET_KEY: ${{ secrets.NUGET_API_KEY }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          API_KEY="${NUGET_OIDC_KEY:-${NUGET_SECRET_KEY:-}}"
+          if [[ -z "${API_KEY}" ]]; then
+            echo "Error: NuGet credentials are not configured." >&2
+            echo "Configure either repository variable NUGET_USER (NuGet OIDC Trusted Publishing) or repository secret NUGET_API_KEY." >&2
+            exit 1
+          fi
+
+          PKG_PATH="./artifacts/packages/dotrack-mirror-plugin.${RELEASE_VERSION}.nupkg"
+          echo "==> Pushing ${PKG_PATH} to NuGet.org..."
+          dotnet nuget push "${PKG_PATH}" \
+            --source https://api.nuget.org/v3/index.json \
+            --api-key "${API_KEY}" \
+            --skip-duplicate

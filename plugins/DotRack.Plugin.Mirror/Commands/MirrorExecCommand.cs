@@ -80,8 +80,11 @@ public sealed class MirrorExecCommand : CommandBase<MirrorRootCommand>
     [Option("--allow-cleartext-fallback", Description = "Allow 0600 file fallback when caching device grant tokens on headless Unix hosts.")]
     public bool AllowCleartextFallback { get; set; }
 
-    [Option("--e2ee", Description = "Encrypt stdin/stdout/stderr end-to-end with X25519 + AES-256-GCM (incompatible with --detach).")]
+    [Option("--e2ee", Description = "Encrypt stdin/stdout/stderr end-to-end with X25519 + AES-256-GCM (incompatible with --detach and --no-e2ee).")]
     public bool E2ee { get; set; }
+
+    [Option("--no-e2ee", Description = "Disable end-to-end encryption for this execution (overrides defaultE2ee from profile/config).")]
+    public bool NoE2ee { get; set; }
 
     [Option("--detach", Description = "Start the remote command as a detached background job and return its jobId immediately (incompatible with --e2ee).")]
     public bool Detach { get; set; }
@@ -96,13 +99,19 @@ public sealed class MirrorExecCommand : CommandBase<MirrorRootCommand>
             throw new CommandUsageException("--timeout cannot be negative.", "mirror exec", "--timeout");
         }
 
+        if (E2ee && NoE2ee)
+        {
+            throw new CommandUsageException("--e2ee and --no-e2ee cannot be used together.", "mirror exec", "--no-e2ee");
+        }
+
         if (E2ee && Detach)
         {
             throw new CommandUsageException("--e2ee and --detach cannot be used together.", "mirror exec", "--detach");
         }
 
         var authMode = MirrorAuthModeParser.Parse(AuthMode, "mirror exec");
-        var settings = MirrorSettings.FromConfiguration(context.Configuration);
+        var settings = MirrorSettings.FromContext(context);
+        var effectiveUseE2ee = E2ee || (!NoE2ee && !Detach && settings.DefaultE2ee);
         var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror exec");
 
         var rawTarget = !string.IsNullOrWhiteSpace(Target) ? Target : settings.DefaultTarget;
@@ -179,7 +188,7 @@ public sealed class MirrorExecCommand : CommandBase<MirrorRootCommand>
             TimeoutSeconds = TimeoutSeconds,
             HasStdin = hasStdin,
             RawMode = Raw,
-            UseE2ee = E2ee,
+            UseE2ee = effectiveUseE2ee,
             PinnedAgentPublicKey = pairedTarget?.AgentPublicKey,
             PinnedAgentDeviceId = pairedTarget?.AgentDeviceId,
             Detach = Detach,

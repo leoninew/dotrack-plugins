@@ -5,6 +5,7 @@ using DotRack.Abstractions.Plugins;
 using DotRack.Plugin.Mirror.Agent;
 using DotRack.Plugin.Mirror.Aliases;
 using DotRack.Plugin.Mirror.Commands;
+using DotRack.Plugin.Mirror.Configuration;
 using DotRack.Plugin.Mirror.Device;
 using DotRack.Plugin.Mirror.Exec;
 using DotRack.Plugin.Mirror.Policy;
@@ -23,12 +24,19 @@ public sealed class MirrorPluginRegistrationTests
     [Fact]
     public void MirrorPlugin_Configure_RegistersExpectedCommandsAndServicesWithoutBuildingProvider()
     {
+        var metadata = typeof(MirrorPlugin).GetCustomAttribute<PluginMetadataAttribute>();
+        Assert.NotNull(metadata);
+        Assert.Equal("dotrack-mirror-plugin", metadata.Id);
+
         var builder = new RecordingPluginBuilder();
         var plugin = new MirrorPlugin();
 
         plugin.Configure(builder);
 
         Assert.Contains(typeof(MirrorRootCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorSetupCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorSetupAgentCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorSetupClientCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorRelayCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorRelayDownloadCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorRelayPathCommand), builder.RegisteredCommands);
@@ -78,8 +86,28 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorExecRunner));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(DeviceIdentityStore));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(TrustedDeviceStore));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorProfileSettingsStore));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorPairingService));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorPingService));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(AliasStore));
+
+        var setupAttr = typeof(MirrorSetupCommand).GetCustomAttribute<CommandAttribute>();
+        Assert.NotNull(setupAttr);
+        Assert.Equal("setup", setupAttr.Name);
+        Assert.Contains("init", setupAttr.Aliases);
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(ToolCapabilityProber));
+
+        // Guard against Microsoft.Extensions.DependencyInjection constructor ambiguity (multiple public constructors of equal max arity).
+        foreach (var cmdType in builder.RegisteredCommands)
+        {
+            var publicCtors = cmdType.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
+            Assert.NotEmpty(publicCtors);
+            var maxArity = publicCtors.Max(static c => c.GetParameters().Length);
+            var maxCtors = publicCtors.Where(c => c.GetParameters().Length == maxArity).ToArray();
+            Assert.True(
+                maxCtors.Length == 1,
+                $"Command '{cmdType.FullName}' has {maxCtors.Length} public constructors with max parameter count {maxArity}, which causes ServiceProvider ambiguity.");
+        }
     }
 
     private sealed class RecordingPluginBuilder : IPluginBuilder

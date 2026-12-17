@@ -12,6 +12,27 @@ public static class MirrorConfigurationKeys
     /// <summary>Default target <c>agentId</c> used by <c>mirror exec</c> and <c>mirror ping</c>.</summary>
     public const string DefaultTarget = "mirror:defaultTarget";
 
+    /// <summary>Default local <c>agentId</c> advertised by <c>mirror agent</c>.</summary>
+    public const string AgentId = "mirror:agentId";
+
+    /// <summary>Default working directory used by <c>mirror agent</c>.</summary>
+    public const string WorkDir = "mirror:workDir";
+
+    /// <summary>Default capability/routing tags advertised by <c>mirror agent</c>.</summary>
+    public const string Tags = "mirror:tags";
+
+    /// <summary>Default exposed tool names probed by <c>mirror agent</c>.</summary>
+    public const string ExposeTools = "mirror:exposeTools";
+
+    /// <summary>Whether <c>mirror agent</c> requires Stage 3 end-to-end encryption by default.</summary>
+    public const string RequireE2ee = "mirror:requireE2ee";
+
+    /// <summary>Whether <c>mirror exec</c> enables Stage 3 end-to-end encryption by default.</summary>
+    public const string DefaultE2ee = "mirror:defaultE2ee";
+
+    /// <summary>Default caller authorization mode (<c>auto</c>, <c>device</c>, or <c>token</c>).</summary>
+    public const string AuthMode = "mirror:authMode";
+
     /// <summary>GitHub repository (<c>owner/repo</c>) hosting <c>mirror-relay</c> release binaries.</summary>
     public const string RelayRepo = "mirror:relayRepo";
 

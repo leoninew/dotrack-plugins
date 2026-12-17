@@ -2,7 +2,7 @@
 
 最后修改时间: 2026-12-17 17:15:00
 
-本规范是 `dotrack-mirror` 中 Go 中继（`relays/mirror-relay`）与 .NET 插件（`plugins/DotRack.Plugin.Mirror`）共同遵守的**跨语言权威线协议契约**。所有常量、帧头编码、载荷结构与边界样本同步固化在 [fixtures/frames.json](fixtures/frames.json)，双方测试套件必须同时读取同一夹具完成双向编解码核验。
+本规范是 `dotrack-plugins` 中 Go 中继（`relays/mirror-relay`）与 .NET 插件（`plugins/DotRack.Plugin.Mirror`，NuGet 包 `dotrack-mirror-plugin`）共同遵守的**跨语言权威线协议契约**。所有常量、帧头编码、载荷结构与边界样本同步固化在 [fixtures/frames.json](fixtures/frames.json)，双方测试套件必须同时读取同一夹具完成双向编解码核验。
 
 ## 1. 传输与二进制帧格式
 
@@ -306,8 +306,8 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
 
 ## 8. 中继多平台产物命名与校验契约
 
-- 默认 GitHub Releases 仓库：`leoninew/dotrack-mirror`
-- 默认下载基址：`https://github.com/<repo>/releases/download/v<version>`
+- 默认 GitHub Releases 仓库：`leoninew/dotrack-plugins`
+- 默认下载基址：`https://github.com/<repo>/releases/download/mirror-relay-v<version>`
 - 资产文件名：`mirror-relay-<version>-<os>-<arch>`（Windows 附加 `.exe`）：
   - `mirror-relay-<version>-linux-amd64`
   - `mirror-relay-<version>-linux-arm64`

@@ -1,0 +1,135 @@
+name: DotRack Plugins CI
+
+on:
+  push:
+    branches: [main, develop, 'ci/**']
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go-relay:
+    name: Go Relay Vet & Race Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: relays/mirror-relay/go.mod
+          cache-dependency-path: relays/mirror-relay/go.sum
+
+      - name: Run go vet and race tests
+        working-directory: relays/mirror-relay
+        shell: bash
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -race -count=1 ./...
+
+  dotnet-plugins:
+    name: .NET Build, Test, E2E & Pack (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 LTS SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Setup .NET 10 LTS SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: relays/mirror-relay/go.mod
+          cache-dependency-path: relays/mirror-relay/go.sum
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet --info
+          go version
+          python3 --version || python --version
+
+      - name: Build DotRack.Plugins.sln (Release, net8.0 + net10.0)
+        shell: bash
+        env:
+          DOTRACK_SDK_FEED: ${{ vars.DOTRACK_SDK_FEED }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [[ -n "${DOTRACK_SDK_FEED}" ]]; then
+            EXTRA_ARGS+=("-p:RestoreAdditionalProjectSources=${DOTRACK_SDK_FEED}")
+          fi
+          dotnet build DotRack.Plugins.sln -c Release ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
+
+      - name: Provision DotRack.Host package for cross-process E2E
+        shell: bash
+        env:
+          DOTRACK_SDK_FEED: ${{ vars.DOTRACK_SDK_FEED }}
+        run: |
+          set -euo pipefail
+          HOST_VER="$(sed -n 's/.*<PackageVersion Include="DotRack\.Sdk" Version="\([^"]*\)".*/\1/p' Directory.Packages.props | head -n 1 | tr -d '\r\n ')"
+          HOST_VER="${HOST_VER:-0.0.2}"
+          mkdir -p ./artifacts/dotrack-feed
+          if [[ -n "${DOTRACK_SDK_FEED}" && -d "${DOTRACK_SDK_FEED}" ]]; then
+            cp -f "${DOTRACK_SDK_FEED}"/DotRack.Host.*.nupkg ./artifacts/dotrack-feed/ 2>/dev/null || true
+          fi
+          if ! compgen -G "./artifacts/dotrack-feed/DotRack.Host.*.nupkg" >/dev/null; then
+            HOST_VER_LOWER="$(printf '%s' "${HOST_VER}" | tr '[:upper:]' '[:lower:]')"
+            curl -fsSL "https://api.nuget.org/v3-flatcontainer/dotrack.host/${HOST_VER_LOWER}/dotrack.host.${HOST_VER_LOWER}.nupkg" \
+              -o "./artifacts/dotrack-feed/DotRack.Host.${HOST_VER}.nupkg"
+          fi
+
+      - name: Run dual-target unit & cross-process E2E tests
+        shell: bash
+        run: dotnet test DotRack.Plugins.sln -c Release --no-build
+
+      - name: Pack plugins (zero-warning verification)
+        shell: bash
+        env:
+          DOTRACK_SDK_FEED: ${{ vars.DOTRACK_SDK_FEED }}
+        run: |
+          set -euo pipefail
+          PACK_ARGS=("--skip-tests" "--output" "./artifacts/packages")
+          if [[ -n "${DOTRACK_SDK_FEED}" ]]; then
+            if [[ -d "${DOTRACK_SDK_FEED}" ]]; then
+              PACK_ARGS+=("--dotrack-feed" "${DOTRACK_SDK_FEED}")
+            else
+              export RestoreAdditionalProjectSources="${DOTRACK_SDK_FEED}"
+            fi
+          fi
+          bash scripts/pack-plugins.sh "${PACK_ARGS[@]}"
+
+      - name: Upload packed plugin artifacts (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotrack-plugins-nupkgs
+          path: |
+            artifacts/packages/*.nupkg
+            artifacts/packages/*.snupkg
+          if-no-files-found: error

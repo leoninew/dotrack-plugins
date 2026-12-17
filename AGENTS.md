@@ -1,16 +1,18 @@
-# DotRack Mirror Repository Agent Instructions
+# DotRack Plugins Repository Agent Instructions
 
 ## 仓库定位与可扩展布局
 
-`dotrack-mirror` 是基于 `DotRack` 平台底座（`v0.0.2+` / `HostApiVersion 0.2`，双 LTS：`net8.0` 与 `net10.0`）的首个正式插件仓库，承载「命令行镜像（`mirror`）」插件及其配套的轻量 Go 多平台中继服务（`mirror-relay`），并按多插件可扩展布局规划目录，支持后续在同一仓库平级扩展更多 DotRack 插件。
+`dotrack-plugins` 是基于 `DotRack` 平台底座（`v0.0.2+` / `HostApiVersion 0.2`，双 LTS：`net8.0` 与 `net10.0`）的官方多插件仓库，首批承载「命令行镜像（`mirror`）」插件（NuGet 包标识 `dotrack-mirror-plugin`）及其配套的轻量 Go 多平台中继服务（`mirror-relay`），并保持平级可扩展目录结构，支持在同一仓库持续新增更多 DotRack 官方插件。
 
-目录规划：
+目录结构（保持原目录不移动）：
+- `.github/workflows/`：CI 与分渠道发布工作流（插件 `.nupkg` 仅推 `nuget.org`，原生中继二进制仅发 GitHub Releases `mirror-relay-v*`）
 - `docs/`：分阶段 SpecFlow 文档（`intent/`、`plan/`、`task/`、`verification/`）与使用运维指南
 - `protocol/mirror-v1/`：跨语言二进制帧协议规范与 JSON/二进制契约测试夹具（Go 中继与 .NET 插件共用）
-- `relays/mirror-relay/`：独立 Go module 中继服务（多平台单二进制 + 多架构 Dockerfile，借鉴 `conflua/gate` 复用隧道架构）
-- `plugins/`：DotRack 插件工程集合（首个插件 `plugins/DotRack.Plugin.Mirror/`，后续新插件平级新增）
+- `relays/mirror-relay/`：独立 Go module 中继服务（`github.com/leoninew/dotrack-plugins/relays/mirror-relay`，多平台单二进制 + 多架构 Dockerfile，借鉴 `conflua/gate` 复用隧道架构）
+- `plugins/`：DotRack 插件工程集合（首个插件 `plugins/DotRack.Plugin.Mirror/`，NuGet `PackageId=dotrack-mirror-plugin`，后续新插件平级新增）
 - `tests/`：.NET 单元测试与 Go 中继 + .NET 插件真实跨进程 E2E 集成测试
-- `scripts/`：多平台中继构建与 SHA-256 生成、插件打包、本地联调验证脚本
+- `scripts/`：多平台中继构建与 SHA-256 生成（`build-relay.sh`）、多插件打包（`pack-plugins.sh`，支持 `--plugin`）
+- `DotRack.Plugins.sln`：多插件根解决方案
 
 ## 架构硬约束
 
@@ -18,14 +20,17 @@
   - 所有插件项目双目标支持 `net8.0;net10.0`，通过 `DotRack.Sdk`（`0.0.2+`）自动打包，严禁引用宿主内部包（`DotRack.Core`/`Plugins`/`Host`）；
   - 严禁在 `IDotRackPlugin.Configure` 阶段调用 `BuildServiceProvider()`；
   - 必须通过 `ICommandContext.Streams`（`ICommandStreams`）访问 `stdin` 及原始二进制 `stdout`/`stderr`，禁止硬编码静态 `Console` 导致不可测试；
-  - 机密凭据（`agentSecret`、`callerToken`、后续设备私钥）严禁明文写入 `config.json`，统一通过 `ICommandContext.Secrets`（`ISecretStore`）或环境变量管理；
+  - 机密凭据（`device-private-key`、`device-grant-token:*`、`callerToken`、`relay-api-token`）严禁明文写入 `config.json` 或插件配置 JSON，统一通过 `ICommandContext.Secrets`（`ISecretStore`）或环境变量管理；
   - 严格遵循 `stdout` 业务输出与 `stderr` 日志/诊断分离，支持 `--output text|json` 与精准退出码传播。
 - **跨语言协议一致性**：Go 中继与 .NET 插件必须共享 `protocol/mirror-v1/fixtures/` 夹具并同时在 `go test` 与 `dotnet test` 中通过双向编解码契约测试。
 - **Go 中继轻量化与安全**：
-  - 最小第三方依赖（参考 `conflua/gate` 仅需 `github.com/coder/websocket`）；
-  - 控制帧（`streamId == 0`：心跳、鉴权、取消）严格抢占数据帧，带单流滑动窗口背压防 OOM，单调 `generation` 替换旧连接；
-  - 中继仅存凭据哈希摘要，公网模式强制 TLS 或 `trusted-proxy`，仅局域网/本地测试允许显式 `--allow-insecure-http`。
-- **分阶段推进**：每阶段使用独立 SpecFlow 文档推进（阶段 1 `mirror-mvp` → 阶段 2 `mirror-device-auth` → 阶段 3 能力增强）。
+  - 最小第三方依赖（仅需 `github.com/coder/websocket`）；
+  - 控制帧（`streamId == 0`：心跳、鉴权、取消、配对、撤销、任务控制）严格抢占数据帧，带单流滑动窗口背压防 OOM，单调 `generation` 替换旧连接；
+  - 中继 `agents.json` Schema v2 仅存 Ed25519 公钥与指纹（不做 v1/对称 `agentSecret` 兼容），公网模式强制 TLS 或 `trusted-proxy`，仅局域网/本地测试允许显式 `--allow-insecure-http`。
+- **分渠道发布契约**：
+  - `.nupkg` 插件包仅发布至 `nuget.org`（Tag `dotrack-mirror-plugin-v*`），严禁附加到 GitHub Releases；
+  - 原生伴生二进制（5 平台 `mirror-relay` + `checksums.txt`）仅发布至 GitHub Releases（Tag `mirror-relay-v*`）。
+- **分阶段推进**：每阶段使用独立 SpecFlow 文档推进并在验收后由用户授权提交/发布。
 
 ## 本地联调说明（`DotRack 0.0.2` 未发布至 NuGet.org 前）
 
@@ -33,7 +38,7 @@
 
 ```bash
 bash ../dotrack/scripts/pack-release.sh --skip-tests --output ./artifacts/dotrack-feed
-dotnet build -c Release -p:RestoreAdditionalProjectSources="$(pwd)/artifacts/dotrack-feed"
+dotnet build DotRack.Plugins.sln -c Release -p:RestoreAdditionalProjectSources="$(pwd)/artifacts/dotrack-feed"
 ```
 
 ## 文档约定

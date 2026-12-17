@@ -1,10 +1,50 @@
 # DotRack Mirror 使用与运维指南
 
-本指南涵盖 `DotRack.Plugin.Mirror`（顶层命令 `dotrack mirror`）与轻量 Go 中继 `mirror-relay` 的本地快速上手、统一双端 Ed25519 设备身份（阶段 4）、零信任设备配对与撤销、策略白名单与能力发现、本地命令映射/垫片、防中继 MITM 的端到端加密（E2EE）、后台异步任务、生产部署、凭据管理、`mirror exec` 用法细节以及构建测试流程。
+本指南涵盖 **`dotrack-mirror-plugin`**（工程 `DotRack.Plugin.Mirror`，顶层命令 `dotrack mirror`）与轻量 Go 中继 `mirror-relay` 的本地快速上手、统一双端 Ed25519 设备身份（阶段 4）、零信任设备配对与撤销、策略白名单与能力发现、本地命令映射/垫片、防中继 MITM 的端到端加密（E2EE）、后台异步任务、生产部署、凭据管理、`mirror exec` 用法细节以及构建测试流程。
 
-## 1. 前置条件
+## 1. 一行安装与前置条件
 
-- 已安装 `DotRack` 宿主（`v0.0.2+` / `HostApiVersion 0.2`，`.NET 8` 或 `.NET 10`）及 `DotRack.Plugin.Mirror` 插件。
+### 1.1 一行安装 `dotrack` 与 `dotrack-mirror-plugin`（免装 `.NET SDK` / `dotnet tool`）
+
+`leoninew/dotrack` 通过 GitHub Releases 分发 6 平台自包含单文件 `dotrack` 二进制，内置完整运行时与 `NuGet.Protocol` 客户端，空白机器只需两条命令即可就绪：
+
+```bash
+# Linux / macOS 一行安装 dotrack（强制校验 checksums.txt SHA-256；可追加 --with dotrack-mirror-plugin 一步装完）
+curl -fsSL https://raw.githubusercontent.com/leoninew/dotrack/main/scripts/install.sh | sh
+
+# Windows PowerShell 一行安装：
+# irm https://raw.githubusercontent.com/leoninew/dotrack/main/scripts/install.ps1 | iex
+
+# 一行安装 mirror 插件（从 nuget.org 拉取并隔离加载）
+dotrack plugin install dotrack-mirror-plugin
+```
+
+### 1.2 一行配置被控机与控制机（`dotrack mirror setup` / `init`）
+
+`dotrack mirror setup`（别名 `init`）会将非机密默认项原子写入插件级多 Profile 设置 `<DataDir>/mirror/profiles/<profile>.json`（绝不写入任何密钥/令牌，且优先级严格低于显式 CLI 选项与 `dotrack config set`）：
+
+```bash
+# 被控机（环境 A）：一行写入中继、目录、标签、强制 E2EE，初始化 Ed25519 身份、探测 /healthz 并立即上线
+dotrack mirror setup agent \
+  -r https://your-relay.example.com \
+  --workdir /workspace \
+  --tag linux,dotnet \
+  --expose git,dotnet \
+  --require-e2ee \
+  --start
+# 仅配置不立即启动时去掉 --start，之后直接无参运行 `dotrack mirror agent` 即可。
+
+# 控制机（环境 B）：一行写入中继与默认目标（默认 defaultE2ee=true）、初始化身份、自动发起 6 位码配对钉扎公钥并执行 PING
+dotrack mirror setup client \
+  -r https://your-relay.example.com \
+  -t <被控机hostname>
+# 在被控机运行 `dotrack mirror trust approve <6位确认码>` 后，控制机直接零参数执行：
+dotrack mirror exec -- git status --short
+# 若单次需要明文执行可传 --no-e2ee；重新运行 `dotrack mirror setup client` 会幂等跳过已配对目标（加 --force-pair 强制重配）。
+```
+
+### 1.3 网络与标识符约束
+
 - 目标机器（环境 A）可主动出站访问中继的 HTTPS/WSS（或局域网 HTTP/WS）端口，无需开放入站端口。
 - 标识符格式约束：
   - `agentId`：`^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`（2–64 位，字母或数字开头，允许 `.`、`_`、`-`）；
@@ -495,9 +535,9 @@ mirror-relay agent revoke \
 
 插件内置多平台中继管理器，按 `<DataDir>/mirror/relay/<version>/<assetName>` 缓存对应平台的单文件二进制：
 
-- 默认仓库：`leoninew/dotrack-mirror`（可通过 `mirror:relayRepo` 或 `--repo` 覆盖）
+- 默认仓库：`leoninew/dotrack-plugins`（可通过 `mirror:relayRepo` 或 `--repo` 覆盖）
 - 默认版本：`0.1.0`（可通过 `mirror:relayVersion` 或 `--version` 覆盖）
-- 默认基址：`https://github.com/<repo>/releases/download/v<version>`
+- 默认基址：`https://github.com/<repo>/releases/download/mirror-relay-v<version>`
 - 支持平台资产名：
   - `mirror-relay-<version>-linux-amd64`
   - `mirror-relay-<version>-linux-arm64`
@@ -657,16 +697,16 @@ bash ../dotrack/scripts/pack-release.sh --skip-tests --output ./artifacts/dotrac
 执行双目标构建、全量测试（含跨语言夹具、单元测试与真实跨进程 E2E）：
 
 ```bash
-dotnet build DotRack.Mirror.sln -c Release \
+dotnet build DotRack.Plugins.sln -c Release \
   -p:RestoreAdditionalProjectSources="$(pwd)/artifacts/dotrack-feed"
 
-dotnet test DotRack.Mirror.sln -c Release --no-build
+dotnet test DotRack.Plugins.sln -c Release --no-build
 ```
 
-打包全部插件 `.nupkg`（自动识别 `./artifacts/dotrack-feed`，默认先跑单元测试并输出 SHA-256）：
+打包全部（或指定 `--plugin dotrack-mirror-plugin`）插件 `.nupkg`（自动识别 `./artifacts/dotrack-feed`，默认先跑单元测试并输出 SHA-256）：
 
 ```bash
 bash scripts/pack-plugins.sh --output ./artifacts/packages
 ```
 
-使用 `--skip-tests` 可跳过测试直接打包，使用 `--version <semver>` 可覆盖包版本号。
+使用 `--skip-tests` 可跳过测试直接打包，使用 `--plugin <name>` 可按项目名或 PackageId 过滤，使用 `--version <semver>` 可覆盖包版本号。

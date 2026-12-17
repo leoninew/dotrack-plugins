@@ -4,6 +4,7 @@ using DotRack.Abstractions.Plugins;
 using DotRack.Plugin.Mirror.Agent;
 using DotRack.Plugin.Mirror.Aliases;
 using DotRack.Plugin.Mirror.Commands;
+using DotRack.Plugin.Mirror.Configuration;
 using DotRack.Plugin.Mirror.Device;
 using DotRack.Plugin.Mirror.Exec;
 using DotRack.Plugin.Mirror.Policy;
@@ -19,7 +20,7 @@ namespace DotRack.Plugin.Mirror;
 /// Entry point for the DotRack Mirror plugin.
 /// </summary>
 [PluginMetadata(
-    "DotRack.Plugin.Mirror",
+    "dotrack-mirror-plugin",
     DisplayName = "DotRack Mirror",
     Description = "Cross-network CLI command mirroring plugin for DotRack.",
     HostApiVersion = "0.2",
@@ -40,6 +41,9 @@ public sealed class MirrorPlugin : IDotRackPlugin
         builder.Services.TryAddSingleton<IMirrorWebSocketConnector, ClientWebSocketConnector>();
         builder.Services.TryAddSingleton<DeviceIdentityStore>();
         builder.Services.TryAddSingleton<TrustedDeviceStore>();
+        builder.Services.TryAddSingleton<MirrorProfileSettingsStore>();
+        builder.Services.TryAddSingleton<MirrorPairingService>();
+        builder.Services.TryAddSingleton<MirrorPingService>();
         builder.Services.TryAddSingleton<AliasStore>();
         builder.Services.TryAddSingleton<ToolCapabilityProber>(static _ => new ToolCapabilityProber());
         builder.Services.TryAddSingleton<MirrorAgentRunner>(static sp =>
@@ -53,6 +57,10 @@ public sealed class MirrorPlugin : IDotRackPlugin
                 sp.GetRequiredService<IRelayHttpClient>()));
 
         builder.AddCommand<MirrorRootCommand>();
+
+        builder.AddCommand<MirrorSetupCommand>();
+        builder.AddCommand<MirrorSetupAgentCommand>();
+        builder.AddCommand<MirrorSetupClientCommand>();
 
         builder.AddCommand<MirrorRelayCommand>();
         builder.AddCommand<MirrorRelayDownloadCommand>();

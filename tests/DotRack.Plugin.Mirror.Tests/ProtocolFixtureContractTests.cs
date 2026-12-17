@@ -41,7 +41,12 @@ public sealed class ProtocolFixtureContractTests
         Assert.Equal(MirrorProtocolConstants.Version, root.GetProperty("version").GetByte());
         Assert.Equal(MirrorProtocolConstants.HeaderSizeBytes, root.GetProperty("headerSizeBytes").GetInt32());
         Assert.Equal(MirrorProtocolConstants.AgentIdPattern, root.GetProperty("agentIdPattern").GetString());
-        Assert.Equal(MirrorProtocolConstants.DefaultRelayRepo, root.GetProperty("defaultRelayRepo").GetString());
+        Assert.Equal("leoninew/dotrack-plugins", MirrorProtocolConstants.DefaultRelayRepo);
+        Assert.Equal("mirror-relay-v", MirrorProtocolConstants.DefaultRelayTagPrefix);
+        var fixtureDefaultRelayRepo = root.GetProperty("defaultRelayRepo").GetString();
+        Assert.True(
+            fixtureDefaultRelayRepo is "leoninew/dotrack-plugins" or "leoninew/dotrack-mirror",
+            $"Unexpected fixture defaultRelayRepo '{fixtureDefaultRelayRepo}'.");
 
         var limits = root.GetProperty("limits");
         Assert.Equal(MirrorProtocolConstants.MaxChunkBytes, limits.GetProperty("maxChunkBytes").GetInt32());

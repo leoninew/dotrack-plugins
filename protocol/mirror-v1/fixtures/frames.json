@@ -2,7 +2,7 @@
   "version": 1,
   "headerSizeBytes": 8,
   "agentIdPattern": "^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$",
-  "defaultRelayRepo": "leoninew/dotrack-mirror",
+  "defaultRelayRepo": "leoninew/dotrack-plugins",
   "limits": {
     "maxChunkBytes": 65536,
     "streamWindowBytes": 524288,

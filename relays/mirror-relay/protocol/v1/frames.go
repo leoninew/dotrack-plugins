@@ -20,7 +20,8 @@ const (
 	HeartbeatTimeoutSeconds             = 10
 	HeartbeatInterval                   = HeartbeatIntervalSeconds * time.Second
 	HeartbeatTimeout                    = HeartbeatTimeoutSeconds * time.Second
-	DefaultRelayRepo                    = "leoninew/dotrack-mirror"
+	DefaultRelayRepo                    = "leoninew/dotrack-plugins"
+	DefaultRelayTagPrefix               = "mirror-relay-v"
 )
 
 const (

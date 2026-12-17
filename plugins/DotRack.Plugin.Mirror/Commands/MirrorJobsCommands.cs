@@ -86,7 +86,7 @@ public abstract class MirrorJobsSubcommandBase : CommandBase<MirrorJobsCommand>
         }
 
         var authMode = MirrorAuthModeParser.Parse(AuthMode, commandName);
-        var settings = MirrorSettings.FromConfiguration(context.Configuration);
+        var settings = MirrorSettings.FromContext(context);
         var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, commandName);
 
         var rawTarget = !string.IsNullOrWhiteSpace(Target) ? Target : settings.DefaultTarget;

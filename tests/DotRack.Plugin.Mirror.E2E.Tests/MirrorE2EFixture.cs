@@ -22,7 +22,7 @@ public sealed class MirrorE2ECollection : ICollectionFixture<MirrorE2EFixture>
 
 /// <summary>
 /// Shared class fixture that builds the real Go <c>mirror-relay</c> binary, packs dual-target
-/// <c>DotRack.Plugin.Mirror.0.1.0.nupkg</c>, and resolves the real <c>DotRack.Host</c> binary matching the active TFM.
+/// <c>dotrack-mirror-plugin.0.1.0.nupkg</c>, and resolves the real <c>DotRack.Host</c> binary matching the active TFM.
 /// </summary>
 public sealed class MirrorE2EFixture : IAsyncLifetime
 {
@@ -380,12 +380,12 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
             throw new InvalidOperationException($"Failed to pack DotRack.Plugin.Mirror (exit {exitCode}):\n{output}");
         }
 
-        var nupkg = Directory.EnumerateFiles(outDir, "DotRack.Plugin.Mirror.*.nupkg", SearchOption.TopDirectoryOnly)
+        var nupkg = Directory.EnumerateFiles(outDir, "dotrack-mirror-plugin.*.nupkg", SearchOption.TopDirectoryOnly)
             .FirstOrDefault();
 
         if (string.IsNullOrEmpty(nupkg))
         {
-            throw new FileNotFoundException($"Packed DotRack.Plugin.Mirror .nupkg not found in '{outDir}'.\n{output}");
+            throw new FileNotFoundException($"Packed dotrack-mirror-plugin .nupkg not found in '{outDir}'.\n{output}");
         }
 
         return nupkg;
@@ -485,7 +485,7 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "DotRack.Mirror.sln")))
+            if (File.Exists(Path.Combine(dir.FullName, "DotRack.Plugins.sln")))
             {
                 return dir.FullName;
             }
@@ -493,7 +493,7 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
             dir = dir.Parent;
         }
 
-        throw new DirectoryNotFoundException("Could not locate DotRack.Mirror.sln.");
+        throw new DirectoryNotFoundException("Could not locate DotRack.Plugins.sln.");
     }
 
     private static async Task<(int ExitCode, string Output)> RunSimpleProcessAsync(

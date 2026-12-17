@@ -14,9 +14,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/config"
-	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/server"
-	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
+	"github.com/leoninew/dotrack-plugins/relays/mirror-relay/internal/config"
+	"github.com/leoninew/dotrack-plugins/relays/mirror-relay/internal/server"
+	v1 "github.com/leoninew/dotrack-plugins/relays/mirror-relay/protocol/v1"
 )
 
 var (

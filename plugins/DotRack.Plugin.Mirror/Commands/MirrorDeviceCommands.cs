@@ -40,7 +40,7 @@ public sealed class MirrorDeviceInitCommand(DeviceIdentityStore identityStore) :
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var settings = MirrorSettings.FromConfiguration(context.Configuration);
+        var settings = MirrorSettings.FromContext(context);
         var allowFallback = AllowCleartextFallback || settings.AllowCleartextSecretFallback;
 
         try
@@ -189,7 +189,7 @@ public sealed class MirrorDeviceRotateCommand(DeviceIdentityStore identityStore)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var settings = MirrorSettings.FromConfiguration(context.Configuration);
+        var settings = MirrorSettings.FromContext(context);
         var allowFallback = AllowCleartextFallback || settings.AllowCleartextSecretFallback;
 
         try

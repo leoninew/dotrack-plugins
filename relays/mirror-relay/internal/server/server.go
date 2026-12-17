@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/config"
-	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/pairing"
-	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/registry"
-	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
+	"github.com/leoninew/dotrack-plugins/relays/mirror-relay/internal/config"
+	"github.com/leoninew/dotrack-plugins/relays/mirror-relay/internal/pairing"
+	"github.com/leoninew/dotrack-plugins/relays/mirror-relay/internal/registry"
+	v1 "github.com/leoninew/dotrack-plugins/relays/mirror-relay/protocol/v1"
 )
 
 type RelayServer struct {

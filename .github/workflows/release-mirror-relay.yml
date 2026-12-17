@@ -1,0 +1,155 @@
+name: Release Mirror Relay
+
+on:
+  push:
+    tags:
+      - 'mirror-relay-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SemVer mirror-relay version to build (e.g. 0.1.0)'
+        required: true
+        type: string
+      create_release:
+        description: 'Create or update GitHub Release mirror-relay-v<version>'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-mirror-relay-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-relay:
+    name: Test, Build 5-Platform Binaries & Publish GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and validate relay release version
+        id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+            VERSION="${TAG_NAME#mirror-relay-v}"
+            SHOULD_RELEASE="true"
+          else
+            VERSION="${INPUT_VERSION#mirror-relay-v}"
+            VERSION="${VERSION#v}"
+            TAG_NAME="mirror-relay-v${VERSION}"
+            SHOULD_RELEASE="${INPUT_CREATE_RELEASE}"
+          fi
+
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: invalid SemVer version '${VERSION}'." >&2
+            exit 1
+          fi
+
+          IS_PRERELEASE="false"
+          if [[ "${VERSION}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag_name=${TAG_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "should_release=${SHOULD_RELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "==> Resolved mirror-relay version: ${VERSION} (tag=${TAG_NAME}, prerelease=${IS_PRERELEASE}, gh_release=${SHOULD_RELEASE})"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: relays/mirror-relay/go.mod
+          cache-dependency-path: relays/mirror-relay/go.sum
+
+      - name: Run go vet and race tests
+        working-directory: relays/mirror-relay
+        shell: bash
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Build 5-platform relay binaries and checksums.txt
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          rm -rf ./artifacts/relay-dist
+          bash scripts/build-relay.sh \
+            --version "${RELEASE_VERSION}" \
+            --output ./artifacts/relay-dist
+
+          # Verify exact 5 platform binaries + checksums.txt.
+          EXPECTED_ASSETS=(
+            "mirror-relay-${RELEASE_VERSION}-linux-amd64"
+            "mirror-relay-${RELEASE_VERSION}-linux-arm64"
+            "mirror-relay-${RELEASE_VERSION}-windows-amd64.exe"
+            "mirror-relay-${RELEASE_VERSION}-darwin-arm64"
+            "mirror-relay-${RELEASE_VERSION}-darwin-amd64"
+            "checksums.txt"
+          )
+          for asset in "${EXPECTED_ASSETS[@]}"; do
+            if [[ ! -f "./artifacts/relay-dist/${asset}" ]]; then
+              echo "Error: missing expected relay asset '${asset}'." >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload relay build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mirror-relay-${{ steps.meta.outputs.version }}
+          path: |
+            artifacts/relay-dist/mirror-relay-${{ steps.meta.outputs.version }}-*
+            artifacts/relay-dist/checksums.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (relay binaries & checksums.txt only)
+        if: steps.meta.outputs.should_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          ASSETS=(
+            "./artifacts/relay-dist/mirror-relay-${RELEASE_VERSION}-linux-amd64"
+            "./artifacts/relay-dist/mirror-relay-${RELEASE_VERSION}-linux-arm64"
+            "./artifacts/relay-dist/mirror-relay-${RELEASE_VERSION}-windows-amd64.exe"
+            "./artifacts/relay-dist/mirror-relay-${RELEASE_VERSION}-darwin-arm64"
+            "./artifacts/relay-dist/mirror-relay-${RELEASE_VERSION}-darwin-amd64"
+            "./artifacts/relay-dist/checksums.txt"
+          )
+
+          EXTRA_ARGS=()
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            EXTRA_ARGS+=("--prerelease")
+          fi
+
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            echo "==> GitHub Release ${TAG_NAME} already exists; uploading relay assets with --clobber..."
+            gh release upload "${TAG_NAME}" "${ASSETS[@]}" --clobber
+          else
+            gh release create "${TAG_NAME}" "${ASSETS[@]}" \
+              --title "mirror-relay v${RELEASE_VERSION}" \
+              --generate-notes \
+              ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
+          fi

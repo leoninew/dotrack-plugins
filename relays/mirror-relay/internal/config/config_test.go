@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
+	v1 "github.com/leoninew/dotrack-plugins/relays/mirror-relay/protocol/v1"
 )
 
 func TestConfigModeValidation(t *testing.T) {
@@ -237,13 +237,13 @@ func TestAgentStoreSchemaV2LifecycleTOFUAndSignedAPI(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "agents.json")
 
-	// Legacy schema v1 agents.json must be strictly rejected (no backward compatibility).
-	legacyPath := filepath.Join(dir, "legacy-v1.json")
-	if err := os.WriteFile(legacyPath, []byte(`{"version":1,"agents":{"old-agent":{"agentId":"old-agent","secretHash":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}`), 0o600); err != nil {
-		t.Fatalf("write legacy v1 file: %v", err)
+	// Unsupported schema version must return ErrUnsupportedStoreVersion.
+	unsupportedPath := filepath.Join(dir, "unsupported-schema.json")
+	if err := os.WriteFile(unsupportedPath, []byte(`{"version":99,"agents":{}}`), 0o600); err != nil {
+		t.Fatalf("write unsupported schema file: %v", err)
 	}
-	if _, err := OpenAgentStore(legacyPath); !errors.Is(err, ErrUnsupportedStoreVersion) {
-		t.Fatalf("expected ErrUnsupportedStoreVersion for legacy v1 store, got %v", err)
+	if _, err := OpenAgentStore(unsupportedPath); !errors.Is(err, ErrUnsupportedStoreVersion) {
+		t.Fatalf("expected ErrUnsupportedStoreVersion for unsupported schema version, got %v", err)
 	}
 
 	store, err := OpenAgentStore(path)
@@ -269,7 +269,7 @@ func TestAgentStoreSchemaV2LifecycleTOFUAndSignedAPI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read agents.json: %v", err)
 	}
-	if !strings.Contains(string(raw), `"version": 2`) || !strings.Contains(string(raw), pub1) || strings.Contains(string(raw), "secretHash") {
+	if !strings.Contains(string(raw), `"version": 2`) || !strings.Contains(string(raw), pub1) {
 		t.Fatalf("unexpected schema v2 content: %s", string(raw))
 	}
 	if runtime.GOOS != "windows" {

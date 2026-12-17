@@ -272,7 +272,7 @@ public sealed class RelayBinaryManager : IRelayBinaryManager
             ? MirrorProtocolConstants.DefaultRelayRepo
             : repo.Trim().Trim('/');
 
-        return $"https://github.com/{effectiveRepo}/releases/download/v{normalizedVersion}";
+        return $"https://github.com/{effectiveRepo}/releases/download/{MirrorProtocolConstants.DefaultRelayTagPrefix}{normalizedVersion}";
     }
 
     private async Task<string> DownloadTextAsync(string url, CancellationToken cancellationToken)

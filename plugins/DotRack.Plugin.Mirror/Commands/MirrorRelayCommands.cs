@@ -45,7 +45,7 @@ public sealed class MirrorRelayDownloadCommand(IRelayBinaryManager binaryManager
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var settings = MirrorSettings.FromConfiguration(context.Configuration);
+        var settings = MirrorSettings.FromContext(context);
         var version = string.IsNullOrWhiteSpace(Version) ? settings.RelayVersion : Version.Trim();
         var repo = string.IsNullOrWhiteSpace(Repo) ? settings.RelayRepo : Repo.Trim();
         var baseUrl = string.IsNullOrWhiteSpace(BaseUrl) ? settings.RelayBaseUrl : BaseUrl.Trim();
@@ -135,7 +135,7 @@ public sealed class MirrorRelayPathCommand(IRelayBinaryManager binaryManager) : 
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var settings = MirrorSettings.FromConfiguration(context.Configuration);
+        var settings = MirrorSettings.FromContext(context);
         var version = string.IsNullOrWhiteSpace(Version) ? settings.RelayVersion : Version.Trim();
         var info = _binaryManager.ResolveBinaryPath(context.Paths.DataDirectory, version, Os, Arch);
 
@@ -245,7 +245,7 @@ public sealed class MirrorRelayStartCommand(
         }
         else
         {
-            var settings = MirrorSettings.FromConfiguration(context.Configuration);
+            var settings = MirrorSettings.FromContext(context);
             var version = string.IsNullOrWhiteSpace(Version) ? settings.RelayVersion : Version.Trim();
             var pathInfo = _binaryManager.ResolveBinaryPath(context.Paths.DataDirectory, version);
 
@@ -350,7 +350,7 @@ public sealed class MirrorRelayStatusCommand(IRelayHttpClient relayHttpClient) :
             throw new CommandUsageException("--timeout must be a positive integer.", "mirror relay status", "--timeout");
         }
 
-        var settings = MirrorSettings.FromConfiguration(context.Configuration);
+        var settings = MirrorSettings.FromContext(context);
         var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror relay status");
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

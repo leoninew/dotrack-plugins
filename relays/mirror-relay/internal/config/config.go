@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
+	v1 "github.com/leoninew/dotrack-plugins/relays/mirror-relay/protocol/v1"
 )
 
 const MaxPairingTTL = time.Duration(v1.MaxPairingTTLSeconds) * time.Second

@@ -16,9 +16,9 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/config"
-	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/server"
-	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
+	"github.com/leoninew/dotrack-plugins/relays/mirror-relay/internal/config"
+	"github.com/leoninew/dotrack-plugins/relays/mirror-relay/internal/server"
+	v1 "github.com/leoninew/dotrack-plugins/relays/mirror-relay/protocol/v1"
 )
 
 func makeEd25519PairingReq(t *testing.T, agentID, clientDeviceID string) (v1.CreatePairingRequest, ed25519.PrivateKey, string) {

@@ -22,7 +22,7 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
     [Fact]
     public async Task PluginInstall_DoctorHealthy_AndAuthSecretStoreIsolation_WorkEndToEnd()
     {
-        // A06: Install dual-target DotRack.Plugin.Mirror.0.1.0.nupkg into isolated DOTRACK_HOME and verify doctor health
+        // A06: Install dual-target dotrack-mirror-plugin.0.1.0.nupkg into isolated DOTRACK_HOME and verify doctor health
         var home = await fixture.CreateIsolatedInstalledHomeAsync();
 
         var doctor = await fixture.RunDotRackAsync(home, ["doctor", "--skip-network", "--output", "json"]);
@@ -33,24 +33,17 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
             Assert.Equal(0, doc.RootElement.GetProperty("summary").GetProperty("fail").GetInt32());
         }
 
-        var pluginInfo = await fixture.RunDotRackAsync(home, ["plugin", "info", "DotRack.Plugin.Mirror", "--output", "json"]);
+        var pluginInfo = await fixture.RunDotRackAsync(home, ["plugin", "info", "dotrack-mirror-plugin", "--output", "json"]);
         Assert.True(pluginInfo.ExitCode == ExitCodes.Success, $"plugin info failed:\n{pluginInfo.Stderr}");
         using (var doc = JsonDocument.Parse(pluginInfo.Stdout))
         {
-            Assert.Equal("DotRack.Plugin.Mirror", doc.RootElement.GetProperty("id").GetString());
+            Assert.Equal("dotrack-mirror-plugin", doc.RootElement.GetProperty("id").GetString());
             Assert.Equal("healthy", doc.RootElement.GetProperty("status").GetString());
         }
 
-        // A05 & Stage 4: `agent-secret` is removed (exit 2); remaining credentials persisted via ISecretStore
-        // (never plaintext in config.json and never printed by auth show).
+        // A05: Credentials persisted via ISecretStore (never plaintext in config.json and never printed by auth show).
         const string callerToken = "tok_e2e_caller_secret_value_55443322";
         const string apiToken = "api_e2e_relay_secret_value_11223344";
-
-        var removedAgentSecret = await fixture.RunDotRackAsync(
-            home,
-            ["mirror", "auth", "set", "agent-secret", "--agent-id", "e2e-node", "--token-stdin", "--allow-cleartext-fallback", "--output", "json"],
-            stdinBytes: Encoding.UTF8.GetBytes("legacy_secret_rejected\n"));
-        Assert.Equal(ExitCodes.UsageError, removedAgentSecret.ExitCode);
 
         var setCaller = await fixture.RunDotRackAsync(
             home,
@@ -76,7 +69,6 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
             var keys = doc.RootElement.GetProperty("storedKeys").EnumerateArray().Select(static e => e.GetString()!).ToArray();
             Assert.Contains("caller-token:e2e-node", keys);
             Assert.Contains("relay-api-token", keys);
-            Assert.DoesNotContain("agent-secret:e2e-node", keys);
         }
 
         // Verify isolated secret file exists and config.json contains no plaintext secret

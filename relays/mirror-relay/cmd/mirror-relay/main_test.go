@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/config"
-	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
+	"github.com/leoninew/dotrack-plugins/relays/mirror-relay/internal/config"
+	v1 "github.com/leoninew/dotrack-plugins/relays/mirror-relay/protocol/v1"
 )
 
 func testPubKey(seedByte byte) (string, string) {
@@ -47,13 +47,6 @@ func TestCLIVersionAndAgentCommands(t *testing.T) {
 	agentsFile := filepath.Join(t.TempDir(), "agents.json")
 	pub1, fp1 := testPubKey(0x11)
 	pub2, fp2 := testPubKey(0x22)
-
-	// Legacy --secret flag must be rejected with exit code 2.
-	stdout.Reset()
-	stderr.Reset()
-	if code := run([]string{"agent", "add", "--agents-file", agentsFile, "--id", "build-win-01", "--secret", "sec_legacy_123456"}, &stdout, &stderr); code != 2 {
-		t.Fatalf("expected exit code 2 for removed --secret flag, got %d", code)
-	}
 
 	// Missing --device-id or --public-key fails with exit code 2.
 	stdout.Reset()

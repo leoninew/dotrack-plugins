@@ -70,7 +70,7 @@ public sealed class MirrorAliasSetCommand(AliasStore aliasStore) : CommandBase<M
             throw new CommandUsageException("--timeout cannot be negative.", "mirror alias set", "--timeout");
         }
 
-        var settings = MirrorSettings.FromConfiguration(context.Configuration);
+        var settings = MirrorSettings.FromContext(context);
         var rawTarget = !string.IsNullOrWhiteSpace(Target) ? Target : settings.DefaultTarget;
         var validatedTarget = AgentIdValidator.ValidateOrThrow(rawTarget, "mirror alias set", "--target");
 

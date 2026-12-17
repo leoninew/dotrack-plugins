@@ -1,4 +1,4 @@
-module github.com/leoninew/dotrack-mirror/relays/mirror-relay
+module github.com/leoninew/dotrack-plugins/relays/mirror-relay
 
 go 1.24
 

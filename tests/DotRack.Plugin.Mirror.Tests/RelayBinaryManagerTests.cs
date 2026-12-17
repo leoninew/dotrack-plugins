@@ -53,6 +53,31 @@ public sealed class RelayBinaryManagerTests : IDisposable
     }
 
     [Fact]
+    public void ResolveDownloadBaseUrl_UsesDotRackPluginsRepoAndComponentTagPrefix()
+    {
+        Assert.Equal("leoninew/dotrack-plugins", MirrorProtocolConstants.DefaultRelayRepo);
+        Assert.Equal("mirror-relay-v", MirrorProtocolConstants.DefaultRelayTagPrefix);
+
+        var defaultUrl = RelayBinaryManager.ResolveDownloadBaseUrl(
+            repo: string.Empty,
+            normalizedVersion: "0.1.0",
+            baseUrlOverride: null);
+        Assert.Equal("https://github.com/leoninew/dotrack-plugins/releases/download/mirror-relay-v0.1.0", defaultUrl);
+
+        var customRepoUrl = RelayBinaryManager.ResolveDownloadBaseUrl(
+            repo: "acme/custom-plugins/",
+            normalizedVersion: "1.2.3",
+            baseUrlOverride: null);
+        Assert.Equal("https://github.com/acme/custom-plugins/releases/download/mirror-relay-v1.2.3", customRepoUrl);
+
+        var overrideUrl = RelayBinaryManager.ResolveDownloadBaseUrl(
+            repo: "leoninew/dotrack-plugins",
+            normalizedVersion: "0.1.0",
+            baseUrlOverride: "https://mirror.internal/releases/");
+        Assert.Equal("https://mirror.internal/releases", overrideUrl);
+    }
+
+    [Fact]
     public async Task EnsureDownloadedAsync_VerifiesSha256_CachesAndSupportsForce()
     {
         const string version = "0.1.0";

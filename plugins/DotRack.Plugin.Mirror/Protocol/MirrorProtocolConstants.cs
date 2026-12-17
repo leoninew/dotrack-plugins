@@ -117,7 +117,10 @@ public static class MirrorProtocolConstants
     public const string E2eeInfoA2C = "dotrack-mirror-v1:e2ee:a2c";
 
     /// <summary>Default GitHub repository hosting <c>mirror-relay</c> releases.</summary>
-    public const string DefaultRelayRepo = "leoninew/dotrack-mirror";
+    public const string DefaultRelayRepo = "leoninew/dotrack-plugins";
+
+    /// <summary>Default GitHub Releases tag prefix for <c>mirror-relay</c> artifacts.</summary>
+    public const string DefaultRelayTagPrefix = "mirror-relay-v";
 
     /// <summary>Default <c>mirror-relay</c> release version.</summary>
     public const string DefaultRelayVersion = "0.1.0";

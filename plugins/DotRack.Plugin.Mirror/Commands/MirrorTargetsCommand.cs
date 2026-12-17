@@ -68,7 +68,7 @@ public sealed class MirrorTargetsCommand : CommandBase<MirrorRootCommand>
             throw new CommandUsageException("--timeout must be a positive integer.", "mirror targets", "--timeout");
         }
 
-        var settings = MirrorSettings.FromConfiguration(context.Configuration);
+        var settings = MirrorSettings.FromContext(context);
         var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror targets");
 
         var bearer = _credentialResolver.ResolveRelayHttpBearerToken(

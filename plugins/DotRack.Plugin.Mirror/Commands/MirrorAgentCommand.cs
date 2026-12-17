@@ -110,11 +110,13 @@ public sealed class MirrorAgentCommand : CommandBase<MirrorRootCommand>
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var settings = MirrorSettings.FromConfiguration(context.Configuration);
+        var settings = MirrorSettings.FromContext(context);
         var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror agent");
-        var validatedAgentId = string.IsNullOrWhiteSpace(AgentId)
-            ? AgentIdValidator.ResolveDefaultFromHostname()
-            : AgentIdValidator.ValidateOrThrow(AgentId, "mirror agent", "--agent-id");
+        var validatedAgentId = !string.IsNullOrWhiteSpace(AgentId)
+            ? AgentIdValidator.ValidateOrThrow(AgentId, "mirror agent", "--agent-id")
+            : !string.IsNullOrWhiteSpace(settings.AgentId)
+                ? AgentIdValidator.ValidateOrThrow(settings.AgentId, "mirror agent", "--agent-id")
+                : AgentIdValidator.ResolveDefaultFromHostname();
 
         if (MaxConcurrent <= 0)
         {
@@ -136,16 +138,19 @@ public sealed class MirrorAgentCommand : CommandBase<MirrorRootCommand>
             throw new CommandUsageException("--reconnect-max-ms must be greater than or equal to --reconnect-min-ms.", "mirror agent", "--reconnect-max-ms");
         }
 
-        var resolvedWorkDir = string.IsNullOrWhiteSpace(WorkDir)
-            ? Environment.CurrentDirectory
-            : Path.GetFullPath(WorkDir.Trim());
+        var resolvedWorkDir = !string.IsNullOrWhiteSpace(WorkDir)
+            ? Path.GetFullPath(WorkDir.Trim())
+            : !string.IsNullOrWhiteSpace(settings.WorkDir)
+                ? Path.GetFullPath(settings.WorkDir.Trim())
+                : Environment.CurrentDirectory;
 
         if (!Directory.Exists(resolvedWorkDir))
         {
             throw new CommandUsageException($"Working directory does not exist: '{resolvedWorkDir}'.", "mirror agent", "--workdir");
         }
 
-        var authMode = MirrorAuthModeParser.Parse(AuthMode, "mirror agent");
+        var effectiveAuthModeRaw = !string.IsNullOrWhiteSpace(AuthMode) ? AuthMode : settings.AuthMode;
+        var authMode = MirrorAuthModeParser.Parse(effectiveAuthModeRaw, "mirror agent");
 
         if (authMode == MirrorAuthMode.Device && AllowNoCallerToken)
         {
@@ -198,6 +203,9 @@ public sealed class MirrorAgentCommand : CommandBase<MirrorRootCommand>
             ? AgentPolicyConfig.Unrestricted
             : AgentPolicyFileLoader.LoadFromFile(PolicyFile, "mirror agent");
 
+        var effectiveExposeTools = SplitMultiValues(ExposeTools) ?? (settings.ExposeTools.Count > 0 ? settings.ExposeTools : null);
+        var effectiveRequireE2ee = RequireE2ee || settings.RequireE2ee;
+
         var mergedPolicy = AgentPolicyFileLoader.MergeCliOverrides(
             basePolicy,
             allowCommands: SplitMultiValues(AllowCommands),
@@ -205,10 +213,10 @@ public sealed class MirrorAgentCommand : CommandBase<MirrorRootCommand>
             allowCwds: SplitMultiValues(AllowCwds),
             allowShell: NoShell ? false : null,
             allowEnvKeys: SplitMultiValues(AllowEnvKeys),
-            exposeTools: SplitMultiValues(ExposeTools),
-            requireE2ee: RequireE2ee ? true : null);
+            exposeTools: effectiveExposeTools,
+            requireE2ee: effectiveRequireE2ee ? true : null);
 
-        var normalizedTags = SplitMultiValues(Tags);
+        var normalizedTags = SplitMultiValues(Tags) ?? (settings.Tags.Count > 0 ? settings.Tags : null);
         var capabilities = _capabilityProber.BuildCapabilities(mergedPolicy);
 
         var runnerOptions = new AgentRunnerOptions

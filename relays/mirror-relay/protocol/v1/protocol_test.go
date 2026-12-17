@@ -19,7 +19,7 @@ import (
 	"reflect"
 	"testing"
 
-	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
+	v1 "github.com/leoninew/dotrack-plugins/relays/mirror-relay/protocol/v1"
 )
 
 type framesFixture struct {

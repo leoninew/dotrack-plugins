@@ -92,7 +92,7 @@ public sealed class MirrorRunCommand : CommandBase<MirrorRootCommand>
             return ExitCodes.RuntimeError;
         }
 
-        var settings = MirrorSettings.FromConfiguration(context.Configuration);
+        var settings = MirrorSettings.FromContext(context);
         var relayOverride = !string.IsNullOrWhiteSpace(Relay) ? Relay : alias.RelayUrl;
         var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(relayOverride, settings, "mirror run");
         var targetAgentId = AgentIdValidator.ValidateOrThrow(alias.Target, "mirror run", "target");

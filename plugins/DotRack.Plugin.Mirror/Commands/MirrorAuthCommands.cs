@@ -79,7 +79,7 @@ public sealed class MirrorAuthSetCommand : CommandBase<MirrorAuthCommand>
                 "mirror auth set");
         }
 
-        var settings = MirrorSettings.FromConfiguration(context.Configuration);
+        var settings = MirrorSettings.FromContext(context);
         var allowFallback = AllowCleartextFallback || settings.AllowCleartextSecretFallback;
 
         try

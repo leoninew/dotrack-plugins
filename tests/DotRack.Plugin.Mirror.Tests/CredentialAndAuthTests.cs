@@ -160,16 +160,15 @@ public sealed class CredentialAndAuthTests
     }
 
     [Fact]
-    public async Task MirrorAuthSetAndClearCommands_RejectRemovedAgentSecretAndInvalidUsage()
+    public async Task MirrorAuthSetAndClearCommands_RejectInvalidUsage()
     {
         var ctx = new FakeCommandContext();
 
-        // Removed legacy kind 'agent-secret' must throw CommandUsageException (exit 2)
-        var removedSetCmd = new MirrorAuthSetCommand { Kind = "agent-secret", Value = "abc" };
-        await Assert.ThrowsAsync<CommandUsageException>(() => removedSetCmd.ExecuteAsync(ctx));
+        var invalidSetKindCmd = new MirrorAuthSetCommand { Kind = "unknown-kind", Value = "abc" };
+        await Assert.ThrowsAsync<CommandUsageException>(() => invalidSetKindCmd.ExecuteAsync(ctx));
 
-        var removedClearCmd = new MirrorAuthClearCommand { Kind = "agent-secret" };
-        await Assert.ThrowsAsync<CommandUsageException>(() => removedClearCmd.ExecuteAsync(ctx));
+        var invalidClearKindCmd = new MirrorAuthClearCommand { Kind = "unknown-kind" };
+        await Assert.ThrowsAsync<CommandUsageException>(() => invalidClearKindCmd.ExecuteAsync(ctx));
 
         var bothCmd = new MirrorAuthSetCommand { Kind = "caller-token", Value = "abc", TokenStdin = true };
         await Assert.ThrowsAsync<CommandUsageException>(() => bothCmd.ExecuteAsync(ctx));

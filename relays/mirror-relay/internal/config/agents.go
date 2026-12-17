@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
+	v1 "github.com/leoninew/dotrack-plugins/relays/mirror-relay/protocol/v1"
 )
 
 const AgentStoreSchemaVersion = 2
@@ -150,8 +150,7 @@ func (s *AgentStore) Reload() error {
 		return fmt.Errorf("parse agents file: %w", err)
 	}
 	if parsed.Version != AgentStoreSchemaVersion {
-		return fmt.Errorf("%w: got %d, want %d (agents.json v1 is no longer supported; remove or recreate the file)",
-			ErrUnsupportedStoreVersion, parsed.Version, AgentStoreSchemaVersion)
+		return fmt.Errorf("%w: got %d, want %d", ErrUnsupportedStoreVersion, parsed.Version, AgentStoreSchemaVersion)
 	}
 	loaded := make(map[string]AgentRecord, len(parsed.Agents))
 	for id, rec := range parsed.Agents {
