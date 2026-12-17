@@ -1,0 +1,42 @@
+# DotRack Mirror Repository Agent Instructions
+
+## 仓库定位与可扩展布局
+
+`dotrack-mirror` 是基于 `DotRack` 平台底座（`v0.0.2+` / `HostApiVersion 0.2`，双 LTS：`net8.0` 与 `net10.0`）的首个正式插件仓库，承载「命令行镜像（`mirror`）」插件及其配套的轻量 Go 多平台中继服务（`mirror-relay`），并按多插件可扩展布局规划目录，支持后续在同一仓库平级扩展更多 DotRack 插件。
+
+目录规划：
+- `docs/`：分阶段 SpecFlow 文档（`intent/`、`plan/`、`task/`、`verification/`）与使用运维指南
+- `protocol/mirror-v1/`：跨语言二进制帧协议规范与 JSON/二进制契约测试夹具（Go 中继与 .NET 插件共用）
+- `relays/mirror-relay/`：独立 Go module 中继服务（多平台单二进制 + 多架构 Dockerfile，借鉴 `conflua/gate` 复用隧道架构）
+- `plugins/`：DotRack 插件工程集合（首个插件 `plugins/DotRack.Plugin.Mirror/`，后续新插件平级新增）
+- `tests/`：.NET 单元测试与 Go 中继 + .NET 插件真实跨进程 E2E 集成测试
+- `scripts/`：多平台中继构建与 SHA-256 生成、插件打包、本地联调验证脚本
+
+## 架构硬约束
+
+- **遵守 DotRack 平台契约**：
+  - 所有插件项目双目标支持 `net8.0;net10.0`，通过 `DotRack.Sdk`（`0.0.2+`）自动打包，严禁引用宿主内部包（`DotRack.Core`/`Plugins`/`Host`）；
+  - 严禁在 `IDotRackPlugin.Configure` 阶段调用 `BuildServiceProvider()`；
+  - 必须通过 `ICommandContext.Streams`（`ICommandStreams`）访问 `stdin` 及原始二进制 `stdout`/`stderr`，禁止硬编码静态 `Console` 导致不可测试；
+  - 机密凭据（`agentSecret`、`callerToken`、后续设备私钥）严禁明文写入 `config.json`，统一通过 `ICommandContext.Secrets`（`ISecretStore`）或环境变量管理；
+  - 严格遵循 `stdout` 业务输出与 `stderr` 日志/诊断分离，支持 `--output text|json` 与精准退出码传播。
+- **跨语言协议一致性**：Go 中继与 .NET 插件必须共享 `protocol/mirror-v1/fixtures/` 夹具并同时在 `go test` 与 `dotnet test` 中通过双向编解码契约测试。
+- **Go 中继轻量化与安全**：
+  - 最小第三方依赖（参考 `conflua/gate` 仅需 `github.com/coder/websocket`）；
+  - 控制帧（`streamId == 0`：心跳、鉴权、取消）严格抢占数据帧，带单流滑动窗口背压防 OOM，单调 `generation` 替换旧连接；
+  - 中继仅存凭据哈希摘要，公网模式强制 TLS 或 `trusted-proxy`，仅局域网/本地测试允许显式 `--allow-insecure-http`。
+- **分阶段推进**：每阶段使用独立 SpecFlow 文档推进（阶段 1 `mirror-mvp` → 阶段 2 `mirror-device-auth` → 阶段 3 能力增强）。
+
+## 本地联调说明（`DotRack 0.0.2` 未发布至 NuGet.org 前）
+
+若 `DotRack.Sdk 0.0.2` 尚未推送到公有 NuGet 源，可先从同级仓库 `../dotrack` 打包至本地 feed 后传入 `-p:RestoreAdditionalProjectSources`：
+
+```bash
+bash ../dotrack/scripts/pack-release.sh --skip-tests --output ./artifacts/dotrack-feed
+dotnet build -c Release -p:RestoreAdditionalProjectSources="$(pwd)/artifacts/dotrack-feed"
+```
+
+## 文档约定
+
+- 文档中的命令示例统一使用 Bash 语法和 `bash` 代码块；Windows 路径使用正斜线。
+- 严格区分已实现与计划中能力，所有代码与协议变更须同步维护测试与文档。
