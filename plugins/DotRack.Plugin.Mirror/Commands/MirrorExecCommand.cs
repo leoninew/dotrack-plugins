@@ -1,8 +1,11 @@
 using DotRack.Abstractions.Commands;
+using DotRack.Abstractions.Output;
 using DotRack.Plugin.Mirror.Configuration;
+using DotRack.Plugin.Mirror.Device;
 using DotRack.Plugin.Mirror.Exec;
 using DotRack.Plugin.Mirror.Protocol;
 using DotRack.Plugin.Mirror.Security;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DotRack.Plugin.Mirror.Commands;
 
@@ -14,12 +17,38 @@ namespace DotRack.Plugin.Mirror.Commands;
     "exec",
     Description = "Execute a command on a remote mirror agent (pass command after '--').",
     AllowUnmatchedTokens = true)]
-public sealed class MirrorExecCommand(
-    MirrorExecRunner execRunner,
-    MirrorCredentialResolver credentialResolver) : CommandBase<MirrorRootCommand>
+public sealed class MirrorExecCommand : CommandBase<MirrorRootCommand>
 {
-    private readonly MirrorExecRunner _execRunner = execRunner ?? throw new ArgumentNullException(nameof(execRunner));
-    private readonly MirrorCredentialResolver _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
+    private readonly MirrorExecRunner _execRunner;
+    private readonly MirrorCredentialResolver _credentialResolver;
+    private readonly DeviceIdentityStore _identityStore;
+    private readonly TrustedDeviceStore _trustStore;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MirrorExecCommand"/> class for DI activation.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public MirrorExecCommand(
+        MirrorExecRunner execRunner,
+        MirrorCredentialResolver credentialResolver,
+        DeviceIdentityStore identityStore,
+        TrustedDeviceStore trustStore)
+    {
+        _execRunner = execRunner ?? throw new ArgumentNullException(nameof(execRunner));
+        _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
+        _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
+        _trustStore = trustStore ?? throw new ArgumentNullException(nameof(trustStore));
+    }
+
+    /// <summary>
+    /// Convenience constructor for tests using Stage 1 token mode without custom device/trust stores.
+    /// </summary>
+    public MirrorExecCommand(
+        MirrorExecRunner execRunner,
+        MirrorCredentialResolver credentialResolver)
+        : this(execRunner, credentialResolver, new DeviceIdentityStore(), new TrustedDeviceStore())
+    {
+    }
 
     [Option("-t|--target", Description = "Target agent ID (overrides mirror:defaultTarget).")]
     public string? Target { get; set; }
@@ -45,6 +74,12 @@ public sealed class MirrorExecCommand(
     [Option("-e|--env", Description = "Additional environment variables in KEY=VALUE format (repeatable).")]
     public string[]? Env { get; set; }
 
+    [Option("--auth-mode", Description = "Authentication mode: auto (default), device, or token.")]
+    public string? AuthMode { get; set; }
+
+    [Option("--allow-cleartext-fallback", Description = "Allow 0600 file fallback when caching device grant tokens on headless Unix hosts.")]
+    public bool AllowCleartextFallback { get; set; }
+
     /// <inheritdoc />
     public override async Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
     {
@@ -55,6 +90,7 @@ public sealed class MirrorExecCommand(
             throw new CommandUsageException("--timeout cannot be negative.", "mirror exec", "--timeout");
         }
 
+        var authMode = MirrorAuthModeParser.Parse(AuthMode, "mirror exec");
         var settings = MirrorSettings.FromConfiguration(context.Configuration);
         var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror exec");
 
@@ -72,12 +108,58 @@ public sealed class MirrorExecCommand(
         var envMap = ParseEnvEntries(Env);
         var callerToken = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.CallerToken, targetAgentId);
         var hasStdin = !NoStdin && context.Streams.IsInputRedirected;
+        var allowCleartextFallback = AllowCleartextFallback || settings.AllowCleartextSecretFallback;
+
+        var identity = _identityStore.TryGet(context.Paths.DataDirectory);
+        var deviceSeed = _identityStore.TryGetPrivateKeySeed(context.Secrets);
+        var hasLocalDevice = identity is not null && !string.IsNullOrEmpty(deviceSeed);
+        var isTargetPaired = hasLocalDevice && _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId) is not null;
+
+        bool useDeviceAuth;
+        switch (authMode)
+        {
+            case MirrorAuthMode.Token:
+                useDeviceAuth = false;
+                break;
+
+            case MirrorAuthMode.Device:
+                if (!hasLocalDevice)
+                {
+                    const string message = "Local device identity is not initialized. Run 'dotrack mirror device init' and 'dotrack mirror pair'.";
+                    context.Output.WriteError($"[mirror:{MirrorErrorCodes.DeviceNotTrusted}] {message}");
+                    if (context.Format == OutputFormat.Json && !Raw)
+                    {
+                        context.Output.WriteJson(new MirrorExecJsonResult
+                        {
+                            TransportOk = false,
+                            AgentId = targetAgentId,
+                            RequestId = string.Empty,
+                            ErrorCode = MirrorErrorCodes.DeviceNotTrusted,
+                            ErrorMessage = message,
+                        });
+                    }
+
+                    return MirrorProtocolConstants.ExitCodeTransportError;
+                }
+
+                useDeviceAuth = true;
+                break;
+
+            case MirrorAuthMode.Auto:
+            default:
+                useDeviceAuth = hasLocalDevice && (isTargetPaired || !callerToken.HasValue);
+                break;
+        }
 
         var execOptions = new MirrorExecOptions
         {
             RelayBaseUri = relayBaseUri,
             TargetAgentId = targetAgentId,
-            CallerToken = callerToken.Value,
+            CallerToken = useDeviceAuth ? null : callerToken.Value,
+            UseDeviceAuth = useDeviceAuth,
+            ClientDeviceId = useDeviceAuth ? identity!.DeviceId : null,
+            DevicePrivateKeySeed = useDeviceAuth ? deviceSeed : null,
+            AllowCleartextSecretFallback = allowCleartextFallback,
             Argv = argv,
             Shell = Shell,
             Cwd = Cwd,
@@ -99,7 +181,6 @@ public sealed class MirrorExecCommand(
             return [];
         }
 
-        // Guard against a literal leading "--" if invoked directly outside System.CommandLine token splitting.
         if (string.Equals(unmatchedTokens[0], "--", StringComparison.Ordinal))
         {
             return unmatchedTokens.Skip(1).ToArray();

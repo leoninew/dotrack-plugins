@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using DotRack.Plugin.Mirror.Configuration;
 using DotRack.Plugin.Mirror.Protocol;
@@ -47,6 +48,31 @@ public interface IRelayHttpClient
     Task<RelayAgentsResponse> GetAgentsAsync(
         Uri relayBaseUri,
         string? bearerToken,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Calls <c>POST /v1/pairings</c> to initiate a short-code device pairing request.</summary>
+    Task<CreatePairingResponse> CreatePairingAsync(
+        Uri relayBaseUri,
+        CreatePairingRequest request,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Calls <c>GET /v1/pairings/{requestId}</c> with <c>X-Mirror-Claim-Secret</c> authentication.</summary>
+    Task<PairingStatusResponse> GetPairingStatusAsync(
+        Uri relayBaseUri,
+        string requestId,
+        string claimSecret,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Calls <c>POST /v1/auth/challenge</c> to request a single-use Ed25519 challenge from the target agent.</summary>
+    Task<DeviceAuthChallengeResponse> RequestDeviceAuthChallengeAsync(
+        Uri relayBaseUri,
+        DeviceAuthChallengeRequest request,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Calls <c>POST /v1/auth/exchange</c> to trade a signed challenge for a short-lived device token.</summary>
+    Task<DeviceAuthExchangeResponse> ExchangeDeviceAuthAsync(
+        Uri relayBaseUri,
+        DeviceAuthExchangeRequest request,
         CancellationToken cancellationToken = default);
 }
 
@@ -96,6 +122,74 @@ public sealed class RelayHttpClient : IRelayHttpClient
         return await SendAndDeserializeAsync<RelayAgentsResponse>(request, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <inheritdoc />
+    public async Task<CreatePairingResponse> CreatePairingAsync(
+        Uri relayBaseUri,
+        CreatePairingRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(relayBaseUri);
+        ArgumentNullException.ThrowIfNull(request);
+
+        var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, "/v1/pairings");
+        using var httpRequest = CreateJsonPostRequest(endpoint, request);
+        return await SendAndDeserializeAsync<CreatePairingResponse>(httpRequest, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<PairingStatusResponse> GetPairingStatusAsync(
+        Uri relayBaseUri,
+        string requestId,
+        string claimSecret,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(relayBaseUri);
+        ArgumentException.ThrowIfNullOrWhiteSpace(requestId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(claimSecret);
+
+        var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, $"/v1/pairings/{Uri.EscapeDataString(requestId.Trim())}");
+        using var httpRequest = new HttpRequestMessage(HttpMethod.Get, endpoint);
+        httpRequest.Headers.TryAddWithoutValidation(MirrorProtocolConstants.ClaimSecretHeader, claimSecret);
+        return await SendAndDeserializeAsync<PairingStatusResponse>(httpRequest, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<DeviceAuthChallengeResponse> RequestDeviceAuthChallengeAsync(
+        Uri relayBaseUri,
+        DeviceAuthChallengeRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(relayBaseUri);
+        ArgumentNullException.ThrowIfNull(request);
+
+        var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, "/v1/auth/challenge");
+        using var httpRequest = CreateJsonPostRequest(endpoint, request);
+        return await SendAndDeserializeAsync<DeviceAuthChallengeResponse>(httpRequest, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<DeviceAuthExchangeResponse> ExchangeDeviceAuthAsync(
+        Uri relayBaseUri,
+        DeviceAuthExchangeRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(relayBaseUri);
+        ArgumentNullException.ThrowIfNull(request);
+
+        var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, "/v1/auth/exchange");
+        using var httpRequest = CreateJsonPostRequest(endpoint, request);
+        return await SendAndDeserializeAsync<DeviceAuthExchangeResponse>(httpRequest, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static HttpRequestMessage CreateJsonPostRequest<TPayload>(Uri endpoint, TPayload payload)
+    {
+        var json = JsonSerializer.Serialize(payload, MirrorFrameCodec.JsonOptions);
+        return new HttpRequestMessage(HttpMethod.Post, endpoint)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+    }
+
     private async Task<T> SendAndDeserializeAsync<T>(
         HttpRequestMessage request,
         CancellationToken cancellationToken)
@@ -113,9 +207,7 @@ public sealed class RelayHttpClient : IRelayHttpClient
                 var parsedError = TryParseError(body);
                 var errorCode = !string.IsNullOrWhiteSpace(parsedError?.Code)
                     ? parsedError.Code
-                    : response.StatusCode == HttpStatusCode.Unauthorized
-                        ? MirrorErrorCodes.Unauthorized
-                        : MirrorErrorCodes.InternalError;
+                    : MapFallbackStatusErrorCode(response.StatusCode);
 
                 var message = !string.IsNullOrWhiteSpace(parsedError?.Message)
                     ? parsedError.Message
@@ -165,6 +257,17 @@ public sealed class RelayHttpClient : IRelayHttpClient
                 innerException: ex);
         }
     }
+
+    private static string MapFallbackStatusErrorCode(HttpStatusCode statusCode) => statusCode switch
+    {
+        HttpStatusCode.Unauthorized => MirrorErrorCodes.Unauthorized,
+        HttpStatusCode.Forbidden => MirrorErrorCodes.DeviceNotTrusted,
+        HttpStatusCode.NotFound => MirrorErrorCodes.PairingExpired,
+        HttpStatusCode.TooManyRequests => MirrorErrorCodes.PairingRateLimited,
+        HttpStatusCode.ServiceUnavailable => MirrorErrorCodes.AgentOffline,
+        HttpStatusCode.BadRequest => MirrorErrorCodes.InvalidRequest,
+        _ => MirrorErrorCodes.InternalError,
+    };
 
     private static RelayHttpErrorResponse? TryParseError(string body)
     {

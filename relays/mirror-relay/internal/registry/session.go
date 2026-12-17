@@ -38,15 +38,16 @@ type TunnelSession struct {
 
 	lastHeartbeatUnixNano atomic.Int64
 
-	conn      *websocket.Conn
-	cfg       RegistryConfig
-	onClose   func(*TunnelSession)
-	sessCtx   context.Context
-	cancelCtx context.CancelFunc
-	controlCh chan []byte
-	dataCh    chan []byte
-	done      chan struct{}
-	closeOnce sync.Once
+	conn           *websocket.Conn
+	cfg            RegistryConfig
+	onClose        func(*TunnelSession)
+	onPairDecision func(agentID string, decision v1.PairDecisionPayload)
+	sessCtx        context.Context
+	cancelCtx      context.CancelFunc
+	controlCh      chan []byte
+	dataCh         chan []byte
+	done           chan struct{}
+	closeOnce      sync.Once
 
 	streamsMu    sync.Mutex
 	streams      map[uint32]*StreamHandle
@@ -58,6 +59,10 @@ type TunnelSession struct {
 	probeMu       sync.Mutex
 	pendingProbes map[string]chan struct{}
 	nextProbeID   atomic.Uint64
+
+	rpcMu             sync.Mutex
+	pendingChallenges map[string]chan v1.DeviceAuthChallengeResultPayload
+	pendingExchanges  map[string]chan v1.DeviceAuthExchangeResultPayload
 }
 
 func newTunnelSession(
@@ -66,28 +71,32 @@ func newTunnelSession(
 	conn *websocket.Conn,
 	cfg RegistryConfig,
 	onClose func(*TunnelSession),
+	onPairDecision func(agentID string, decision v1.PairDecisionPayload),
 ) *TunnelSession {
 	now := time.Now().UTC()
 	sessCtx, cancelCtx := context.WithCancel(context.Background())
 	s := &TunnelSession{
-		AgentID:       hello.AgentID,
-		Generation:    generation,
-		OS:            hello.OS,
-		Arch:          hello.Arch,
-		Hostname:      hello.Hostname,
-		WorkDir:       hello.WorkDir,
-		AgentVersion:  hello.AgentVersion,
-		ConnectedAt:   now,
-		conn:          conn,
-		cfg:           cfg,
-		onClose:       onClose,
-		sessCtx:       sessCtx,
-		cancelCtx:     cancelCtx,
-		controlCh:     make(chan []byte, 256),
-		dataCh:        make(chan []byte, 1024),
-		done:          make(chan struct{}),
-		streams:       make(map[uint32]*StreamHandle),
-		pendingProbes: make(map[string]chan struct{}),
+		AgentID:           hello.AgentID,
+		Generation:        generation,
+		OS:                hello.OS,
+		Arch:              hello.Arch,
+		Hostname:          hello.Hostname,
+		WorkDir:           hello.WorkDir,
+		AgentVersion:      hello.AgentVersion,
+		ConnectedAt:       now,
+		conn:              conn,
+		cfg:               cfg,
+		onClose:           onClose,
+		onPairDecision:    onPairDecision,
+		sessCtx:           sessCtx,
+		cancelCtx:         cancelCtx,
+		controlCh:         make(chan []byte, 256),
+		dataCh:            make(chan []byte, 1024),
+		done:              make(chan struct{}),
+		streams:           make(map[uint32]*StreamHandle),
+		pendingProbes:     make(map[string]chan struct{}),
+		pendingChallenges: make(map[string]chan v1.DeviceAuthChallengeResultPayload),
+		pendingExchanges:  make(map[string]chan v1.DeviceAuthExchangeResultPayload),
 	}
 	s.lastHeartbeatUnixNano.Store(now.UnixNano())
 	return s
@@ -152,6 +161,11 @@ func (s *TunnelSession) failPending() {
 	s.probeMu.Lock()
 	clear(s.pendingProbes)
 	s.probeMu.Unlock()
+
+	s.rpcMu.Lock()
+	clear(s.pendingChallenges)
+	clear(s.pendingExchanges)
+	s.rpcMu.Unlock()
 
 	s.streamsMu.Lock()
 	all := make([]*StreamHandle, 0, len(s.streams))
@@ -231,6 +245,111 @@ func (s *TunnelSession) removeStream(id uint32) {
 	s.streamsMu.Lock()
 	delete(s.streams, id)
 	s.streamsMu.Unlock()
+}
+
+func doControlRPC[Resp any](
+	s *TunnelSession,
+	ctx context.Context,
+	pending map[string]chan Resp,
+	frameType v1.FrameType,
+	buildPayload func(reqID string) any,
+) (Resp, error) {
+	var zero Resp
+	reqID := v1.NewRPCRequestID()
+	ch := make(chan Resp, 1)
+
+	s.rpcMu.Lock()
+	select {
+	case <-s.done:
+		s.rpcMu.Unlock()
+		return zero, ErrAgentOffline
+	default:
+	}
+	pending[reqID] = ch
+	s.rpcMu.Unlock()
+
+	defer func() {
+		s.rpcMu.Lock()
+		delete(pending, reqID)
+		s.rpcMu.Unlock()
+	}()
+
+	frameBytes, err := v1.EncodeJSONFrame(frameType, 0, v1.FlagFin, buildPayload(reqID))
+	if err != nil {
+		return zero, err
+	}
+	if err := s.SendControl(ctx, frameBytes); err != nil {
+		return zero, err
+	}
+	select {
+	case <-s.done:
+		return zero, ErrAgentOffline
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	case res := <-ch:
+		return res, nil
+	}
+}
+
+func dispatchControlRPC[Resp any](
+	s *TunnelSession,
+	pending map[string]chan Resp,
+	frame v1.Frame,
+	requestID func(Resp) string,
+) {
+	res, err := v1.DecodeJSONPayload[Resp](frame)
+	if err != nil {
+		return
+	}
+	reqID := requestID(res)
+	if reqID == "" {
+		return
+	}
+	s.rpcMu.Lock()
+	ch := pending[reqID]
+	s.rpcMu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- res:
+		default:
+		}
+	}
+}
+
+func (s *TunnelSession) SendPairRequest(ctx context.Context, req v1.PairRequestPayload) error {
+	frameBytes, err := v1.EncodeJSONFrame(v1.FramePairRequest, 0, v1.FlagFin, req)
+	if err != nil {
+		return err
+	}
+	return s.SendControl(ctx, frameBytes)
+}
+
+func (s *TunnelSession) RequestDeviceAuthChallenge(
+	ctx context.Context,
+	agentID, clientDeviceID string,
+) (v1.DeviceAuthChallengeResultPayload, error) {
+	return doControlRPC(s, ctx, s.pendingChallenges, v1.FrameDeviceAuthChallenge, func(reqID string) any {
+		return v1.DeviceAuthChallengePayload{
+			RequestID:      reqID,
+			AgentID:        agentID,
+			ClientDeviceID: clientDeviceID,
+		}
+	})
+}
+
+func (s *TunnelSession) RequestDeviceAuthExchange(
+	ctx context.Context,
+	agentID, challengeID, clientDeviceID, signature string,
+) (v1.DeviceAuthExchangeResultPayload, error) {
+	return doControlRPC(s, ctx, s.pendingExchanges, v1.FrameDeviceAuthExchange, func(reqID string) any {
+		return v1.DeviceAuthExchangePayload{
+			RequestID:      reqID,
+			AgentID:        agentID,
+			ChallengeID:    challengeID,
+			ClientDeviceID: clientDeviceID,
+			Signature:      signature,
+		}
+	})
 }
 
 // Probe sends a correlated PING control frame with a unique opaque nonce
@@ -434,6 +553,60 @@ func (s *TunnelSession) handleFrame(frame v1.Frame) {
 			close(ch)
 		}
 
+	case v1.FramePairDecision:
+		decision, err := v1.DecodeJSONPayload[v1.PairDecisionPayload](frame)
+		if err != nil || decision.RequestID == "" {
+			return
+		}
+		if s.onPairDecision != nil {
+			s.onPairDecision(s.AgentID, decision)
+		}
+
+	case v1.FrameDeviceAuthChallengeResult:
+		dispatchControlRPC(s, s.pendingChallenges, frame, func(r v1.DeviceAuthChallengeResultPayload) string {
+			return r.RequestID
+		})
+
+	case v1.FrameDeviceAuthExchangeResult:
+		dispatchControlRPC(s, s.pendingExchanges, frame, func(r v1.DeviceAuthExchangeResultPayload) string {
+			return r.RequestID
+		})
+
+	case v1.FrameGrantRevoked:
+		payload, err := v1.DecodeJSONPayload[v1.GrantRevokedPayload](frame)
+		if err != nil || payload.GrantID == "" {
+			return
+		}
+		s.streamsMu.Lock()
+		var matched []*StreamHandle
+		for id, st := range s.streams {
+			if st.GrantID() == payload.GrantID {
+				matched = append(matched, st)
+				delete(s.streams, id)
+			}
+		}
+		s.streamsMu.Unlock()
+
+		for _, st := range matched {
+			st.abort(string(v1.CodeDeviceRevoked), "Device authorization revoked")
+		}
+		slog.Info("tunnel grant revoked",
+			"agentId", s.AgentID,
+			"grantId", payload.GrantID,
+			"closedStreams", len(matched),
+		)
+		ackBytes, err := v1.EncodeJSONFrame(v1.FrameGrantRevokedAck, 0, v1.FlagFin, v1.GrantRevokedAckPayload{
+			GrantID:       payload.GrantID,
+			ClosedStreams: len(matched),
+		})
+		if err != nil {
+			slog.Warn("tunnel grant_revoked_ack encode failed", "agentId", s.AgentID, "grantId", payload.GrantID, "err", err)
+			return
+		}
+		if !s.trySendControl(ackBytes) {
+			slog.Warn("tunnel control channel full; dropping grant_revoked_ack", "agentId", s.AgentID, "grantId", payload.GrantID)
+		}
+
 	default:
 		if frame.StreamID == 0 {
 			return
@@ -458,7 +631,26 @@ func (s *TunnelSession) handleFrame(frame v1.Frame) {
 			s.removeStream(frame.StreamID)
 			st.abort(reset.Code, reset.Reason)
 
-		case v1.FrameExecStarted, v1.FrameStdoutData, v1.FrameStderrData, v1.FrameExecExit, v1.FrameStreamWindow:
+		case v1.FrameExecStarted:
+			if started, err := v1.DecodeJSONPayload[v1.ExecStartedPayload](frame); err == nil && started.GrantID != "" {
+				st.SetGrantID(started.GrantID)
+			}
+			if !st.push(StreamMessage{
+				Type:    frame.Type,
+				Flags:   frame.Flags,
+				Payload: frame.Payload,
+			}) {
+				s.removeStream(frame.StreamID)
+				slog.Warn("tunnel stream aborted on inbox overflow", "agentId", s.AgentID, "streamId", frame.StreamID)
+				if resetBytes, err := v1.EncodeJSONFrame(v1.FrameStreamReset, frame.StreamID, v1.FlagFin, v1.StreamResetPayload{
+					Code:   string(v1.CodeStreamOverflow),
+					Reason: "Stream inbox overflow",
+				}); err == nil {
+					_ = s.trySendControl(resetBytes)
+				}
+			}
+
+		case v1.FrameStdoutData, v1.FrameStderrData, v1.FrameExecExit, v1.FrameStreamWindow:
 			if !st.push(StreamMessage{
 				Type:    frame.Type,
 				Flags:   frame.Flags,

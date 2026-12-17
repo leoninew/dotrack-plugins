@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using System.Threading.Channels;
+using DotRack.Plugin.Mirror.Configuration;
 using DotRack.Plugin.Mirror.Protocol;
 using DotRack.Plugin.Mirror.Security;
 
@@ -46,6 +47,12 @@ public sealed record AgentExecutionOptions
 
     /// <summary>Grace period before escalating soft signals to <c>Process.Kill(entireProcessTree: true)</c>.</summary>
     public TimeSpan SignalGracePeriod { get; init; } = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>Authentication mode (<c>auto</c>, <c>device</c>, or <c>token</c>).</summary>
+    public MirrorAuthMode AuthMode { get; init; } = MirrorAuthMode.Auto;
+
+    /// <summary>Optional Stage 2 device authentication service for verifying bound device tokens.</summary>
+    public DeviceAuthService? DeviceAuthService { get; init; }
 
     /// <summary>Optional audit log writer receiving one record per execution attempt.</summary>
     public AuditLogWriter? AuditWriter { get; init; }
@@ -155,6 +162,34 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
     }
 
     /// <summary>
+    /// Immediately aborts all active execution streams bound to <paramref name="grantId"/>,
+    /// sending <c>STREAM_RESET</c> and killing their process trees.
+    /// </summary>
+    public int AbortStreamsByGrant(
+        string grantId,
+        string errorCode = MirrorErrorCodes.DeviceRevoked,
+        string reason = "Device authorization has been revoked.")
+    {
+        if (string.IsNullOrWhiteSpace(grantId))
+        {
+            return 0;
+        }
+
+        var abortedCount = 0;
+        foreach (var kvp in _streams)
+        {
+            if (string.Equals(kvp.Value.GrantId, grantId, StringComparison.Ordinal))
+            {
+                SendResetControl(kvp.Key, errorCode, reason);
+                kvp.Value.AbortFromPeer(errorCode, reason);
+                abortedCount++;
+            }
+        }
+
+        return abortedCount;
+    }
+
+    /// <summary>
     /// Aborts all active streams and waits for their child process trees to terminate cleanly.
     /// </summary>
     public async Task AbortAllStreamsAsync()
@@ -210,23 +245,27 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
         var requestId = string.IsNullOrWhiteSpace(open.RequestId) ? $"req_{streamId}" : open.RequestId;
         var envKeys = open.Env is { Count: > 0 } ? open.Env.Keys.OrderBy(static k => k, StringComparer.Ordinal).ToArray() : null;
 
-        // 1. Local constant-time callerToken verification (fail-closed unless AllowNoCallerToken is true)
-        if (!_options.AllowNoCallerToken &&
-            !MirrorSecretHasher.FixedTimeEqualsSecret(open.CallerToken, _options.ExpectedCallerToken))
+        // 1. Authorize caller according to configured --auth-mode (auto | device | token)
+        var auth = AuthorizeExecOpen(open);
+        if (!auth.IsAuthorized)
         {
-            SendResetControl(streamId, MirrorErrorCodes.CallerAuthFailed, "Invalid or missing caller token.");
+            var errCode = auth.ErrorCode ?? MirrorErrorCodes.CallerAuthFailed;
+            SendResetControl(streamId, errCode, auth.ErrorMessage ?? "Authorization failed.");
             await WriteAuditSafeAsync(new MirrorAuditEntry
             {
                 RequestId = requestId,
                 AgentId = _options.AgentId,
                 Generation = _options.Generation,
-                Outcome = MirrorErrorCodes.CallerAuthFailed,
+                Outcome = errCode,
                 Argv = open.Argv ?? [],
                 Shell = open.Shell,
                 Cwd = open.Cwd,
                 EnvKeys = envKeys,
                 DurationMs = ElapsedMs(startedTimestamp),
-                ErrorCode = MirrorErrorCodes.CallerAuthFailed,
+                ErrorCode = errCode,
+                ClientDeviceId = auth.ClientDeviceId ?? open.ClientDeviceId,
+                GrantId = auth.GrantId,
+                AuthMethod = auth.AuthMethod,
             }).ConfigureAwait(false);
             return;
         }
@@ -313,7 +352,10 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
                 _options.StreamWindowBytes,
                 _options.WindowReplenishThresholdBytes,
                 _options.SignalGracePeriod,
-                _sessionCts.Token);
+                _sessionCts.Token,
+                auth.GrantId,
+                auth.ClientDeviceId,
+                auth.AuthMethod);
 
             if (!_streams.TryAdd(streamId, active))
             {
@@ -434,7 +476,8 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
         using (process)
         {
             active.AttachProcess(process);
-
+            try
+            {
             var startedAt = DateTimeOffset.UtcNow.ToString("O");
             await TrySendDataFrameAsync(
                 MirrorFrame.CreateJson(
@@ -446,6 +489,7 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
                         RequestId = requestId,
                         Pid = process.Id,
                         StartedAt = startedAt,
+                        GrantId = active.GrantId,
                     }),
                 active.AbortedToken).ConfigureAwait(false);
 
@@ -557,6 +601,9 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
                     TimedOut = active.TimedOut,
                     Cancelled = true,
                     ErrorCode = active.AbortCode,
+                    ClientDeviceId = active.ClientDeviceId,
+                    GrantId = active.GrantId,
+                    AuthMethod = active.AuthMethod,
                 }).ConfigureAwait(false);
                 return;
             }
@@ -598,7 +645,17 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
                 DurationMs = durationMs,
                 TimedOut = active.TimedOut,
                 Cancelled = active.Cancelled,
+                ClientDeviceId = active.ClientDeviceId,
+                GrantId = active.GrantId,
+                AuthMethod = active.AuthMethod,
             }).ConfigureAwait(false);
+            }
+            finally
+            {
+                // Detach under ActiveStream's gate before `using (process)` disposes the Win32/POSIX handle,
+                // guaranteeing any in-flight Process.Kill(entireProcessTree: true) finishes killing descendants first.
+                active.DetachProcess();
+            }
         }
     }
 
@@ -949,6 +1006,80 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
         }
     }
 
+    private ExecAuthOutcome AuthorizeExecOpen(ExecOpenPayload open)
+    {
+        var hasDeviceCreds = !string.IsNullOrWhiteSpace(open.DeviceAuthToken) ||
+                             !string.IsNullOrWhiteSpace(open.ClientDeviceId);
+
+        switch (_options.AuthMode)
+        {
+            case MirrorAuthMode.Device:
+                if (_options.DeviceAuthService is null)
+                {
+                    return new ExecAuthOutcome(false, MirrorErrorCodes.DeviceNotTrusted, "Device authentication service is not configured.", null, open.ClientDeviceId, "device");
+                }
+
+                if (!hasDeviceCreds)
+                {
+                    return new ExecAuthOutcome(false, MirrorErrorCodes.DeviceNotTrusted, "Device authentication is required by this agent (--auth-mode device).", null, null, "device");
+                }
+
+                var devOnly = _options.DeviceAuthService.ValidateDeviceAuthToken(open.ClientDeviceId, open.DeviceAuthToken);
+                return devOnly.IsValid
+                    ? new ExecAuthOutcome(true, null, null, devOnly.GrantId, devOnly.ClientDeviceId, "device")
+                    : new ExecAuthOutcome(false, devOnly.ErrorCode ?? MirrorErrorCodes.InvalidDeviceAuth, $"Device authorization rejected ({devOnly.ErrorCode}).", devOnly.GrantId, devOnly.ClientDeviceId, "device");
+
+            case MirrorAuthMode.Token:
+                if (_options.AllowNoCallerToken)
+                {
+                    return new ExecAuthOutcome(true, null, null, null, null, "none");
+                }
+
+                return MirrorSecretHasher.FixedTimeEqualsSecret(open.CallerToken, _options.ExpectedCallerToken)
+                    ? new ExecAuthOutcome(true, null, null, null, null, "token")
+                    : new ExecAuthOutcome(false, MirrorErrorCodes.CallerAuthFailed, "Invalid or missing caller token.", null, null, "token");
+
+            case MirrorAuthMode.Auto:
+            default:
+                if (hasDeviceCreds && _options.DeviceAuthService is not null)
+                {
+                    var devAuto = _options.DeviceAuthService.ValidateDeviceAuthToken(open.ClientDeviceId, open.DeviceAuthToken);
+                    if (devAuto.IsValid)
+                    {
+                        return new ExecAuthOutcome(true, null, null, devAuto.GrantId, devAuto.ClientDeviceId, "device");
+                    }
+
+                    return new ExecAuthOutcome(false, devAuto.ErrorCode ?? MirrorErrorCodes.InvalidDeviceAuth, $"Device authorization rejected ({devAuto.ErrorCode}).", devAuto.GrantId, devAuto.ClientDeviceId, "device");
+                }
+
+                if (!string.IsNullOrEmpty(_options.ExpectedCallerToken) &&
+                    MirrorSecretHasher.FixedTimeEqualsSecret(open.CallerToken, _options.ExpectedCallerToken))
+                {
+                    return new ExecAuthOutcome(true, null, null, null, null, "token");
+                }
+
+                if (_options.AllowNoCallerToken)
+                {
+                    return new ExecAuthOutcome(true, null, null, null, null, "none");
+                }
+
+                if (!string.IsNullOrEmpty(open.CallerToken) || !string.IsNullOrEmpty(_options.ExpectedCallerToken))
+                {
+                    return new ExecAuthOutcome(false, MirrorErrorCodes.CallerAuthFailed, "Invalid or missing caller token.", null, null, "token");
+                }
+
+                return new ExecAuthOutcome(false, MirrorErrorCodes.DeviceNotTrusted, "Device authentication or valid caller token is required.", null, open.ClientDeviceId, "device");
+        }
+    }
+
+    private readonly record struct ExecAuthOutcome(
+        bool IsAuthorized,
+        string? ErrorCode,
+        string? ErrorMessage,
+        string? GrantId,
+        string? ClientDeviceId,
+        string AuthMethod);
+
     private sealed class ActiveStream : IDisposable
     {
         private readonly TimeSpan _signalGracePeriod;
@@ -967,9 +1098,15 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
             int initialWindowBytes,
             int replenishThresholdBytes,
             TimeSpan signalGracePeriod,
-            CancellationToken sessionToken)
+            CancellationToken sessionToken,
+            string? grantId = null,
+            string? clientDeviceId = null,
+            string? authMethod = null)
         {
             StreamId = streamId;
+            GrantId = grantId;
+            ClientDeviceId = clientDeviceId;
+            AuthMethod = authMethod;
             _signalGracePeriod = signalGracePeriod;
             SendWindow = new StreamSendWindow(initialWindowBytes);
             ReceiveWindow = new StreamReceiveWindow(replenishThresholdBytes);
@@ -982,6 +1119,12 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
         }
 
         public uint StreamId { get; }
+
+        public string? GrantId { get; }
+
+        public string? ClientDeviceId { get; }
+
+        public string? AuthMethod { get; }
 
         public StreamSendWindow SendWindow { get; }
 
@@ -1013,6 +1156,14 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
             }
         }
 
+        public void DetachProcess()
+        {
+            lock (_gate)
+            {
+                _process = null;
+            }
+        }
+
         public void EnqueueStdin(byte[] data, bool fin)
         {
             _stdinChannel.Writer.TryWrite((data, fin));
@@ -1034,29 +1185,15 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
                 return;
             }
 
-            Process? proc;
             lock (_gate)
             {
-                proc = _process;
+                TryKillProcessTree(_process);
             }
-
-            TryKillProcessTree(proc);
         }
 
         public void RequestSignal(string signal)
         {
             Interlocked.Exchange(ref _cancelled, 1);
-
-            Process? proc;
-            lock (_gate)
-            {
-                proc = _process;
-            }
-
-            if (proc is null)
-            {
-                return;
-            }
 
             var normalized = string.IsNullOrWhiteSpace(signal)
                 ? MirrorProtocolConstants.SignalInt
@@ -1064,8 +1201,30 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
 
             if (normalized == MirrorProtocolConstants.SignalKill || OperatingSystem.IsWindows())
             {
-                TryKillProcessTree(proc);
+                lock (_gate)
+                {
+                    TryKillProcessTree(_process);
+                }
+
                 return;
+            }
+
+            int pid;
+            lock (_gate)
+            {
+                if (_process is null)
+                {
+                    return;
+                }
+
+                try
+                {
+                    pid = _process.Id;
+                }
+                catch
+                {
+                    return;
+                }
             }
 
             // On Unix, attempt graceful SIGINT/SIGTERM first, then escalate to Kill(entireProcessTree: true) after grace period.
@@ -1073,7 +1232,7 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
             {
                 try
                 {
-                    TrySendPosixSignal(proc.Id, normalized);
+                    TrySendPosixSignal(pid, normalized);
                 }
                 catch
                 {
@@ -1089,7 +1248,10 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
                     // Aborted early.
                 }
 
-                TryKillProcessTree(proc);
+                lock (_gate)
+                {
+                    TryKillProcessTree(_process);
+                }
             });
         }
 
@@ -1111,6 +1273,14 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
             }
 
             Interlocked.Exchange(ref _cancelled, 1);
+
+            // Kill the entire process tree while holding _gate BEFORE cancelling I/O pumps so
+            // `using (process)` cannot dispose the process handle mid-tree-walk on Windows.
+            lock (_gate)
+            {
+                TryKillProcessTree(_process);
+            }
+
             SendWindow.Abort();
             _stdinChannel.Writer.TryComplete();
 
@@ -1122,14 +1292,6 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
             {
                 // Already disposed.
             }
-
-            Process? proc;
-            lock (_gate)
-            {
-                proc = _process;
-            }
-
-            TryKillProcessTree(proc);
         }
 
         public void Dispose()

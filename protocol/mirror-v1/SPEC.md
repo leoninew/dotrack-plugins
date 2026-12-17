@@ -1,6 +1,6 @@
 # Mirror Protocol v1 Specification (`mirror-v1`)
 
-最后修改时间: 2026-12-17 13:00:00
+最后修改时间: 2026-12-17 13:38:00
 
 本规范是 `dotrack-mirror` 中 Go 中继（`relays/mirror-relay`）与 .NET 插件（`plugins/DotRack.Plugin.Mirror`）共同遵守的**跨语言权威线协议契约**。所有常量、帧头编码、载荷结构与边界样本同步固化在 [fixtures/frames.json](fixtures/frames.json)，双方测试套件必须同时读取同一夹具完成双向编解码核验。
 
@@ -50,7 +50,15 @@
 | `3` | `AUTH_ERROR` | `authError` | `0` | Relay → Peer | Control | UTF-8 JSON |
 | `4` | `PING` | `ping` | `0` | 双向 | Control | 原始字节或 JSON |
 | `5` | `PONG` | `pong` | `0` | 双向 | Control | 原样回显或 JSON |
-| `10..19` | *预留* | — | — | — | — | 预留给阶段 2 `mirror-device-auth` |
+| `10` | `PAIR_REQUEST` | `pairRequest` | `0` | Relay → Agent | Control | UTF-8 JSON |
+| `11` | `PAIR_DECISION` | `pairDecision` | `0` | Agent → Relay | Control | UTF-8 JSON |
+| `12` | `GRANT_REVOKED` | `grantRevoked` | `0` | Agent → Relay | Control | UTF-8 JSON |
+| `13` | `GRANT_REVOKED_ACK` | `grantRevokedAck` | `0` | Relay → Agent | Control | UTF-8 JSON |
+| `14` | `DEVICE_AUTH_CHALLENGE` | `deviceAuthChallenge` | `0` | Relay → Agent | Control | UTF-8 JSON |
+| `15` | `DEVICE_AUTH_CHALLENGE_RESULT` | `deviceAuthChallengeResult` | `0` | Agent → Relay | Control | UTF-8 JSON |
+| `16` | `DEVICE_AUTH_EXCHANGE` | `deviceAuthExchange` | `0` | Relay → Agent | Control | UTF-8 JSON |
+| `17` | `DEVICE_AUTH_EXCHANGE_RESULT` | `deviceAuthExchangeResult` | `0` | Agent → Relay | Control | UTF-8 JSON |
+| `18..19` | *预留* | — | — | — | — | 未来控制扩展预留 |
 | `20` | `EXEC_OPEN` | `execOpen` | `>= 1` | Caller → Relay → Agent | Data | UTF-8 JSON |
 | `21` | `EXEC_STARTED` | `execStarted` | `>= 1` | Agent → Relay → Caller | Data | UTF-8 JSON |
 | `22` | `STDIN_DATA` | `stdinData` | `>= 1` | Caller → Relay → Agent | Data | 原始二进制字节 |
@@ -61,7 +69,7 @@
 | `40` | `STREAM_WINDOW` | `streamWindow` | `>= 1` | 双向 | Control | UTF-8 JSON |
 | `41` | `STREAM_RESET` | `streamReset` | `>= 0` | 双向 | Control | UTF-8 JSON |
 
-**队列抢占规则**：发送器维护 `controlCh`（高优先级）与 `dataCh`（数据队列）。`AUTH_*`、`PING`/`PONG`、`EXEC_SIGNAL`、`STREAM_WINDOW`、`STREAM_RESET` 严格抢占数据帧发送，防止高吞吐输出阻塞心跳、中断或流控补窗；`EXEC_OPEN`、`EXEC_STARTED`、`STDIN_DATA`、`STDOUT_DATA`、`STDERR_DATA`、`EXEC_EXIT` 按 FIFO 走数据队列以保证单流生命周期与输出顺序不被打乱。
+**队列抢占规则**：发送器维护 `controlCh`（高优先级）与 `dataCh`（数据队列）。所有 `StreamID == 0` 帧（`AUTH_*`、`PING`/`PONG`、`PAIR_*`、`GRANT_REVOKED*`、`DEVICE_AUTH_*`）以及 `EXEC_SIGNAL`、`STREAM_WINDOW`、`STREAM_RESET` 严格抢占数据帧发送，防止高吞吐输出阻塞心跳、配对/鉴权 RPC、撤销通知、中断或流控补窗；`EXEC_OPEN`、`EXEC_STARTED`、`STDIN_DATA`、`STDOUT_DATA`、`STDERR_DATA`、`EXEC_EXIT` 按 FIFO 走数据队列以保证单流生命周期与输出顺序不被打乱。
 
 ## 4. 载荷 JSON 契约
 
@@ -111,6 +119,8 @@
   "agentId": "build-linux-01",
   "requestId": "req_01",
   "callerToken": "tok_example_caller",
+  "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+  "deviceAuthToken": "mdt_example_bound_token",
   "argv": ["git", "status", "--short"],
   "shell": false,
   "cwd": "/workspace",
@@ -122,7 +132,7 @@
 }
 ```
 
-- `callerToken`（可选字段，省略或空字符串表示未提供）：中继**严禁**校验、记录日志或落盘 `callerToken`，仅透传给目标 Agent A，由 Agent A 在本地使用恒定时间 SHA-256 比对验证。
+- `callerToken`（可选，阶段 1 兼容）与 `clientDeviceId` / `deviceAuthToken`（可选，阶段 2 零信任设备鉴权）：中继**严禁**校验、记录日志或落盘 `callerToken` 与 `deviceAuthToken`，仅透传给目标 Agent A 本地验证。
 - `argv`：必填非空字符串数组。`shell == false` 时 `argv[0]` 直接作为可执行文件、`argv[1..]` 作为参数列表（不经 shell 解释）；`shell == true` 时在 Windows 上通过 `cmd.exe /c`、在 Unix 上通过 `/bin/sh -c` 执行（当 `argv.length == 1` 时原样传入 `argv[0]`；当 `argv.length > 1` 时 Unix 传 `/bin/sh -c 'exec "$@"' _ <argv...>`，Windows 以标准空格安全拼接参数调用 `cmd.exe /c`）。
 - `cwd`（可选）、`env`（可选追加环境变量映射）、`timeoutSec`（`<= 0` 表示使用 Agent 默认最大超时）。
 - `hasStdin`：若为 `false`，Agent 启动子进程后立即关闭其标准输入，避免等待 stdin 挂起。
@@ -133,9 +143,12 @@
 {
   "requestId": "req_01",
   "pid": 12345,
-  "startedAt": "2026-12-17T05:00:00Z"
+  "startedAt": "2026-12-17T05:00:00Z",
+  "grantId": "grt_0123456789abcdef"
 }
 ```
+
+- `grantId`（可选）：当本次执行经由阶段 2 设备授权通过时由 Agent A 填入；中继将 `grantId` 绑定至该 `StreamHandle`，在后续收到 `GRANT_REVOKED` 时可按 `grantId` 即时中止全部关联在途执行流。
 
 ### 4.6 `STDIN_DATA` / `STDOUT_DATA` / `STDERR_DATA`（type=22/23/24）
 
@@ -186,18 +199,10 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
 ## 5. 标识符、错误码与退出码契约
 
 - **`agentId` 正则**：`^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`（2–64 字符，字母/数字开头，允许 `.`、`_`、`-`）。
+- **`clientDeviceId` 正则**：`^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$`（4–64 字符，默认生成 `dev-<16位小写hex>`）。
 - **标准错误码**：
-  - `auth_failed`
-  - `caller_auth_failed`
-  - `agent_offline`
-  - `invalid_agent_id`
-  - `invalid_request`
-  - `max_streams_reached`
-  - `exec_start_failed`
-  - `stream_overflow`
-  - `tunnel_disconnected`
-  - `unauthorized`
-  - `internal_error`
+  - 阶段 1 基础码：`auth_failed`、`caller_auth_failed`、`agent_offline`、`invalid_agent_id`、`invalid_request`、`max_streams_reached`、`exec_start_failed`、`stream_overflow`、`tunnel_disconnected`、`unauthorized`、`internal_error`
+  - 阶段 2 设备鉴权码：`device_not_trusted`、`device_revoked`、`invalid_device_auth`、`invalid_device_signature`、`challenge_expired`、`device_token_expired`、`pairing_expired`、`pairing_rejected`、`pairing_rate_limited`
 - **B 端 `dotrack mirror exec` 进程退出码**：
   - 远端命令正常结束：原样透传远端 `exitCode`（`0–255`）；
   - 传输层/鉴权/离线/断连/超时异常：`255`（同时在 `stderr` 输出 `[mirror:<errorCode>] <message>`，`--output json` 中 `transportOk: false`）；
@@ -215,7 +220,55 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
   - 首帧为 `EXEC_OPEN`（`streamId = 1`）：路由至目标在线 Agent 分配新隧道 `streamId` 并双向桥接所有流帧及 `STREAM_WINDOW`/`EXEC_SIGNAL`/`STREAM_RESET`；目标不可用时发 `STREAM_RESET` 并关闭。
   - 首帧为 `PING`（`streamId = 0`，可选载荷 `{"agentId":"...","clientTsMs":...}`）：中继向目标在线 Agent 隧道发送带关联探针的 `PING` 并等待 `PONG`，返回 `PONG`（`streamId = 0`）载荷 `{"agentId":"...","agentOnline":true,"generation":1,"relayRttMs":3,"clientTsMs":...}`；节点离线时发 `STREAM_RESET`（`code: "agent_offline"`）。
 
-## 7. 中继多平台产物命名与校验契约
+## 7. 阶段 2 零信任设备鉴权与配对协议（`mirror-device-auth`）
+
+跨语言 Ed25519 确定性向量与控制帧样本固化于 [fixtures/device_auth.json](fixtures/device_auth.json)。
+
+### 7.1 Ed25519 密钥与规范签名格式
+
+- 算法标识：`ed25519`（RFC 8032）。
+- 公钥与私钥种子编码：32 字节 raw 字节经 `base64url` 无填充编码（43 字符）；签名：64 字节 raw 字节经 `base64url` 无填充编码（86 字符）。
+- 公钥指纹：`SHA-256(pubKey32)` 前 8 字节的小写 16 位十六进制字符串。
+- 域隔离规范签名原文（UTF-8，LF `\n` 分隔，无末尾换行）：
+  1. 配对持有证明（`clientProof`）：
+     ```text
+     dotrack-mirror-v1:pair-proof
+     <agentId>
+     <clientDeviceId>
+     <clientKeyAlgorithm>
+     <clientPublicKey>
+     <clientProofIssuedAt>
+     ```
+     Agent A 须同时校验签名有效且 `|now - clientProofIssuedAt| <= 300s`。
+  2. 设备挑战签名（`signature`）：
+     ```text
+     dotrack-mirror-v1:device-auth
+     <agentId>
+     <clientDeviceId>
+     <challengeId>
+     <nonce>
+     ```
+     Agent A 须在首次校验时即刻销毁单次 `challengeId`（30s TTL），防止重放。
+
+### 7.2 控制帧载荷（`type = 10..17`, `streamId = 0`, `flags = FlagFin`）
+
+- `PAIR_REQUEST`（10）：`{ requestId, agentId, deviceLabel, confirmCode, expiresAt, clientDeviceId, clientKeyAlgorithm, clientPublicKey, clientFingerprint, clientProof, clientProofIssuedAt }`
+- `PAIR_DECISION`（11）：`{ requestId, approved, grantId?, clientDeviceId?, reason? }`
+- `GRANT_REVOKED`（12）：`{ grantId, clientDeviceId? }`
+- `GRANT_REVOKED_ACK`（13）：`{ grantId, closedStreams }`
+- `DEVICE_AUTH_CHALLENGE`（14）：`{ requestId, agentId, clientDeviceId }`
+- `DEVICE_AUTH_CHALLENGE_RESULT`（15）：`{ requestId, ok, errorCode?, challengeId?, nonce?, agentId?, expiresAt? }`
+- `DEVICE_AUTH_EXCHANGE`（16）：`{ requestId, agentId, challengeId, clientDeviceId, signature }`
+- `DEVICE_AUTH_EXCHANGE_RESULT`（17）：`{ requestId, ok, errorCode?, grantId?, deviceToken?, agentId?, expiresAt? }`
+
+### 7.3 中继配对与设备鉴权 HTTP 端点
+
+- `POST /v1/pairings`：请求 `{ agentId, deviceLabel, clientDeviceId, clientKeyAlgorithm, clientPublicKey, clientProof, clientProofIssuedAt }`；中继执行 IP/单节点/全局限流（默认单 IP `10/min`、单节点待审 `5`、全局 `256`；超限返回 `429` + `Retry-After: 30`），生成 `pair_<32hex>`、6 位数字 `confirmCode` 与 32 字节 base64url `claimSecret`（默认 TTL `120s`，上限 `180s`），经隧道发送 `PAIR_REQUEST`，返回 `200 OK` `{ requestId, agentId, confirmCode, claimSecret, status: "pending", expiresAt }`。
+- `GET /v1/pairings/{requestId}`：须带请求头 `X-Mirror-Claim-Secret: <claimSecret>`（常量时间校验，缺失/错误或已过期返回 `404` `pairing_expired`）；返回 `200 OK` `{ requestId, agentId, confirmCode, status: "pending|approved|rejected|expired|offline", grantId?, expiresAt }`。
+- `POST /v1/auth/challenge`：请求 `{ agentId, clientDeviceId }`；中继限流并经隧道 RPC `DEVICE_AUTH_CHALLENGE` 透传至目标在线 Agent A；成功返回 `200 OK` `{ challengeId, nonce, agentId, expiresAt }`，未信任/已撤销返回 `403`（`device_not_trusted` / `device_revoked`），离线返回 `503`（`agent_offline`）。
+- `POST /v1/auth/exchange`：请求 `{ agentId, challengeId, clientDeviceId, signature }`；中继限流并经隧道 RPC `DEVICE_AUTH_EXCHANGE` 透传至 Agent A；成功返回 `200 OK` `{ status: "authorized", agentId, grantId, deviceToken, expiresAt }`（中继严禁记录或落盘 `deviceToken`），验签失败返回 `401`（`invalid_device_signature` / `challenge_expired`），撤销返回 `403`（`device_revoked`）。
+
+## 8. 中继多平台产物命名与校验契约
 
 - 默认 GitHub Releases 仓库：`leoninew/dotrack-mirror`
 - 默认下载基址：`https://github.com/<repo>/releases/download/v<version>`

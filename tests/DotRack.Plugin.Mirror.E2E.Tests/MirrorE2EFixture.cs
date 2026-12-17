@@ -12,6 +12,15 @@ using Xunit;
 namespace DotRack.Plugin.Mirror.E2E.Tests;
 
 /// <summary>
+/// Shared xUnit collection ensuring the real Go <c>mirror-relay</c> binary and dual-target
+/// <c>DotRack.Plugin.Mirror</c> package are built once per test target framework without pack contention.
+/// </summary>
+[CollectionDefinition("MirrorE2E")]
+public sealed class MirrorE2ECollection : ICollectionFixture<MirrorE2EFixture>
+{
+}
+
+/// <summary>
 /// Shared class fixture that builds the real Go <c>mirror-relay</c> binary, packs dual-target
 /// <c>DotRack.Plugin.Mirror.0.1.0.nupkg</c>, and resolves the real <c>DotRack.Host</c> binary matching the active TFM.
 /// </summary>
@@ -307,6 +316,10 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
             args.Add($"-p:RestoreAdditionalProjectSources={localFeed}");
         }
 
+        // Serialize `dotnet pack` across parallel net8.0/net10.0 test hosts so MSBuild does not race on obj/Release/*.nuspec.
+        var lockPath = Path.Combine(Path.GetTempPath(), "dotrack-mirror-e2e-pack.lock");
+        await using var packLock = await AcquireCrossProcessLockAsync(lockPath, TimeSpan.FromMinutes(3)).ConfigureAwait(false);
+
         var (exitCode, output) = await RunSimpleProcessAsync(
             "dotnet",
             args,
@@ -327,6 +340,22 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
         }
 
         return nupkg;
+    }
+
+    private static async Task<FileStream> AcquireCrossProcessLockAsync(string lockPath, TimeSpan timeout)
+    {
+        var deadline = DateTimeOffset.UtcNow + timeout;
+        while (true)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(150).ConfigureAwait(false);
+            }
+        }
     }
 
     private static Task<string> ResolveDotRackHostDllAsync(string repoRoot, string workspaceRoot)

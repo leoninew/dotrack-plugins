@@ -16,7 +16,8 @@ namespace DotRack.Plugin.Mirror.E2E.Tests;
 /// <c>DotRack.Host</c> subprocesses with isolated <c>DOTRACK_HOME</c> plugin installations.
 /// Covers acceptance criteria A03, A04, A05, and A06.
 /// </summary>
-public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture) : IClassFixture<MirrorE2EFixture>
+[Collection("MirrorE2E")]
+public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
 {
     [Fact]
     public async Task PluginInstall_DoctorHealthy_AndAuthSecretStoreIsolation_WorkEndToEnd()

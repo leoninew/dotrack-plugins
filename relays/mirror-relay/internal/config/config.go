@@ -15,40 +15,50 @@ import (
 	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
 )
 
+const MaxPairingTTL = time.Duration(v1.MaxPairingTTLSeconds) * time.Second
+
 type TLSConfig struct {
 	CertFile string `json:"certFile"`
 	KeyFile  string `json:"keyFile"`
 }
 
 type Config struct {
-	ListenAddr           string        `json:"listenAddr"`
-	PublicOrigin         string        `json:"publicOrigin"`
-	AgentsFile           string        `json:"agentsFile"`
-	APIToken             string        `json:"apiToken,omitempty"`
-	TLS                  TLSConfig     `json:"tls"`
-	TrustedProxy         bool          `json:"trustedProxy"`
-	TrustedProxyCIDRs    []string      `json:"trustedProxyCidrs"`
-	AllowInsecureHTTP    bool          `json:"allowInsecureHttp"`
-	AutoRegister         bool          `json:"autoRegister"`
-	MaxAgents            int           `json:"maxAgents"`
-	HeartbeatInterval    time.Duration `json:"heartbeatInterval"`
-	HeartbeatTimeout     time.Duration `json:"heartbeatTimeout"`
-	MaxConcurrentStreams int           `json:"maxConcurrentStreams"`
-	StreamWindowBytes    int           `json:"streamWindowBytes"`
+	ListenAddr             string        `json:"listenAddr"`
+	PublicOrigin           string        `json:"publicOrigin"`
+	AgentsFile             string        `json:"agentsFile"`
+	APIToken               string        `json:"apiToken,omitempty"`
+	TLS                    TLSConfig     `json:"tls"`
+	TrustedProxy           bool          `json:"trustedProxy"`
+	TrustedProxyCIDRs      []string      `json:"trustedProxyCidrs"`
+	AllowInsecureHTTP      bool          `json:"allowInsecureHttp"`
+	AutoRegister           bool          `json:"autoRegister"`
+	MaxAgents              int           `json:"maxAgents"`
+	HeartbeatInterval      time.Duration `json:"heartbeatInterval"`
+	HeartbeatTimeout       time.Duration `json:"heartbeatTimeout"`
+	MaxConcurrentStreams   int           `json:"maxConcurrentStreams"`
+	StreamWindowBytes      int           `json:"streamWindowBytes"`
+	PairingTTL             time.Duration `json:"pairingTtl"`
+	ClaimMemoryTTL         time.Duration `json:"claimMemoryTtl"`
+	PairRateLimitPerMinute int           `json:"pairRateLimitPerMinute"`
+	PairMaxPendingPerAgent int           `json:"pairMaxPendingPerAgent"`
 
 	parsedTrustedCIDRs []*net.IPNet
 }
 
 func Default() Config {
 	return Config{
-		ListenAddr:           ":8443",
-		AgentsFile:           "./agents.json",
-		AutoRegister:         true,
-		MaxAgents:            128,
-		HeartbeatInterval:    v1.HeartbeatInterval,
-		HeartbeatTimeout:     v1.HeartbeatTimeout,
-		MaxConcurrentStreams: v1.MaxConcurrentStreams,
-		StreamWindowBytes:    v1.StreamWindowBytes,
+		ListenAddr:             ":8443",
+		AgentsFile:             "./agents.json",
+		AutoRegister:           true,
+		MaxAgents:              128,
+		HeartbeatInterval:      v1.HeartbeatInterval,
+		HeartbeatTimeout:       v1.HeartbeatTimeout,
+		MaxConcurrentStreams:   v1.MaxConcurrentStreams,
+		StreamWindowBytes:      v1.StreamWindowBytes,
+		PairingTTL:             time.Duration(v1.DefaultPairingTTLSeconds) * time.Second,
+		ClaimMemoryTTL:         time.Duration(v1.ClaimMemoryTTLSeconds) * time.Second,
+		PairRateLimitPerMinute: v1.DefaultPairRateLimitPerMinute,
+		PairMaxPendingPerAgent: v1.DefaultPairMaxPendingPerAgent,
 	}
 }
 
@@ -87,6 +97,33 @@ func (c *Config) applyDefaults() {
 	if c.StreamWindowBytes <= 0 {
 		c.StreamWindowBytes = def.StreamWindowBytes
 	}
+	if c.PairingTTL <= 0 {
+		c.PairingTTL = def.PairingTTL
+	}
+	if c.ClaimMemoryTTL <= 0 {
+		c.ClaimMemoryTTL = def.ClaimMemoryTTL
+	}
+	if c.PairRateLimitPerMinute <= 0 {
+		c.PairRateLimitPerMinute = def.PairRateLimitPerMinute
+	}
+	if c.PairMaxPendingPerAgent <= 0 {
+		c.PairMaxPendingPerAgent = def.PairMaxPendingPerAgent
+	}
+}
+
+func parseEnvDuration(raw string) (time.Duration, error) {
+	trimmed := strings.TrimSpace(raw)
+	if secs, err := strconv.Atoi(trimmed); err == nil {
+		if secs <= 0 {
+			return 0, errors.New("duration must be positive")
+		}
+		return time.Duration(secs) * time.Second, nil
+	}
+	d, err := time.ParseDuration(trimmed)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("must be a positive duration or seconds integer")
+	}
+	return d, nil
 }
 
 func parseEnvBool(raw string) (bool, error) {
@@ -168,11 +205,42 @@ func (c *Config) ApplyEnv() error {
 		}
 		c.MaxConcurrentStreams = val
 	}
+	if raw, ok := os.LookupEnv("MIRROR_RELAY_PAIRING_TTL"); ok && strings.TrimSpace(raw) != "" {
+		val, err := parseEnvDuration(raw)
+		if err != nil {
+			return fmt.Errorf("invalid MIRROR_RELAY_PAIRING_TTL value %q: %w", raw, err)
+		}
+		c.PairingTTL = val
+	}
+	if raw, ok := os.LookupEnv("MIRROR_RELAY_CLAIM_MEMORY_TTL"); ok && strings.TrimSpace(raw) != "" {
+		val, err := parseEnvDuration(raw)
+		if err != nil {
+			return fmt.Errorf("invalid MIRROR_RELAY_CLAIM_MEMORY_TTL value %q: %w", raw, err)
+		}
+		c.ClaimMemoryTTL = val
+	}
+	if raw, ok := os.LookupEnv("MIRROR_RELAY_PAIR_RATE_LIMIT_PER_MINUTE"); ok && strings.TrimSpace(raw) != "" {
+		val, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || val <= 0 {
+			return fmt.Errorf("invalid MIRROR_RELAY_PAIR_RATE_LIMIT_PER_MINUTE value %q: must be a positive integer", raw)
+		}
+		c.PairRateLimitPerMinute = val
+	}
+	if raw, ok := os.LookupEnv("MIRROR_RELAY_PAIR_MAX_PENDING_PER_AGENT"); ok && strings.TrimSpace(raw) != "" {
+		val, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || val <= 0 {
+			return fmt.Errorf("invalid MIRROR_RELAY_PAIR_MAX_PENDING_PER_AGENT value %q: must be a positive integer", raw)
+		}
+		c.PairMaxPendingPerAgent = val
+	}
 	return nil
 }
 
 func (c *Config) Validate() error {
 	c.applyDefaults()
+	if c.PairingTTL > MaxPairingTTL {
+		return fmt.Errorf("pairingTtl must not exceed %s", MaxPairingTTL)
+	}
 
 	hasCert := strings.TrimSpace(c.TLS.CertFile) != ""
 	hasKey := strings.TrimSpace(c.TLS.KeyFile) != ""

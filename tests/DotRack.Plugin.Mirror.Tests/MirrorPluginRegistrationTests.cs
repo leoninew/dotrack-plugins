@@ -4,6 +4,7 @@ using DotRack.Abstractions.Host;
 using DotRack.Abstractions.Plugins;
 using DotRack.Plugin.Mirror.Agent;
 using DotRack.Plugin.Mirror.Commands;
+using DotRack.Plugin.Mirror.Device;
 using DotRack.Plugin.Mirror.Exec;
 using DotRack.Plugin.Mirror.Protocol;
 using DotRack.Plugin.Mirror.Relay;
@@ -35,6 +36,17 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Contains(typeof(MirrorAuthSetCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorAuthShowCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorAuthClearCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorDeviceCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorDeviceInitCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorDeviceShowCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorDeviceRotateCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorPairCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorTrustCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorTrustListCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorTrustPendingCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorTrustApproveCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorTrustRejectCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorTrustRevokeCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorTargetsCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorPingCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorAgentCommand), builder.RegisteredCommands);
@@ -49,6 +61,8 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(IMirrorWebSocketConnector));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorAgentRunner));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorExecRunner));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(DeviceIdentityStore));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(TrustedDeviceStore));
     }
 
     private sealed class RecordingPluginBuilder : IPluginBuilder

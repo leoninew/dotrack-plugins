@@ -41,25 +41,36 @@ const (
 type FrameType uint8
 
 const (
-	FrameAuthHello    FrameType = 1
-	FrameAuthOK       FrameType = 2
-	FrameAuthError    FrameType = 3
-	FramePing         FrameType = 4
-	FramePong         FrameType = 5
-	FrameExecOpen     FrameType = 20
-	FrameExecStarted  FrameType = 21
-	FrameStdinData    FrameType = 22
-	FrameStdoutData   FrameType = 23
-	FrameStderrData   FrameType = 24
-	FrameExecSignal   FrameType = 25
-	FrameExecExit     FrameType = 26
-	FrameStreamWindow FrameType = 40
-	FrameStreamReset  FrameType = 41
+	FrameAuthHello                 FrameType = 1
+	FrameAuthOK                    FrameType = 2
+	FrameAuthError                 FrameType = 3
+	FramePing                      FrameType = 4
+	FramePong                      FrameType = 5
+	FramePairRequest               FrameType = 10
+	FramePairDecision              FrameType = 11
+	FrameGrantRevoked              FrameType = 12
+	FrameGrantRevokedAck           FrameType = 13
+	FrameDeviceAuthChallenge       FrameType = 14
+	FrameDeviceAuthChallengeResult FrameType = 15
+	FrameDeviceAuthExchange        FrameType = 16
+	FrameDeviceAuthExchangeResult  FrameType = 17
+	FrameExecOpen                  FrameType = 20
+	FrameExecStarted               FrameType = 21
+	FrameStdinData                 FrameType = 22
+	FrameStdoutData                FrameType = 23
+	FrameStderrData                FrameType = 24
+	FrameExecSignal                FrameType = 25
+	FrameExecExit                  FrameType = 26
+	FrameStreamWindow              FrameType = 40
+	FrameStreamReset               FrameType = 41
 )
 
 func IsValidFrameType(ft FrameType) bool {
 	switch ft {
 	case FrameAuthHello, FrameAuthOK, FrameAuthError, FramePing, FramePong,
+		FramePairRequest, FramePairDecision, FrameGrantRevoked, FrameGrantRevokedAck,
+		FrameDeviceAuthChallenge, FrameDeviceAuthChallengeResult,
+		FrameDeviceAuthExchange, FrameDeviceAuthExchangeResult,
 		FrameExecOpen, FrameExecStarted, FrameStdinData, FrameStdoutData, FrameStderrData,
 		FrameExecSignal, FrameExecExit,
 		FrameStreamWindow, FrameStreamReset:
@@ -70,14 +81,18 @@ func IsValidFrameType(ft FrameType) bool {
 }
 
 // IsControlPriority returns true when a frame must preempt the data queue.
-// Per mirror-v1 SPEC.md section 3: streamId == 0 control frames plus
-// EXEC_SIGNAL, STREAM_WINDOW and STREAM_RESET always use the control queue.
+// Per mirror-v1 SPEC.md section 3: all streamId == 0 control frames (AUTH_*,
+// PING/PONG, PAIR_*, GRANT_REVOKED*, DEVICE_AUTH_*) plus EXEC_SIGNAL,
+// STREAM_WINDOW and STREAM_RESET always use the control queue.
 func IsControlPriority(ft FrameType, streamID uint32) bool {
 	if streamID == 0 {
 		return true
 	}
 	switch ft {
 	case FrameAuthHello, FrameAuthOK, FrameAuthError, FramePing, FramePong,
+		FramePairRequest, FramePairDecision, FrameGrantRevoked, FrameGrantRevokedAck,
+		FrameDeviceAuthChallenge, FrameDeviceAuthChallengeResult,
+		FrameDeviceAuthExchange, FrameDeviceAuthExchangeResult,
 		FrameExecSignal, FrameStreamWindow, FrameStreamReset:
 		return true
 	default:
@@ -200,21 +215,90 @@ type PongProbePayload struct {
 }
 
 type ExecOpenPayload struct {
-	AgentID     string            `json:"agentId"`
-	RequestID   string            `json:"requestId"`
-	CallerToken string            `json:"callerToken,omitempty"`
-	Argv        []string          `json:"argv"`
-	Shell       bool              `json:"shell"`
-	Cwd         string            `json:"cwd,omitempty"`
-	Env         map[string]string `json:"env,omitempty"`
-	TimeoutSec  int               `json:"timeoutSec,omitempty"`
-	HasStdin    bool              `json:"hasStdin"`
+	AgentID         string            `json:"agentId"`
+	RequestID       string            `json:"requestId"`
+	CallerToken     string            `json:"callerToken,omitempty"`
+	ClientDeviceID  string            `json:"clientDeviceId,omitempty"`
+	DeviceAuthToken string            `json:"deviceAuthToken,omitempty"`
+	Argv            []string          `json:"argv"`
+	Shell           bool              `json:"shell"`
+	Cwd             string            `json:"cwd,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	TimeoutSec      int               `json:"timeoutSec,omitempty"`
+	HasStdin        bool              `json:"hasStdin"`
 }
 
 type ExecStartedPayload struct {
 	RequestID string `json:"requestId"`
 	PID       int    `json:"pid"`
 	StartedAt string `json:"startedAt"`
+	GrantID   string `json:"grantId,omitempty"`
+}
+
+type PairRequestPayload struct {
+	RequestID           string `json:"requestId"`
+	AgentID             string `json:"agentId"`
+	DeviceLabel         string `json:"deviceLabel"`
+	ConfirmCode         string `json:"confirmCode"`
+	ExpiresAt           string `json:"expiresAt"`
+	ClientDeviceID      string `json:"clientDeviceId"`
+	ClientKeyAlgorithm  string `json:"clientKeyAlgorithm"`
+	ClientPublicKey     string `json:"clientPublicKey"`
+	ClientFingerprint   string `json:"clientFingerprint"`
+	ClientProof         string `json:"clientProof"`
+	ClientProofIssuedAt string `json:"clientProofIssuedAt"`
+}
+
+type PairDecisionPayload struct {
+	RequestID      string `json:"requestId"`
+	Approved       bool   `json:"approved"`
+	GrantID        string `json:"grantId,omitempty"`
+	ClientDeviceID string `json:"clientDeviceId,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+}
+
+type GrantRevokedPayload struct {
+	GrantID        string `json:"grantId"`
+	ClientDeviceID string `json:"clientDeviceId,omitempty"`
+}
+
+type GrantRevokedAckPayload struct {
+	GrantID       string `json:"grantId"`
+	ClosedStreams int    `json:"closedStreams"`
+}
+
+type DeviceAuthChallengePayload struct {
+	RequestID      string `json:"requestId"`
+	AgentID        string `json:"agentId"`
+	ClientDeviceID string `json:"clientDeviceId"`
+}
+
+type DeviceAuthChallengeResultPayload struct {
+	RequestID   string `json:"requestId"`
+	OK          bool   `json:"ok"`
+	ErrorCode   string `json:"errorCode,omitempty"`
+	ChallengeID string `json:"challengeId,omitempty"`
+	Nonce       string `json:"nonce,omitempty"`
+	AgentID     string `json:"agentId,omitempty"`
+	ExpiresAt   string `json:"expiresAt,omitempty"`
+}
+
+type DeviceAuthExchangePayload struct {
+	RequestID      string `json:"requestId"`
+	AgentID        string `json:"agentId"`
+	ChallengeID    string `json:"challengeId"`
+	ClientDeviceID string `json:"clientDeviceId"`
+	Signature      string `json:"signature"`
+}
+
+type DeviceAuthExchangeResultPayload struct {
+	RequestID   string `json:"requestId"`
+	OK          bool   `json:"ok"`
+	ErrorCode   string `json:"errorCode,omitempty"`
+	GrantID     string `json:"grantId,omitempty"`
+	DeviceToken string `json:"deviceToken,omitempty"`
+	AgentID     string `json:"agentId,omitempty"`
+	ExpiresAt   string `json:"expiresAt,omitempty"`
 }
 
 type ExecSignalPayload struct {

@@ -1,0 +1,173 @@
+{
+  "clientDeviceIdPattern": "^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$",
+  "claimSecretHeader": "X-Mirror-Claim-Secret",
+  "keyAlgorithm": "ed25519",
+  "pairingPolicy": {
+    "defaultTtlSeconds": 120,
+    "maxTtlSeconds": 180,
+    "claimMemoryTtlSeconds": 60,
+    "challengeTtlSeconds": 30,
+    "deviceTokenTtlSeconds": 600,
+    "proofMaxSkewSeconds": 300,
+    "rateLimitPerMinute": 10,
+    "maxPendingPerAgent": 5,
+    "maxGlobalPairings": 256
+  },
+  "validClientDeviceIds": [
+    "dev1",
+    "dev-9f8e7d6c5b4a3210",
+    "laptop_work.01-AZ",
+    "D234567890123456789012345678901234567890123456789012345678901234"
+  ],
+  "invalidClientDeviceIds": [
+    "",
+    "dev",
+    "-bad-start",
+    ".bad-start",
+    "bad space",
+    "bad/slash",
+    "D2345678901234567890123456789012345678901234567890123456789012345"
+  ],
+  "ed25519Vector": {
+    "description": "RFC 8032 Test Vector 1 seed with dotrack-mirror-v1 canonical pair-proof and device-auth signatures",
+    "seedHex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    "seedBase64Url": "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A",
+    "publicKeyHex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "publicKeyBase64Url": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+    "fingerprint": "21fe31dfa154a261",
+    "agentId": "build-linux-01",
+    "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+    "pairProof": {
+      "issuedAt": "2026-12-17T06:00:00Z",
+      "canonicalMessage": "dotrack-mirror-v1:pair-proof\nbuild-linux-01\ndev-9f8e7d6c5b4a3210\ned25519\n11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\n2026-12-17T06:00:00Z",
+      "signatureBase64Url": "-7uD0WLQP9eTjKH3DEeqOwm7mUDDT0CpyFJzgHTVvJeqBjVak3_X6iAE0HBBkKagIhwuvPaS_opkqT3MpYZ9Bg"
+    },
+    "deviceAuth": {
+      "challengeId": "chl_0123456789abcdef",
+      "nonce": "nonce_fixture_0123456789abcdef0123456789ab",
+      "canonicalMessage": "dotrack-mirror-v1:device-auth\nbuild-linux-01\ndev-9f8e7d6c5b4a3210\nchl_0123456789abcdef\nnonce_fixture_0123456789abcdef0123456789ab",
+      "signatureBase64Url": "ZDC6BGvcW1IicZkU5PEDruXqQ67S1_hNVTb5bUu1UBLLJwm6uBNt8bBcIB6LkqRwOoDEpC4AtY_FQcQVaOAEAA"
+    }
+  },
+  "frameSamples": [
+    {
+      "name": "pair_request",
+      "version": 1,
+      "type": 10,
+      "streamId": 0,
+      "flags": 1,
+      "headerHex": "010a000000000001",
+      "payload": {
+        "requestId": "pair_0123456789abcdef0123456789abcdef",
+        "agentId": "build-linux-01",
+        "deviceLabel": "laptop-leon",
+        "confirmCode": "482913",
+        "expiresAt": "2026-12-17T06:02:00Z",
+        "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+        "clientKeyAlgorithm": "ed25519",
+        "clientPublicKey": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+        "clientFingerprint": "21fe31dfa154a261",
+        "clientProof": "-7uD0WLQP9eTjKH3DEeqOwm7mUDDT0CpyFJzgHTVvJeqBjVak3_X6iAE0HBBkKagIhwuvPaS_opkqT3MpYZ9Bg",
+        "clientProofIssuedAt": "2026-12-17T06:00:00Z"
+      }
+    },
+    {
+      "name": "pair_decision",
+      "version": 1,
+      "type": 11,
+      "streamId": 0,
+      "flags": 1,
+      "headerHex": "010b000000000001",
+      "payload": {
+        "requestId": "pair_0123456789abcdef0123456789abcdef",
+        "approved": true,
+        "grantId": "grt_0123456789abcdef",
+        "clientDeviceId": "dev-9f8e7d6c5b4a3210"
+      }
+    },
+    {
+      "name": "grant_revoked",
+      "version": 1,
+      "type": 12,
+      "streamId": 0,
+      "flags": 1,
+      "headerHex": "010c000000000001",
+      "payload": {
+        "grantId": "grt_0123456789abcdef",
+        "clientDeviceId": "dev-9f8e7d6c5b4a3210"
+      }
+    },
+    {
+      "name": "grant_revoked_ack",
+      "version": 1,
+      "type": 13,
+      "streamId": 0,
+      "flags": 1,
+      "headerHex": "010d000000000001",
+      "payload": {
+        "grantId": "grt_0123456789abcdef",
+        "closedStreams": 2
+      }
+    },
+    {
+      "name": "device_auth_challenge",
+      "version": 1,
+      "type": 14,
+      "streamId": 0,
+      "flags": 1,
+      "headerHex": "010e000000000001",
+      "payload": {
+        "requestId": "rpc_01",
+        "agentId": "build-linux-01",
+        "clientDeviceId": "dev-9f8e7d6c5b4a3210"
+      }
+    },
+    {
+      "name": "device_auth_challenge_result",
+      "version": 1,
+      "type": 15,
+      "streamId": 0,
+      "flags": 1,
+      "headerHex": "010f000000000001",
+      "payload": {
+        "requestId": "rpc_01",
+        "ok": true,
+        "challengeId": "chl_0123456789abcdef",
+        "nonce": "nonce_fixture_0123456789abcdef0123456789ab",
+        "agentId": "build-linux-01",
+        "expiresAt": "2026-12-17T06:00:30Z"
+      }
+    },
+    {
+      "name": "device_auth_exchange",
+      "version": 1,
+      "type": 16,
+      "streamId": 0,
+      "flags": 1,
+      "headerHex": "0110000000000001",
+      "payload": {
+        "requestId": "rpc_02",
+        "agentId": "build-linux-01",
+        "challengeId": "chl_0123456789abcdef",
+        "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+        "signature": "ZDC6BGvcW1IicZkU5PEDruXqQ67S1_hNVTb5bUu1UBLLJwm6uBNt8bBcIB6LkqRwOoDEpC4AtY_FQcQVaOAEAA"
+      }
+    },
+    {
+      "name": "device_auth_exchange_result",
+      "version": 1,
+      "type": 17,
+      "streamId": 0,
+      "flags": 1,
+      "headerHex": "0111000000000001",
+      "payload": {
+        "requestId": "rpc_02",
+        "ok": true,
+        "grantId": "grt_0123456789abcdef",
+        "deviceToken": "mdt_fixture_bound_session_token_0123456789",
+        "agentId": "build-linux-01",
+        "expiresAt": "2026-12-17T06:10:00Z"
+      }
+    }
+  ]
+}

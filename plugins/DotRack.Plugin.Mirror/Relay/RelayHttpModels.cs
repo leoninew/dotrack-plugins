@@ -74,3 +74,147 @@ public sealed record RelayHttpErrorResponse
     /// <summary>Human-readable error description.</summary>
     public string Message { get; init; } = string.Empty;
 }
+
+/// <summary>
+/// Request payload for <c>POST /v1/pairings</c>.
+/// </summary>
+public sealed record CreatePairingRequest
+{
+    /// <summary>Target agent identifier.</summary>
+    public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>Human-friendly label describing the requesting client device.</summary>
+    public string DeviceLabel { get; init; } = string.Empty;
+
+    /// <summary>Client device identifier.</summary>
+    public string ClientDeviceId { get; init; } = string.Empty;
+
+    /// <summary>Client key algorithm (<c>ed25519</c>).</summary>
+    public string ClientKeyAlgorithm { get; init; } = "ed25519";
+
+    /// <summary>Client 32-byte raw public key encoded as unpadded base64url.</summary>
+    public string ClientPublicKey { get; init; } = string.Empty;
+
+    /// <summary>Ed25519 proof-of-possession signature encoded as unpadded base64url.</summary>
+    public string ClientProof { get; init; } = string.Empty;
+
+    /// <summary>UTC RFC3339 timestamp when <see cref="ClientProof"/> was generated.</summary>
+    public string ClientProofIssuedAt { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// Response payload returned by <c>POST /v1/pairings</c>.
+/// </summary>
+public sealed record CreatePairingResponse
+{
+    /// <summary>Unique pairing request identifier (<c>pair_&lt;32hex&gt;</c>).</summary>
+    public string RequestId { get; init; } = string.Empty;
+
+    /// <summary>Target agent identifier.</summary>
+    public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>Short 6-digit out-of-band confirmation code.</summary>
+    public string ConfirmCode { get; init; } = string.Empty;
+
+    /// <summary>Ephemeral claim secret presented in <c>X-Mirror-Claim-Secret</c> when polling status.</summary>
+    public string ClaimSecret { get; init; } = string.Empty;
+
+    /// <summary>Current pairing status (<c>pending</c>).</summary>
+    public string Status { get; init; } = string.Empty;
+
+    /// <summary>UTC RFC3339 expiration timestamp.</summary>
+    public string ExpiresAt { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// Response payload returned by <c>GET /v1/pairings/{requestId}</c>.
+/// </summary>
+public sealed record PairingStatusResponse
+{
+    /// <summary>Unique pairing request identifier.</summary>
+    public string RequestId { get; init; } = string.Empty;
+
+    /// <summary>Target agent identifier.</summary>
+    public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>Short 6-digit confirmation code.</summary>
+    public string ConfirmCode { get; init; } = string.Empty;
+
+    /// <summary>Status (<c>pending</c>, <c>approved</c>, <c>rejected</c>, <c>expired</c>, or <c>offline</c>).</summary>
+    public string Status { get; init; } = string.Empty;
+
+    /// <summary>Assigned grant identifier when <see cref="Status"/> is <c>approved</c>.</summary>
+    public string? GrantId { get; init; }
+
+    /// <summary>UTC RFC3339 expiration timestamp.</summary>
+    public string ExpiresAt { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// Request payload for <c>POST /v1/auth/challenge</c>.
+/// </summary>
+public sealed record DeviceAuthChallengeRequest
+{
+    /// <summary>Target agent identifier.</summary>
+    public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>Client device identifier.</summary>
+    public string ClientDeviceId { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// Response payload returned by <c>POST /v1/auth/challenge</c>.
+/// </summary>
+public sealed record DeviceAuthChallengeResponse
+{
+    /// <summary>Single-use challenge identifier.</summary>
+    public string ChallengeId { get; init; } = string.Empty;
+
+    /// <summary>High-entropy nonce to sign with the device private key.</summary>
+    public string Nonce { get; init; } = string.Empty;
+
+    /// <summary>Target agent identifier.</summary>
+    public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>UTC RFC3339 challenge expiration timestamp.</summary>
+    public string ExpiresAt { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// Request payload for <c>POST /v1/auth/exchange</c>.
+/// </summary>
+public sealed record DeviceAuthExchangeRequest
+{
+    /// <summary>Target agent identifier.</summary>
+    public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>Single-use challenge identifier.</summary>
+    public string ChallengeId { get; init; } = string.Empty;
+
+    /// <summary>Client device identifier.</summary>
+    public string ClientDeviceId { get; init; } = string.Empty;
+
+    /// <summary>Ed25519 signature over the canonical <c>device-auth</c> message encoded as unpadded base64url.</summary>
+    public string Signature { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// Response payload returned by <c>POST /v1/auth/exchange</c>.
+/// </summary>
+public sealed record DeviceAuthExchangeResponse
+{
+    /// <summary>Authorization status (<c>authorized</c>).</summary>
+    public string Status { get; init; } = string.Empty;
+
+    /// <summary>Target agent identifier.</summary>
+    public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>Grant identifier bound to the issued token.</summary>
+    public string GrantId { get; init; } = string.Empty;
+
+    /// <summary>Short-lived opaque device authentication token (<c>mdt_...</c>).</summary>
+    public string DeviceToken { get; init; } = string.Empty;
+
+    /// <summary>UTC RFC3339 expiration timestamp of <see cref="DeviceToken"/>.</summary>
+    public string ExpiresAt { get; init; } = string.Empty;
+}

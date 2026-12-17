@@ -3,6 +3,7 @@ using DotRack.Abstractions.Commands;
 using DotRack.Abstractions.Plugins;
 using DotRack.Plugin.Mirror.Agent;
 using DotRack.Plugin.Mirror.Commands;
+using DotRack.Plugin.Mirror.Device;
 using DotRack.Plugin.Mirror.Exec;
 using DotRack.Plugin.Mirror.Protocol;
 using DotRack.Plugin.Mirror.Relay;
@@ -35,9 +36,16 @@ public sealed class MirrorPlugin : IDotRackPlugin
         builder.Services.TryAddSingleton<IRelayProcessRunner, RelayProcessRunner>();
         builder.Services.TryAddSingleton<IRelayHttpClient, RelayHttpClient>();
         builder.Services.TryAddSingleton<IMirrorWebSocketConnector, ClientWebSocketConnector>();
+        builder.Services.TryAddSingleton<DeviceIdentityStore>();
+        builder.Services.TryAddSingleton<TrustedDeviceStore>();
         builder.Services.TryAddSingleton<MirrorAgentRunner>(static sp =>
-            new MirrorAgentRunner(sp.GetRequiredService<IMirrorWebSocketConnector>()));
-        builder.Services.TryAddSingleton<MirrorExecRunner>();
+            new MirrorAgentRunner(
+                sp.GetRequiredService<IMirrorWebSocketConnector>(),
+                trustStore: sp.GetRequiredService<TrustedDeviceStore>()));
+        builder.Services.TryAddSingleton<MirrorExecRunner>(static sp =>
+            new MirrorExecRunner(
+                sp.GetRequiredService<IMirrorWebSocketConnector>(),
+                sp.GetRequiredService<IRelayHttpClient>()));
 
         builder.AddCommand<MirrorRootCommand>();
 
@@ -51,6 +59,20 @@ public sealed class MirrorPlugin : IDotRackPlugin
         builder.AddCommand<MirrorAuthSetCommand>();
         builder.AddCommand<MirrorAuthShowCommand>();
         builder.AddCommand<MirrorAuthClearCommand>();
+
+        builder.AddCommand<MirrorDeviceCommand>();
+        builder.AddCommand<MirrorDeviceInitCommand>();
+        builder.AddCommand<MirrorDeviceShowCommand>();
+        builder.AddCommand<MirrorDeviceRotateCommand>();
+
+        builder.AddCommand<MirrorPairCommand>();
+
+        builder.AddCommand<MirrorTrustCommand>();
+        builder.AddCommand<MirrorTrustListCommand>();
+        builder.AddCommand<MirrorTrustPendingCommand>();
+        builder.AddCommand<MirrorTrustApproveCommand>();
+        builder.AddCommand<MirrorTrustRejectCommand>();
+        builder.AddCommand<MirrorTrustRevokeCommand>();
 
         builder.AddCommand<MirrorTargetsCommand>();
         builder.AddCommand<MirrorPingCommand>();

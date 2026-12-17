@@ -38,7 +38,10 @@ public sealed class MirrorAgentCommand(
     [Option("--reconnect-max-ms", Description = "Maximum reconnect backoff in milliseconds (default: 30000).")]
     public int ReconnectMaxMs { get; set; } = 30000;
 
-    [Option("--allow-no-caller-token", Description = "Explicitly allow remote executions without callerToken verification (default: false, fail-closed).")]
+    [Option("--auth-mode", Description = "Caller authorization mode: auto (default), device, or token.")]
+    public string? AuthMode { get; set; }
+
+    [Option("--allow-no-caller-token", Description = "Explicitly allow anonymous remote executions without callerToken or device auth (forbidden in --auth-mode device).")]
     public bool AllowNoCallerToken { get; set; }
 
     /// <inheritdoc />
@@ -79,6 +82,16 @@ public sealed class MirrorAgentCommand(
             throw new CommandUsageException($"Working directory does not exist: '{resolvedWorkDir}'.", "mirror agent", "--workdir");
         }
 
+        var authMode = MirrorAuthModeParser.Parse(AuthMode, "mirror agent");
+
+        if (authMode == MirrorAuthMode.Device && AllowNoCallerToken)
+        {
+            throw new CommandUsageException(
+                "--allow-no-caller-token cannot be combined with --auth-mode device.",
+                "mirror agent",
+                "--allow-no-caller-token");
+        }
+
         var agentSecret = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.AgentSecret, validatedAgentId);
         if (!agentSecret.HasValue)
         {
@@ -88,10 +101,10 @@ public sealed class MirrorAgentCommand(
         }
 
         var callerToken = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.CallerToken, validatedAgentId);
-        if (!AllowNoCallerToken && !callerToken.HasValue)
+        if (authMode == MirrorAuthMode.Token && !AllowNoCallerToken && !callerToken.HasValue)
         {
             throw new CommandUsageException(
-                $"Caller token is required by default (fail-closed) for '{validatedAgentId}'. Store one with 'dotrack mirror auth set caller-token --agent-id {validatedAgentId} --token-stdin', set {MirrorSecretKeys.EnvCallerToken}, or pass --allow-no-caller-token explicitly.",
+                $"Caller token is required by default (fail-closed) in --auth-mode token for '{validatedAgentId}'. Store one with 'dotrack mirror auth set caller-token --agent-id {validatedAgentId} --token-stdin', set {MirrorSecretKeys.EnvCallerToken}, or pass --allow-no-caller-token explicitly.",
                 "mirror agent",
                 "--allow-no-caller-token");
         }
@@ -102,8 +115,9 @@ public sealed class MirrorAgentCommand(
             AgentId = validatedAgentId,
             AgentSecret = agentSecret.Value!,
             WorkDir = resolvedWorkDir,
-            ExpectedCallerToken = callerToken.Value,
+            ExpectedCallerToken = authMode == MirrorAuthMode.Device ? null : callerToken.Value,
             AllowNoCallerToken = AllowNoCallerToken,
+            AuthMode = authMode,
             MaxConcurrent = MaxConcurrent,
             MaxTimeoutSeconds = MaxTimeoutSeconds,
             ReconnectMinMs = ReconnectMinMs,

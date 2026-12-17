@@ -6,12 +6,22 @@ import (
 	"regexp"
 )
 
-const AgentIDPattern = `^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`
+const (
+	AgentIDPattern        = `^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`
+	ClientDeviceIDPattern = `^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$`
+)
 
-var AgentIDRegex = regexp.MustCompile(AgentIDPattern)
+var (
+	AgentIDRegex        = regexp.MustCompile(AgentIDPattern)
+	ClientDeviceIDRegex = regexp.MustCompile(ClientDeviceIDPattern)
+)
 
 func IsValidAgentID(id string) bool {
 	return AgentIDRegex.MatchString(id)
+}
+
+func IsValidClientDeviceID(id string) bool {
+	return ClientDeviceIDRegex.MatchString(id)
 }
 
 func IsValidSignal(signal string) bool {
@@ -26,17 +36,26 @@ func IsValidSignal(signal string) bool {
 type ErrorCode string
 
 const (
-	CodeAuthFailed         ErrorCode = "auth_failed"
-	CodeCallerAuthFailed   ErrorCode = "caller_auth_failed"
-	CodeAgentOffline       ErrorCode = "agent_offline"
-	CodeInvalidAgentID     ErrorCode = "invalid_agent_id"
-	CodeInvalidRequest     ErrorCode = "invalid_request"
-	CodeMaxStreamsReached  ErrorCode = "max_streams_reached"
-	CodeExecStartFailed    ErrorCode = "exec_start_failed"
-	CodeStreamOverflow     ErrorCode = "stream_overflow"
-	CodeTunnelDisconnected ErrorCode = "tunnel_disconnected"
-	CodeUnauthorized       ErrorCode = "unauthorized"
-	CodeInternalError      ErrorCode = "internal_error"
+	CodeAuthFailed             ErrorCode = "auth_failed"
+	CodeCallerAuthFailed       ErrorCode = "caller_auth_failed"
+	CodeAgentOffline           ErrorCode = "agent_offline"
+	CodeInvalidAgentID         ErrorCode = "invalid_agent_id"
+	CodeInvalidRequest         ErrorCode = "invalid_request"
+	CodeMaxStreamsReached      ErrorCode = "max_streams_reached"
+	CodeExecStartFailed        ErrorCode = "exec_start_failed"
+	CodeStreamOverflow         ErrorCode = "stream_overflow"
+	CodeTunnelDisconnected     ErrorCode = "tunnel_disconnected"
+	CodeUnauthorized           ErrorCode = "unauthorized"
+	CodeInternalError          ErrorCode = "internal_error"
+	CodeDeviceNotTrusted       ErrorCode = "device_not_trusted"
+	CodeDeviceRevoked          ErrorCode = "device_revoked"
+	CodeInvalidDeviceAuth      ErrorCode = "invalid_device_auth"
+	CodeInvalidDeviceSignature ErrorCode = "invalid_device_signature"
+	CodeChallengeExpired       ErrorCode = "challenge_expired"
+	CodeDeviceTokenExpired     ErrorCode = "device_token_expired"
+	CodePairingExpired         ErrorCode = "pairing_expired"
+	CodePairingRejected        ErrorCode = "pairing_rejected"
+	CodePairingRateLimited     ErrorCode = "pairing_rate_limited"
 )
 
 func AllErrorCodes() []ErrorCode {
@@ -52,6 +71,15 @@ func AllErrorCodes() []ErrorCode {
 		CodeTunnelDisconnected,
 		CodeUnauthorized,
 		CodeInternalError,
+		CodeDeviceNotTrusted,
+		CodeDeviceRevoked,
+		CodeInvalidDeviceAuth,
+		CodeInvalidDeviceSignature,
+		CodeChallengeExpired,
+		CodeDeviceTokenExpired,
+		CodePairingExpired,
+		CodePairingRejected,
+		CodePairingRateLimited,
 	}
 }
 

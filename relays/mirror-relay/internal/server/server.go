@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/config"
+	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/pairing"
 	"github.com/leoninew/dotrack-mirror/relays/mirror-relay/internal/registry"
 	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
 )
@@ -19,6 +20,7 @@ type RelayServer struct {
 	cfg      config.Config
 	store    *config.AgentStore
 	registry *registry.Registry
+	broker   *pairing.Broker
 	version  string
 	handler  http.Handler
 }
@@ -50,6 +52,8 @@ func New(cfg config.Config, store *config.AgentStore, version string) (*RelaySer
 			MaxAgents:            cfg.MaxAgents,
 		},
 	)
+	s.broker = pairing.NewBroker(&s.cfg, s.registry)
+	s.registry.SetPairDecisionHandler(s.broker.HandlePairDecision)
 	s.handler = http.HandlerFunc(s.route)
 	return s, nil
 }
@@ -62,7 +66,14 @@ func (s *RelayServer) Registry() *registry.Registry {
 	return s.registry
 }
 
+func (s *RelayServer) Broker() *pairing.Broker {
+	return s.broker
+}
+
 func (s *RelayServer) Close() {
+	if s.broker != nil {
+		s.broker.Close()
+	}
 	s.registry.CloseAll()
 }
 
@@ -144,20 +155,49 @@ func (s *RelayServer) route(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	switch path {
-	case "/v1/agents":
+	switch {
+	case path == "/v1/agents":
 		if r.Method != http.MethodGet {
 			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
 			return
 		}
 		s.handleListAgents(w, r)
-	case "/tunnel/v1":
+	case path == "/v1/pairings":
+		if r.Method != http.MethodPost {
+			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
+			return
+		}
+		s.broker.HandleCreatePairing(w, r)
+	case strings.HasPrefix(path, "/v1/pairings/"):
+		if r.Method != http.MethodGet {
+			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
+			return
+		}
+		requestID := strings.TrimPrefix(path, "/v1/pairings/")
+		if requestID == "" || strings.Contains(requestID, "/") {
+			v1.WriteJSONError(w, http.StatusNotFound, v1.CodePairingExpired, "Pairing request not found or expired")
+			return
+		}
+		s.broker.HandleGetPairing(w, r, requestID)
+	case path == "/v1/auth/challenge":
+		if r.Method != http.MethodPost {
+			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
+			return
+		}
+		s.broker.HandleDeviceAuthChallenge(w, r)
+	case path == "/v1/auth/exchange":
+		if r.Method != http.MethodPost {
+			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
+			return
+		}
+		s.broker.HandleDeviceAuthExchange(w, r)
+	case path == "/tunnel/v1":
 		if r.Method != http.MethodGet {
 			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
 			return
 		}
 		s.registry.HandleTunnel(w, r)
-	case "/exec/v1":
+	case path == "/exec/v1":
 		if r.Method != http.MethodGet {
 			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
 			return

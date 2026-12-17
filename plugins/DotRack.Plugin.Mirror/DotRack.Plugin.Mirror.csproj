@@ -12,5 +12,6 @@
 
   <ItemGroup>
     <PackageReference Include="DotRack.Sdk" />
+    <PackageReference Include="BouncyCastle.Cryptography" />
   </ItemGroup>
 </Project>

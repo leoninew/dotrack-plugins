@@ -1,6 +1,7 @@
 using System.Net.WebSockets;
 using DotRack.Abstractions.Commands;
 using DotRack.Plugin.Mirror.Configuration;
+using DotRack.Plugin.Mirror.Device;
 using DotRack.Plugin.Mirror.Protocol;
 using DotRack.Plugin.Mirror.Relay;
 
@@ -47,8 +48,14 @@ public sealed record AgentRunnerOptions
     /// <summary>Host data directory where <c>mirror/audit.jsonl</c> is written.</summary>
     public required string DataDirectory { get; init; }
 
+    /// <summary>Authentication mode (<c>auto</c>, <c>device</c>, or <c>token</c>).</summary>
+    public MirrorAuthMode AuthMode { get; init; } = MirrorAuthMode.Auto;
+
     /// <summary>Grace period before force-killing process trees on soft signals.</summary>
     public TimeSpan SignalGracePeriod { get; init; } = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>Interval for polling local trust decisions and revocations (default 150ms).</summary>
+    public TimeSpan ControlPollInterval { get; init; } = TimeSpan.FromMilliseconds(150);
 }
 
 /// <summary>
@@ -58,6 +65,7 @@ public sealed record AgentRunnerOptions
 public sealed class MirrorAgentRunner
 {
     private readonly IMirrorWebSocketConnector _connector;
+    private readonly TrustedDeviceStore _trustStore;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly Func<double> _nextJitterSample;
 
@@ -67,10 +75,12 @@ public sealed class MirrorAgentRunner
     public MirrorAgentRunner(
         IMirrorWebSocketConnector connector,
         Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
-        Func<double>? nextJitterSample = null)
+        Func<double>? nextJitterSample = null,
+        TrustedDeviceStore? trustStore = null)
     {
         ArgumentNullException.ThrowIfNull(connector);
         _connector = connector;
+        _trustStore = trustStore ?? new TrustedDeviceStore();
         _delayAsync = delayAsync ?? (static (delay, ct) => Task.Delay(delay, ct));
         _nextJitterSample = nextJitterSample ?? (static () => Random.Shared.NextDouble());
     }
@@ -107,6 +117,7 @@ public sealed class MirrorAgentRunner
         var tunnelUri = MirrorRelayEndpoint.BuildWebSocketUri(options.RelayBaseUri, "/tunnel/v1");
         var (os, arch) = DetectAgentPlatform();
         using var auditWriter = new AuditLogWriter(AuditLogWriter.GetDefaultPath(options.DataDirectory));
+        var deviceAuthService = new DeviceAuthService(_trustStore, options.DataDirectory, options.AgentId);
 
         var attempt = 0;
 
@@ -121,6 +132,7 @@ public sealed class MirrorAgentRunner
                     os,
                     arch,
                     auditWriter,
+                    deviceAuthService,
                     stderrWriter,
                     cancellationToken).ConfigureAwait(false);
             }
@@ -175,6 +187,7 @@ public sealed class MirrorAgentRunner
         string os,
         string arch,
         AuditLogWriter auditWriter,
+        DeviceAuthService deviceAuthService,
         TextWriter stderrWriter,
         CancellationToken cancellationToken)
     {
@@ -249,6 +262,8 @@ public sealed class MirrorAgentRunner
                 DefaultWorkDir = options.WorkDir,
                 ExpectedCallerToken = options.ExpectedCallerToken,
                 AllowNoCallerToken = options.AllowNoCallerToken,
+                AuthMode = options.AuthMode,
+                DeviceAuthService = deviceAuthService,
                 MaxConcurrentStreams = options.MaxConcurrent,
                 MaxTimeoutSeconds = options.MaxTimeoutSeconds,
                 StreamWindowBytes = windowBytes,
@@ -259,6 +274,16 @@ public sealed class MirrorAgentRunner
             },
             sender,
             stderrWriter);
+
+        // Background control poll loop (~150ms) flushing operator pairing decisions and revocations.
+        var controlPollTask = Task.Run(() => RunControlPollLoopAsync(
+            options.DataDirectory,
+            options.ControlPollInterval,
+            sender,
+            executor,
+            deviceAuthService,
+            stderrWriter,
+            sessionCts.Token));
 
         // If the outbound writer faults, cancel the read loop immediately.
         var writerWatcher = sender.Completion.ContinueWith(
@@ -287,7 +312,7 @@ public sealed class MirrorAgentRunner
                     break;
                 }
 
-                DispatchIncomingFrame(incoming.Value, sender, executor, stderrWriter);
+                DispatchIncomingFrame(incoming.Value, sender, executor, deviceAuthService, stderrWriter);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -308,11 +333,11 @@ public sealed class MirrorAgentRunner
             sender.Abort();
             try
             {
-                await writerWatcher.ConfigureAwait(false);
+                await Task.WhenAll(writerWatcher, controlPollTask).ConfigureAwait(false);
             }
             catch
             {
-                // Ignore watcher errors.
+                // Ignore watcher/poller shutdown errors.
             }
         }
 
@@ -329,10 +354,86 @@ public sealed class MirrorAgentRunner
         return SessionOutcome.ConnectedThenDisconnected;
     }
 
+    private async Task RunControlPollLoopAsync(
+        string dataDirectory,
+        TimeSpan pollInterval,
+        PrioritizedFrameSender sender,
+        RemoteProcessExecutor executor,
+        DeviceAuthService deviceAuthService,
+        TextWriter stderrWriter,
+        CancellationToken cancellationToken)
+    {
+        var effectiveInterval = pollInterval > TimeSpan.Zero ? pollInterval : TimeSpan.FromMilliseconds(150);
+
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                var decisions = _trustStore.DrainPendingDecisions(dataDirectory);
+                foreach (var decision in decisions)
+                {
+                    var frame = MirrorFrame.CreateJson(
+                        MirrorFrameType.PairDecision,
+                        streamId: 0,
+                        MirrorFrameFlags.Fin,
+                        new PairDecisionPayload
+                        {
+                            RequestId = decision.RequestId,
+                            Approved = decision.Approved,
+                            GrantId = decision.GrantId,
+                            ClientDeviceId = decision.ClientDeviceId,
+                            Reason = decision.Reason,
+                        });
+                    sender.TryEnqueueControl(frame);
+                }
+
+                var revocations = _trustStore.DrainPendingRevocations(dataDirectory);
+                foreach (var revocation in revocations)
+                {
+                    deviceAuthService.InvalidateGrant(revocation.GrantId, revocation.ClientDeviceId);
+                    var aborted = executor.AbortStreamsByGrant(
+                        revocation.GrantId,
+                        MirrorErrorCodes.DeviceRevoked,
+                        "Device authorization has been revoked.");
+
+                    var revokedFrame = MirrorFrame.CreateJson(
+                        MirrorFrameType.GrantRevoked,
+                        streamId: 0,
+                        MirrorFrameFlags.Fin,
+                        new GrantRevokedPayload
+                        {
+                            GrantId = revocation.GrantId,
+                            ClientDeviceId = revocation.ClientDeviceId,
+                        });
+                    sender.TryEnqueueControl(revokedFrame);
+
+                    stderrWriter.WriteLine(
+                        $"[mirror:revoked] Revoked grant '{revocation.GrantId}' (device={revocation.ClientDeviceId ?? "unknown"}, localAbortedStreams={aborted}).");
+                    stderrWriter.Flush();
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                stderrWriter.WriteLine($"[mirror:control_poll_warning] {ex.Message}");
+                stderrWriter.Flush();
+            }
+
+            try
+            {
+                await Task.Delay(effectiveInterval, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+    }
+
     private static void DispatchIncomingFrame(
         MirrorFrame frame,
         PrioritizedFrameSender sender,
         RemoteProcessExecutor executor,
+        DeviceAuthService deviceAuthService,
         TextWriter stderrWriter)
     {
         try
@@ -350,6 +451,47 @@ public sealed class MirrorAgentRunner
                     break;
 
                 case MirrorFrameType.Pong:
+                    break;
+
+                case MirrorFrameType.PairRequest:
+                    var pairReq = frame.DecodeJsonPayload<PairRequestPayload>();
+                    var immediateReject = deviceAuthService.HandlePairRequest(pairReq, stderrWriter);
+                    if (immediateReject is not null)
+                    {
+                        sender.TryEnqueueControl(MirrorFrame.CreateJson(
+                            MirrorFrameType.PairDecision,
+                            streamId: 0,
+                            MirrorFrameFlags.Fin,
+                            immediateReject));
+                    }
+
+                    break;
+
+                case MirrorFrameType.GrantRevokedAck:
+                    var ack = frame.DecodeJsonPayload<GrantRevokedAckPayload>();
+                    stderrWriter.WriteLine(
+                        $"[mirror:revoked-ack] Relay acknowledged revocation for grant '{ack.GrantId}' (relayClosedStreams={ack.ClosedStreams}).");
+                    stderrWriter.Flush();
+                    break;
+
+                case MirrorFrameType.DeviceAuthChallenge:
+                    var challengeReq = frame.DecodeJsonPayload<DeviceAuthChallengePayload>();
+                    var challengeRes = deviceAuthService.HandleChallenge(challengeReq);
+                    sender.TryEnqueueControl(MirrorFrame.CreateJson(
+                        MirrorFrameType.DeviceAuthChallengeResult,
+                        streamId: 0,
+                        MirrorFrameFlags.Fin,
+                        challengeRes));
+                    break;
+
+                case MirrorFrameType.DeviceAuthExchange:
+                    var exchangeReq = frame.DecodeJsonPayload<DeviceAuthExchangePayload>();
+                    var exchangeRes = deviceAuthService.HandleExchange(exchangeReq);
+                    sender.TryEnqueueControl(MirrorFrame.CreateJson(
+                        MirrorFrameType.DeviceAuthExchangeResult,
+                        streamId: 0,
+                        MirrorFrameFlags.Fin,
+                        exchangeRes));
                     break;
 
                 case MirrorFrameType.ExecOpen:

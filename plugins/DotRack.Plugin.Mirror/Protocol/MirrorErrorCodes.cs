@@ -38,6 +38,33 @@ public static class MirrorErrorCodes
     /// <summary>Unexpected internal error.</summary>
     public const string InternalError = "internal_error";
 
+    /// <summary>Client device is not present in the target agent's trusted device store.</summary>
+    public const string DeviceNotTrusted = "device_not_trusted";
+
+    /// <summary>Client device or grant has been revoked.</summary>
+    public const string DeviceRevoked = "device_revoked";
+
+    /// <summary>Device authentication token or credentials are invalid.</summary>
+    public const string InvalidDeviceAuth = "invalid_device_auth";
+
+    /// <summary>Ed25519 signature verification failed.</summary>
+    public const string InvalidDeviceSignature = "invalid_device_signature";
+
+    /// <summary>One-time device authentication challenge has expired or was already consumed.</summary>
+    public const string ChallengeExpired = "challenge_expired";
+
+    /// <summary>Short-lived device authentication token has expired.</summary>
+    public const string DeviceTokenExpired = "device_token_expired";
+
+    /// <summary>Pairing request has expired or is no longer available.</summary>
+    public const string PairingExpired = "pairing_expired";
+
+    /// <summary>Pairing request was explicitly rejected by the target agent operator.</summary>
+    public const string PairingRejected = "pairing_rejected";
+
+    /// <summary>Pairing or device authentication request exceeded rate limits.</summary>
+    public const string PairingRateLimited = "pairing_rate_limited";
+
     /// <summary>Wire frame is shorter than the 8-byte fixed header.</summary>
     public const string FrameTooShort = "frame_too_short";
 
@@ -69,5 +96,14 @@ public static class MirrorErrorCodes
         TunnelDisconnected,
         Unauthorized,
         InternalError,
+        DeviceNotTrusted,
+        DeviceRevoked,
+        InvalidDeviceAuth,
+        InvalidDeviceSignature,
+        ChallengeExpired,
+        DeviceTokenExpired,
+        PairingExpired,
+        PairingRejected,
+        PairingRateLimited,
     ];
 }

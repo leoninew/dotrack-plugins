@@ -98,6 +98,10 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	maxConcurrentStreams := fs.Int("max-concurrent-streams", 0, "Maximum concurrent exec streams per agent tunnel (default 64)")
 	heartbeatInterval := fs.Duration("heartbeat-interval", 0, "Tunnel heartbeat interval (default 20s)")
 	heartbeatTimeout := fs.Duration("heartbeat-timeout", 0, "Tunnel heartbeat timeout (default 10s)")
+	pairingTTL := fs.Duration("pairing-ttl", 0, "Device pairing ticket TTL (default 120s, max 180s)")
+	claimMemoryTTL := fs.Duration("claim-memory-ttl", 0, "Approved pairing claim retention TTL (default 60s)")
+	pairRateLimit := fs.Int("pair-rate-limit", 0, "Max pairing/auth requests per client IP per minute (default 10)")
+	pairMaxPending := fs.Int("pair-max-pending", 0, "Max pending pairing requests per target agent (default 5)")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -151,6 +155,18 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 			if *heartbeatTimeout > 0 {
 				cfg.HeartbeatTimeout = *heartbeatTimeout
 			}
+		case "pairing-ttl":
+			if *pairingTTL > 0 {
+				cfg.PairingTTL = *pairingTTL
+			}
+		case "claim-memory-ttl":
+			if *claimMemoryTTL > 0 {
+				cfg.ClaimMemoryTTL = *claimMemoryTTL
+			}
+		case "pair-rate-limit":
+			cfg.PairRateLimitPerMinute = *pairRateLimit
+		case "pair-max-pending":
+			cfg.PairMaxPendingPerAgent = *pairMaxPending
 		}
 	})
 

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestConfigModeValidation(t *testing.T) {
@@ -128,6 +129,19 @@ func TestConfigModeValidation(t *testing.T) {
 			t.Fatal("expected error for invalid CIDR")
 		}
 	})
+
+	t.Run("pairing ttl cap enforced", func(t *testing.T) {
+		cfg := Default()
+		cfg.AllowInsecureHTTP = true
+		cfg.PairingTTL = 181 * time.Second
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("expected error when pairingTtl exceeds 180s")
+		}
+		cfg.PairingTTL = 180 * time.Second
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("expected 180s pairingTtl to be valid, got %v", err)
+		}
+	})
 }
 
 func TestConfigTrustedPeerAndClientIP(t *testing.T) {
@@ -178,6 +192,10 @@ func TestConfigApplyEnv(t *testing.T) {
 	t.Setenv("MIRROR_RELAY_AUTO_REGISTER", "false")
 	t.Setenv("MIRROR_RELAY_MAX_AGENTS", "32")
 	t.Setenv("MIRROR_RELAY_MAX_CONCURRENT_STREAMS", "16")
+	t.Setenv("MIRROR_RELAY_PAIRING_TTL", "90s")
+	t.Setenv("MIRROR_RELAY_CLAIM_MEMORY_TTL", "45")
+	t.Setenv("MIRROR_RELAY_PAIR_RATE_LIMIT_PER_MINUTE", "20")
+	t.Setenv("MIRROR_RELAY_PAIR_MAX_PENDING_PER_AGENT", "8")
 
 	cfg := Default()
 	if err := cfg.ApplyEnv(); err != nil {
@@ -194,7 +212,11 @@ func TestConfigApplyEnv(t *testing.T) {
 		len(cfg.TrustedProxyCIDRs) != 2 ||
 		cfg.AutoRegister ||
 		cfg.MaxAgents != 32 ||
-		cfg.MaxConcurrentStreams != 16 {
+		cfg.MaxConcurrentStreams != 16 ||
+		cfg.PairingTTL != 90*time.Second ||
+		cfg.ClaimMemoryTTL != 45*time.Second ||
+		cfg.PairRateLimitPerMinute != 20 ||
+		cfg.PairMaxPendingPerAgent != 8 {
 		t.Fatalf("unexpected env config: %+v", cfg)
 	}
 }

@@ -2,6 +2,8 @@ package v1_test
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -130,20 +132,28 @@ func TestSharedFramesFixtureConstantsAndIdentifiers(t *testing.T) {
 	}
 
 	expectedFrameTypes := map[string]v1.FrameType{
-		"authHello":    v1.FrameAuthHello,
-		"authOk":       v1.FrameAuthOK,
-		"authError":    v1.FrameAuthError,
-		"ping":         v1.FramePing,
-		"pong":         v1.FramePong,
-		"execOpen":     v1.FrameExecOpen,
-		"execStarted":  v1.FrameExecStarted,
-		"stdinData":    v1.FrameStdinData,
-		"stdoutData":   v1.FrameStdoutData,
-		"stderrData":   v1.FrameStderrData,
-		"execSignal":   v1.FrameExecSignal,
-		"execExit":     v1.FrameExecExit,
-		"streamWindow": v1.FrameStreamWindow,
-		"streamReset":  v1.FrameStreamReset,
+		"authHello":                 v1.FrameAuthHello,
+		"authOk":                    v1.FrameAuthOK,
+		"authError":                 v1.FrameAuthError,
+		"ping":                      v1.FramePing,
+		"pong":                      v1.FramePong,
+		"pairRequest":               v1.FramePairRequest,
+		"pairDecision":              v1.FramePairDecision,
+		"grantRevoked":              v1.FrameGrantRevoked,
+		"grantRevokedAck":           v1.FrameGrantRevokedAck,
+		"deviceAuthChallenge":       v1.FrameDeviceAuthChallenge,
+		"deviceAuthChallengeResult": v1.FrameDeviceAuthChallengeResult,
+		"deviceAuthExchange":        v1.FrameDeviceAuthExchange,
+		"deviceAuthExchangeResult":  v1.FrameDeviceAuthExchangeResult,
+		"execOpen":                  v1.FrameExecOpen,
+		"execStarted":               v1.FrameExecStarted,
+		"stdinData":                 v1.FrameStdinData,
+		"stdoutData":                v1.FrameStdoutData,
+		"stderrData":                v1.FrameStderrData,
+		"execSignal":                v1.FrameExecSignal,
+		"execExit":                  v1.FrameExecExit,
+		"streamWindow":              v1.FrameStreamWindow,
+		"streamReset":               v1.FrameStreamReset,
 	}
 	if len(fx.FrameTypes) != len(expectedFrameTypes) {
 		t.Fatalf("frameTypes count mismatch: fixture=%d go=%d", len(fx.FrameTypes), len(expectedFrameTypes))
@@ -456,5 +466,273 @@ func TestControlPriorityAndSignals(t *testing.T) {
 		if v1.IsValidSignal(sig) {
 			t.Fatalf("expected invalid signal %q", sig)
 		}
+	}
+}
+
+func TestSharedDeviceAuthFixtureContract(t *testing.T) {
+	fixturePath := filepath.Join("..", "..", "..", "..", "protocol", "mirror-v1", "fixtures", "device_auth.json")
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("read shared device_auth fixture %s: %v", fixturePath, err)
+	}
+
+	var fx struct {
+		ClientDeviceIDPattern  string         `json:"clientDeviceIdPattern"`
+		ClaimSecretHeader      string         `json:"claimSecretHeader"`
+		KeyAlgorithm           string         `json:"keyAlgorithm"`
+		PairingPolicy          map[string]int `json:"pairingPolicy"`
+		ValidClientDeviceIDs   []string       `json:"validClientDeviceIds"`
+		InvalidClientDeviceIDs []string       `json:"invalidClientDeviceIds"`
+		Ed25519Vector          struct {
+			SeedHex            string `json:"seedHex"`
+			SeedBase64Url      string `json:"seedBase64Url"`
+			PublicKeyHex       string `json:"publicKeyHex"`
+			PublicKeyBase64Url string `json:"publicKeyBase64Url"`
+			Fingerprint        string `json:"fingerprint"`
+			AgentID            string `json:"agentId"`
+			ClientDeviceID     string `json:"clientDeviceId"`
+			PairProof          struct {
+				IssuedAt           string `json:"issuedAt"`
+				CanonicalMessage   string `json:"canonicalMessage"`
+				SignatureBase64Url string `json:"signatureBase64Url"`
+			} `json:"pairProof"`
+			DeviceAuth struct {
+				ChallengeID        string `json:"challengeId"`
+				Nonce              string `json:"nonce"`
+				CanonicalMessage   string `json:"canonicalMessage"`
+				SignatureBase64Url string `json:"signatureBase64Url"`
+			} `json:"deviceAuth"`
+		} `json:"ed25519Vector"`
+		FrameSamples []struct {
+			Name      string          `json:"name"`
+			Version   uint8           `json:"version"`
+			Type      uint8           `json:"type"`
+			StreamID  uint32          `json:"streamId"`
+			Flags     uint16          `json:"flags"`
+			HeaderHex string          `json:"headerHex"`
+			Payload   json.RawMessage `json:"payload"`
+		} `json:"frameSamples"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("unmarshal device_auth.json: %v", err)
+	}
+
+	if fx.ClientDeviceIDPattern != v1.ClientDeviceIDPattern || fx.ClientDeviceIDPattern != v1.ClientDeviceIDRegex.String() {
+		t.Fatalf("clientDeviceIdPattern mismatch: go=%q fixture=%q", v1.ClientDeviceIDPattern, fx.ClientDeviceIDPattern)
+	}
+	if fx.ClaimSecretHeader != v1.ClaimSecretHeader {
+		t.Fatalf("claimSecretHeader mismatch: go=%q fixture=%q", v1.ClaimSecretHeader, fx.ClaimSecretHeader)
+	}
+	if fx.KeyAlgorithm != v1.KeyAlgorithmEd25519 {
+		t.Fatalf("keyAlgorithm mismatch: go=%q fixture=%q", v1.KeyAlgorithmEd25519, fx.KeyAlgorithm)
+	}
+
+	expectedPolicy := map[string]int{
+		"defaultTtlSeconds":     v1.DefaultPairingTTLSeconds,
+		"maxTtlSeconds":         v1.MaxPairingTTLSeconds,
+		"claimMemoryTtlSeconds": v1.ClaimMemoryTTLSeconds,
+		"challengeTtlSeconds":   v1.ChallengeTTLSeconds,
+		"deviceTokenTtlSeconds": v1.DeviceTokenTTLSeconds,
+		"proofMaxSkewSeconds":   v1.ProofMaxSkewSeconds,
+		"rateLimitPerMinute":    v1.DefaultPairRateLimitPerMinute,
+		"maxPendingPerAgent":    v1.DefaultPairMaxPendingPerAgent,
+		"maxGlobalPairings":     v1.MaxGlobalPairings,
+	}
+	if len(fx.PairingPolicy) != len(expectedPolicy) {
+		t.Fatalf("pairingPolicy count mismatch: fixture=%d go=%d", len(fx.PairingPolicy), len(expectedPolicy))
+	}
+	for k, want := range expectedPolicy {
+		if got, ok := fx.PairingPolicy[k]; !ok || got != want {
+			t.Fatalf("pairingPolicy[%s] mismatch: fixture=%d (%v) go=%d", k, got, ok, want)
+		}
+	}
+
+	for _, id := range fx.ValidClientDeviceIDs {
+		if !v1.IsValidClientDeviceID(id) {
+			t.Fatalf("expected valid clientDeviceId %q", id)
+		}
+	}
+	for _, id := range fx.InvalidClientDeviceIDs {
+		if v1.IsValidClientDeviceID(id) {
+			t.Fatalf("expected invalid clientDeviceId %q", id)
+		}
+	}
+
+	// Verify RFC 8032 Ed25519 deterministic key derivation, fingerprint, and canonical signatures.
+	vec := fx.Ed25519Vector
+	seedFromHex, err := hex.DecodeString(vec.SeedHex)
+	if err != nil {
+		t.Fatalf("decode seedHex: %v", err)
+	}
+	seedFromB64, err := base64.RawURLEncoding.DecodeString(vec.SeedBase64Url)
+	if err != nil {
+		t.Fatalf("decode seedBase64Url: %v", err)
+	}
+	if !bytes.Equal(seedFromHex, seedFromB64) {
+		t.Fatal("seedHex and seedBase64Url mismatch")
+	}
+
+	priv := ed25519.NewKeyFromSeed(seedFromHex)
+	pub := priv.Public().(ed25519.PublicKey)
+
+	if gotHex := hex.EncodeToString(pub); gotHex != vec.PublicKeyHex {
+		t.Fatalf("publicKeyHex mismatch: want=%s got=%s", vec.PublicKeyHex, gotHex)
+	}
+	gotPubB64 := base64.RawURLEncoding.EncodeToString(pub)
+	if gotPubB64 != vec.PublicKeyBase64Url {
+		t.Fatalf("publicKeyBase64Url mismatch: want=%s got=%s", vec.PublicKeyBase64Url, gotPubB64)
+	}
+	decodedPub, err := v1.DecodeEd25519PublicKey(vec.PublicKeyBase64Url)
+	if err != nil || !bytes.Equal(decodedPub, pub) {
+		t.Fatalf("DecodeEd25519PublicKey mismatch: err=%v", err)
+	}
+	if gotFP := v1.PublicKeyFingerprint(pub); gotFP != vec.Fingerprint {
+		t.Fatalf("fingerprint mismatch: want=%s got=%s", vec.Fingerprint, gotFP)
+	}
+
+	pairMsg := v1.BuildPairProofMessage(vec.AgentID, vec.ClientDeviceID, fx.KeyAlgorithm, vec.PublicKeyBase64Url, vec.PairProof.IssuedAt)
+	if pairMsg != vec.PairProof.CanonicalMessage {
+		t.Fatalf("pairProof canonicalMessage mismatch:\nwant=%q\ngot =%q", vec.PairProof.CanonicalMessage, pairMsg)
+	}
+	gotPairSig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(pairMsg)))
+	if gotPairSig != vec.PairProof.SignatureBase64Url {
+		t.Fatalf("pairProof signature mismatch:\nwant=%s\ngot =%s", vec.PairProof.SignatureBase64Url, gotPairSig)
+	}
+	if !v1.VerifyEd25519Signature(pub, pairMsg, gotPairSig) {
+		t.Fatal("VerifyEd25519Signature failed for valid pair-proof")
+	}
+	if v1.VerifyEd25519Signature(pub, pairMsg+"x", gotPairSig) {
+		t.Fatal("VerifyEd25519Signature accepted tampered pair-proof")
+	}
+
+	authMsg := v1.BuildDeviceAuthMessage(vec.AgentID, vec.ClientDeviceID, vec.DeviceAuth.ChallengeID, vec.DeviceAuth.Nonce)
+	if authMsg != vec.DeviceAuth.CanonicalMessage {
+		t.Fatalf("deviceAuth canonicalMessage mismatch:\nwant=%q\ngot =%q", vec.DeviceAuth.CanonicalMessage, authMsg)
+	}
+	gotAuthSig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(authMsg)))
+	if gotAuthSig != vec.DeviceAuth.SignatureBase64Url {
+		t.Fatalf("deviceAuth signature mismatch:\nwant=%s\ngot =%s", vec.DeviceAuth.SignatureBase64Url, gotAuthSig)
+	}
+	if !v1.VerifyEd25519Signature(pub, authMsg, gotAuthSig) {
+		t.Fatal("VerifyEd25519Signature failed for valid device-auth")
+	}
+	if v1.VerifyEd25519Signature(pub, authMsg+"x", gotAuthSig) {
+		t.Fatal("VerifyEd25519Signature accepted tampered device-auth")
+	}
+
+	// Verify all 8 device-auth control frames (types 10..17).
+	if len(fx.FrameSamples) != 8 {
+		t.Fatalf("expected 8 device_auth frame samples, got %d", len(fx.FrameSamples))
+	}
+	for _, sample := range fx.FrameSamples {
+		t.Run(sample.Name, func(t *testing.T) {
+			ft := v1.FrameType(sample.Type)
+			if !v1.IsControlPriority(ft, sample.StreamID) {
+				t.Fatalf("frame %s (type=%d) must be control priority", sample.Name, sample.Type)
+			}
+			wire, err := v1.EncodeFrame(ft, sample.StreamID, sample.Flags, sample.Payload)
+			if err != nil {
+				t.Fatalf("EncodeFrame: %v", err)
+			}
+			if gotHex := hex.EncodeToString(wire[:v1.HeaderSizeBytes]); gotHex != sample.HeaderHex {
+				t.Fatalf("headerHex mismatch: want=%s got=%s", sample.HeaderHex, gotHex)
+			}
+			decoded, err := v1.DecodeFrame(wire)
+			if err != nil {
+				t.Fatalf("DecodeFrame: %v", err)
+			}
+
+			var typedReencoded []byte
+			switch decoded.Type {
+			case v1.FramePairRequest:
+				p, err := v1.DecodeJSONPayload[v1.PairRequestPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode PairRequestPayload: %v", err)
+				}
+				typedReencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode PairRequestPayload: %v", err)
+				}
+			case v1.FramePairDecision:
+				p, err := v1.DecodeJSONPayload[v1.PairDecisionPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode PairDecisionPayload: %v", err)
+				}
+				typedReencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode PairDecisionPayload: %v", err)
+				}
+			case v1.FrameGrantRevoked:
+				p, err := v1.DecodeJSONPayload[v1.GrantRevokedPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode GrantRevokedPayload: %v", err)
+				}
+				typedReencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode GrantRevokedPayload: %v", err)
+				}
+			case v1.FrameGrantRevokedAck:
+				p, err := v1.DecodeJSONPayload[v1.GrantRevokedAckPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode GrantRevokedAckPayload: %v", err)
+				}
+				typedReencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode GrantRevokedAckPayload: %v", err)
+				}
+			case v1.FrameDeviceAuthChallenge:
+				p, err := v1.DecodeJSONPayload[v1.DeviceAuthChallengePayload](decoded)
+				if err != nil {
+					t.Fatalf("decode DeviceAuthChallengePayload: %v", err)
+				}
+				typedReencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode DeviceAuthChallengePayload: %v", err)
+				}
+			case v1.FrameDeviceAuthChallengeResult:
+				p, err := v1.DecodeJSONPayload[v1.DeviceAuthChallengeResultPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode DeviceAuthChallengeResultPayload: %v", err)
+				}
+				typedReencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode DeviceAuthChallengeResultPayload: %v", err)
+				}
+			case v1.FrameDeviceAuthExchange:
+				p, err := v1.DecodeJSONPayload[v1.DeviceAuthExchangePayload](decoded)
+				if err != nil {
+					t.Fatalf("decode DeviceAuthExchangePayload: %v", err)
+				}
+				typedReencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode DeviceAuthExchangePayload: %v", err)
+				}
+			case v1.FrameDeviceAuthExchangeResult:
+				p, err := v1.DecodeJSONPayload[v1.DeviceAuthExchangeResultPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode DeviceAuthExchangeResultPayload: %v", err)
+				}
+				typedReencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode DeviceAuthExchangeResultPayload: %v", err)
+				}
+			default:
+				t.Fatalf("unexpected frame type %d", decoded.Type)
+			}
+
+			if gotHex := hex.EncodeToString(typedReencoded[:v1.HeaderSizeBytes]); gotHex != sample.HeaderHex {
+				t.Fatalf("typed headerHex mismatch: want=%s got=%s", sample.HeaderHex, gotHex)
+			}
+			var wantObj, gotObj any
+			if err := json.Unmarshal(sample.Payload, &wantObj); err != nil {
+				t.Fatalf("unmarshal sample json: %v", err)
+			}
+			if err := json.Unmarshal(typedReencoded[v1.HeaderSizeBytes:], &gotObj); err != nil {
+				t.Fatalf("unmarshal typed json: %v", err)
+			}
+			if !reflect.DeepEqual(wantObj, gotObj) {
+				t.Fatalf("typed round-trip mismatch:\nwant=%#v\ngot =%#v", wantObj, gotObj)
+			}
+		})
 	}
 }

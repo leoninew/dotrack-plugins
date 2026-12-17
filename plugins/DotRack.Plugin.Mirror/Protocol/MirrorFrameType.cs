@@ -20,6 +20,30 @@ public enum MirrorFrameType : byte
     /// <summary>Heartbeat or end-to-end probe response (<c>StreamID = 0</c>).</summary>
     Pong = 5,
 
+    /// <summary>Pairing request forwarded from relay to agent (<c>StreamID = 0</c>).</summary>
+    PairRequest = 10,
+
+    /// <summary>Pairing approval or rejection sent from agent to relay (<c>StreamID = 0</c>).</summary>
+    PairDecision = 11,
+
+    /// <summary>Grant revocation notification sent from agent to relay (<c>StreamID = 0</c>).</summary>
+    GrantRevoked = 12,
+
+    /// <summary>Relay acknowledgement of grant revocation (<c>StreamID = 0</c>).</summary>
+    GrantRevokedAck = 13,
+
+    /// <summary>Device auth challenge RPC from relay to agent (<c>StreamID = 0</c>).</summary>
+    DeviceAuthChallenge = 14,
+
+    /// <summary>Device auth challenge result from agent to relay (<c>StreamID = 0</c>).</summary>
+    DeviceAuthChallengeResult = 15,
+
+    /// <summary>Device auth signature exchange RPC from relay to agent (<c>StreamID = 0</c>).</summary>
+    DeviceAuthExchange = 16,
+
+    /// <summary>Device auth exchange result from agent to relay (<c>StreamID = 0</c>).</summary>
+    DeviceAuthExchangeResult = 17,
+
     /// <summary>Open remote command execution stream (<c>StreamID >= 1</c>).</summary>
     ExecOpen = 20,
 
@@ -63,6 +87,14 @@ public static class MirrorFrameTypeExtensions
         (byte)MirrorFrameType.AuthError => true,
         (byte)MirrorFrameType.Ping => true,
         (byte)MirrorFrameType.Pong => true,
+        (byte)MirrorFrameType.PairRequest => true,
+        (byte)MirrorFrameType.PairDecision => true,
+        (byte)MirrorFrameType.GrantRevoked => true,
+        (byte)MirrorFrameType.GrantRevokedAck => true,
+        (byte)MirrorFrameType.DeviceAuthChallenge => true,
+        (byte)MirrorFrameType.DeviceAuthChallengeResult => true,
+        (byte)MirrorFrameType.DeviceAuthExchange => true,
+        (byte)MirrorFrameType.DeviceAuthExchangeResult => true,
         (byte)MirrorFrameType.ExecOpen => true,
         (byte)MirrorFrameType.ExecStarted => true,
         (byte)MirrorFrameType.StdinData => true,
@@ -91,6 +123,14 @@ public static class MirrorFrameTypeExtensions
         MirrorFrameType.AuthError => true,
         MirrorFrameType.Ping => true,
         MirrorFrameType.Pong => true,
+        MirrorFrameType.PairRequest => true,
+        MirrorFrameType.PairDecision => true,
+        MirrorFrameType.GrantRevoked => true,
+        MirrorFrameType.GrantRevokedAck => true,
+        MirrorFrameType.DeviceAuthChallenge => true,
+        MirrorFrameType.DeviceAuthChallengeResult => true,
+        MirrorFrameType.DeviceAuthExchange => true,
+        MirrorFrameType.DeviceAuthExchangeResult => true,
         MirrorFrameType.ExecSignal => true,
         MirrorFrameType.StreamWindow => true,
         MirrorFrameType.StreamReset => true,

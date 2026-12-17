@@ -37,12 +37,19 @@ type RegistryConfig struct {
 }
 
 type Registry struct {
-	verifier AgentVerifier
-	cfg      RegistryConfig
+	verifier       AgentVerifier
+	cfg            RegistryConfig
+	onPairDecision func(agentID string, decision v1.PairDecisionPayload)
 
 	mu          sync.RWMutex
 	tunnels     map[string]*TunnelSession
 	generations map[string]uint64
+}
+
+func (r *Registry) SetPairDecisionHandler(fn func(agentID string, decision v1.PairDecisionPayload)) {
+	r.mu.Lock()
+	r.onPairDecision = fn
+	r.mu.Unlock()
 }
 
 func NewRegistry(verifier AgentVerifier, cfg RegistryConfig) *Registry {
@@ -162,9 +169,10 @@ func (r *Registry) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 	gen := r.generations[hello.AgentID]
 	previous := r.tunnels[hello.AgentID]
 	agentID := hello.AgentID
+	onPairDecision := r.onPairDecision
 	session := newTunnelSession(hello, gen, conn, r.cfg, func(closed *TunnelSession) {
 		r.removeIfMatch(agentID, closed)
-	})
+	}, onPairDecision)
 	r.tunnels[agentID] = session
 	r.mu.Unlock()
 

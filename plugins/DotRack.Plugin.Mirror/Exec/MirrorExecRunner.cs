@@ -4,8 +4,11 @@ using System.Net.WebSockets;
 using System.Text;
 using DotRack.Abstractions.Commands;
 using DotRack.Abstractions.Output;
+using DotRack.Abstractions.Security;
 using DotRack.Plugin.Mirror.Configuration;
 using DotRack.Plugin.Mirror.Protocol;
+using DotRack.Plugin.Mirror.Relay;
+using DotRack.Plugin.Mirror.Security;
 
 namespace DotRack.Plugin.Mirror.Exec;
 
@@ -20,8 +23,20 @@ public sealed record MirrorExecOptions
     /// <summary>Validated target <c>agentId</c>.</summary>
     public required string TargetAgentId { get; init; }
 
-    /// <summary>Optional caller authentication token forwarded opaquely to the target agent.</summary>
+    /// <summary>Optional caller authentication token forwarded opaquely to the target agent (Stage 1).</summary>
     public string? CallerToken { get; init; }
+
+    /// <summary>When <see langword="true"/>, authenticates using Stage 2 Ed25519 device auth and cached grant tokens.</summary>
+    public bool UseDeviceAuth { get; init; }
+
+    /// <summary>Local client device identifier used when <see cref="UseDeviceAuth"/> is <see langword="true"/>.</summary>
+    public string? ClientDeviceId { get; init; }
+
+    /// <summary>Local Ed25519 private key seed (unpadded base64url) used for silent challenge signing.</summary>
+    public string? DevicePrivateKeySeed { get; init; }
+
+    /// <summary>Whether headless Unix hosts without a keyring may fall back to <c>0600</c> cache files.</summary>
+    public bool AllowCleartextSecretFallback { get; init; }
 
     /// <summary>Non-empty remote command and arguments.</summary>
     public required IReadOnlyList<string> Argv { get; init; }
@@ -102,6 +117,7 @@ public sealed record MirrorExecJsonResult
 /// <summary>
 /// Client-side streaming execution engine for <c>dotrack mirror exec</c>.
 /// Implements bidirectional binary streaming over <c>/exec/v1</c>, sliding-window flow control,
+/// silent Stage 2 Ed25519 device authentication with cached token reuse and single auto-refresh,
 /// graceful <c>Ctrl+C</c> signal forwarding, pure JSON output mode, and exact exit code propagation.
 /// </summary>
 public sealed class MirrorExecRunner
@@ -109,14 +125,18 @@ public sealed class MirrorExecRunner
     private const uint CallerStreamId = 1;
 
     private readonly IMirrorWebSocketConnector _connector;
+    private readonly IRelayHttpClient? _relayHttpClient;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorExecRunner"/> class.
     /// </summary>
-    public MirrorExecRunner(IMirrorWebSocketConnector connector)
+    public MirrorExecRunner(
+        IMirrorWebSocketConnector connector,
+        IRelayHttpClient? relayHttpClient = null)
     {
         ArgumentNullException.ThrowIfNull(connector);
         _connector = connector;
+        _relayHttpClient = relayHttpClient;
     }
 
     /// <summary>
@@ -137,6 +157,259 @@ public sealed class MirrorExecRunner
         var jsonMode = context.Format == OutputFormat.Json && !options.RawMode;
         var startedTimestamp = Stopwatch.GetTimestamp();
 
+        if (!options.UseDeviceAuth)
+        {
+            var singleOutcome = await ExecuteSingleAttemptAsync(
+                options,
+                context,
+                requestId,
+                jsonMode,
+                startedTimestamp,
+                clientDeviceId: null,
+                deviceAuthToken: null,
+                allowSilentRetryOnAuthExpiry: false,
+                cancellationToken).ConfigureAwait(false);
+            return singleOutcome.ExitCode;
+        }
+
+        // Stage 2 silent device authentication flow: reuse cached grant token or challenge+exchange.
+        var cacheKey = MirrorSecretKeys.BuildDeviceGrantTokenKey(options.TargetAgentId);
+        var cachedToken = context.Secrets.TryGetSecret(MirrorProtocolConstants.SecretStoreScope, cacheKey);
+        var usedCachedToken = !string.IsNullOrEmpty(cachedToken);
+        var activeToken = cachedToken;
+
+        if (!usedCachedToken)
+        {
+            var authResult = await AuthenticateDeviceAsync(
+                options,
+                context,
+                cacheKey,
+                requestId,
+                jsonMode,
+                startedTimestamp,
+                cancellationToken).ConfigureAwait(false);
+
+            if (!authResult.Success)
+            {
+                return authResult.FailureExitCode;
+            }
+
+            activeToken = authResult.DeviceToken!;
+        }
+
+        var attempt = await ExecuteSingleAttemptAsync(
+            options,
+            context,
+            requestId,
+            jsonMode,
+            startedTimestamp,
+            options.ClientDeviceId,
+            activeToken,
+            allowSilentRetryOnAuthExpiry: usedCachedToken,
+            cancellationToken).ConfigureAwait(false);
+
+        if (attempt.ShouldClearCachedToken)
+        {
+            TryDeleteCachedToken(context.Secrets, cacheKey);
+        }
+
+        if (!attempt.ShouldRefreshAndRetry)
+        {
+            return attempt.ExitCode;
+        }
+
+        // Cached token expired or agent restarted: clear cache, silently challenge+exchange, and retry once.
+        TryDeleteCachedToken(context.Secrets, cacheKey);
+
+        var refreshResult = await AuthenticateDeviceAsync(
+            options,
+            context,
+            cacheKey,
+            requestId,
+            jsonMode,
+            startedTimestamp,
+            cancellationToken).ConfigureAwait(false);
+
+        if (!refreshResult.Success)
+        {
+            return refreshResult.FailureExitCode;
+        }
+
+        var retryAttempt = await ExecuteSingleAttemptAsync(
+            options,
+            context,
+            requestId,
+            jsonMode,
+            startedTimestamp,
+            options.ClientDeviceId,
+            refreshResult.DeviceToken!,
+            allowSilentRetryOnAuthExpiry: false,
+            cancellationToken).ConfigureAwait(false);
+
+        if (retryAttempt.ShouldClearCachedToken)
+        {
+            TryDeleteCachedToken(context.Secrets, cacheKey);
+        }
+
+        return retryAttempt.ExitCode;
+    }
+
+    private async Task<DeviceTokenAcquireResult> AuthenticateDeviceAsync(
+        MirrorExecOptions options,
+        ICommandContext context,
+        string cacheKey,
+        string requestId,
+        bool jsonMode,
+        long startedTimestamp,
+        CancellationToken cancellationToken)
+    {
+        if (_relayHttpClient is null)
+        {
+            var code = EmitTransportError(
+                context,
+                jsonMode,
+                options.TargetAgentId,
+                requestId,
+                ElapsedMs(startedTimestamp),
+                MirrorErrorCodes.InternalError,
+                "Relay HTTP client is not configured for device authentication.",
+                [],
+                []);
+            return new DeviceTokenAcquireResult(false, null, code);
+        }
+
+        if (string.IsNullOrWhiteSpace(options.ClientDeviceId) || string.IsNullOrWhiteSpace(options.DevicePrivateKeySeed))
+        {
+            var code = EmitTransportError(
+                context,
+                jsonMode,
+                options.TargetAgentId,
+                requestId,
+                ElapsedMs(startedTimestamp),
+                MirrorErrorCodes.DeviceNotTrusted,
+                "Local device identity or private key is missing. Run 'dotrack mirror device init' and 'dotrack mirror pair'.",
+                [],
+                []);
+            return new DeviceTokenAcquireResult(false, null, code);
+        }
+
+        using var authCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        authCts.CancelAfter(options.ConnectTimeout);
+
+        try
+        {
+            var challenge = await _relayHttpClient
+                .RequestDeviceAuthChallengeAsync(
+                    options.RelayBaseUri,
+                    new DeviceAuthChallengeRequest
+                    {
+                        AgentId = options.TargetAgentId,
+                        ClientDeviceId = options.ClientDeviceId,
+                    },
+                    authCts.Token)
+                .ConfigureAwait(false);
+
+            var canonical = Ed25519DeviceCrypto.BuildDeviceAuthMessage(
+                options.TargetAgentId,
+                options.ClientDeviceId,
+                challenge.ChallengeId,
+                challenge.Nonce);
+            var signature = Ed25519DeviceCrypto.SignBase64Url(options.DevicePrivateKeySeed, canonical);
+
+            var exchange = await _relayHttpClient
+                .ExchangeDeviceAuthAsync(
+                    options.RelayBaseUri,
+                    new DeviceAuthExchangeRequest
+                    {
+                        AgentId = options.TargetAgentId,
+                        ChallengeId = challenge.ChallengeId,
+                        ClientDeviceId = options.ClientDeviceId,
+                        Signature = signature,
+                    },
+                    authCts.Token)
+                .ConfigureAwait(false);
+
+            if (string.IsNullOrWhiteSpace(exchange.DeviceToken))
+            {
+                var code = EmitTransportError(
+                    context,
+                    jsonMode,
+                    options.TargetAgentId,
+                    requestId,
+                    ElapsedMs(startedTimestamp),
+                    MirrorErrorCodes.InvalidDeviceAuth,
+                    "Relay returned an empty device authentication token.",
+                    [],
+                    []);
+                return new DeviceTokenAcquireResult(false, null, code);
+            }
+
+            try
+            {
+                context.Secrets.SetSecret(
+                    MirrorProtocolConstants.SecretStoreScope,
+                    cacheKey,
+                    exchange.DeviceToken,
+                    new SecretStoreOptions { AllowClearTextFallback = options.AllowCleartextSecretFallback });
+            }
+            catch (SecretStoreException ex)
+            {
+                context.Output.WriteWarning($"[mirror:cache_warning] Could not cache device grant token in ISecretStore: {ex.Message}");
+            }
+
+            return new DeviceTokenAcquireResult(true, exchange.DeviceToken, ExitCodes.Success);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            var code = EmitLocalCancel(context, jsonMode, options.TargetAgentId, requestId, ElapsedMs(startedTimestamp), [], []);
+            return new DeviceTokenAcquireResult(false, null, code);
+        }
+        catch (OperationCanceledException)
+        {
+            var code = EmitTransportError(
+                context,
+                jsonMode,
+                options.TargetAgentId,
+                requestId,
+                ElapsedMs(startedTimestamp),
+                MirrorErrorCodes.RelayUnreachable,
+                $"Timed out authenticating device '{options.ClientDeviceId}' against '{options.TargetAgentId}'.",
+                [],
+                []);
+            return new DeviceTokenAcquireResult(false, null, code);
+        }
+        catch (RelayRequestException ex)
+        {
+            if (IsPermanentTrustFailure(ex.ErrorCode))
+            {
+                TryDeleteCachedToken(context.Secrets, cacheKey);
+            }
+
+            var code = EmitTransportError(
+                context,
+                jsonMode,
+                options.TargetAgentId,
+                requestId,
+                ElapsedMs(startedTimestamp),
+                ex.ErrorCode,
+                ex.Message,
+                [],
+                []);
+            return new DeviceTokenAcquireResult(false, null, code);
+        }
+    }
+
+    private async Task<ExecAttemptOutcome> ExecuteSingleAttemptAsync(
+        MirrorExecOptions options,
+        ICommandContext context,
+        string requestId,
+        bool jsonMode,
+        long startedTimestamp,
+        string? clientDeviceId,
+        string? deviceAuthToken,
+        bool allowSilentRetryOnAuthExpiry,
+        CancellationToken cancellationToken)
+    {
         var execWsUri = MirrorRelayEndpoint.BuildWebSocketUri(
             options.RelayBaseUri,
             "/exec/v1",
@@ -151,33 +424,36 @@ public sealed class MirrorExecRunner
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return EmitLocalCancel(context, jsonMode, options.TargetAgentId, requestId, ElapsedMs(startedTimestamp), [], []);
+            return ExecAttemptOutcome.Completed(
+                EmitLocalCancel(context, jsonMode, options.TargetAgentId, requestId, ElapsedMs(startedTimestamp), [], []));
         }
         catch (OperationCanceledException)
         {
-            return EmitTransportError(
-                context,
-                jsonMode,
-                options.TargetAgentId,
-                requestId,
-                ElapsedMs(startedTimestamp),
-                MirrorErrorCodes.RelayUnreachable,
-                $"Timed out connecting to relay at '{execWsUri}'.",
-                [],
-                []);
+            return ExecAttemptOutcome.Completed(
+                EmitTransportError(
+                    context,
+                    jsonMode,
+                    options.TargetAgentId,
+                    requestId,
+                    ElapsedMs(startedTimestamp),
+                    MirrorErrorCodes.RelayUnreachable,
+                    $"Timed out connecting to relay at '{execWsUri}'.",
+                    [],
+                    []));
         }
         catch (WebSocketException ex)
         {
-            return EmitTransportError(
-                context,
-                jsonMode,
-                options.TargetAgentId,
-                requestId,
-                ElapsedMs(startedTimestamp),
-                MirrorErrorCodes.TunnelDisconnected,
-                $"Failed to connect to relay at '{execWsUri}': {ex.Message}",
-                [],
-                []);
+            return ExecAttemptOutcome.Completed(
+                EmitTransportError(
+                    context,
+                    jsonMode,
+                    options.TargetAgentId,
+                    requestId,
+                    ElapsedMs(startedTimestamp),
+                    MirrorErrorCodes.TunnelDisconnected,
+                    $"Failed to connect to relay at '{execWsUri}': {ex.Message}",
+                    [],
+                    []));
         }
 
         await using (channel)
@@ -212,7 +488,9 @@ public sealed class MirrorExecRunner
                     {
                         AgentId = options.TargetAgentId,
                         RequestId = requestId,
-                        CallerToken = string.IsNullOrEmpty(options.CallerToken) ? null : options.CallerToken,
+                        CallerToken = options.UseDeviceAuth || string.IsNullOrEmpty(options.CallerToken) ? null : options.CallerToken,
+                        ClientDeviceId = options.UseDeviceAuth ? clientDeviceId : null,
+                        DeviceAuthToken = options.UseDeviceAuth ? deviceAuthToken : null,
                         Argv = options.Argv,
                         Shell = options.Shell,
                         Cwd = string.IsNullOrWhiteSpace(options.Cwd) ? null : options.Cwd.Trim(),
@@ -232,7 +510,6 @@ public sealed class MirrorExecRunner
                         return;
                     }
 
-                    // Stop streaming local stdin immediately
                     try
                     {
                         stdinCts.Cancel();
@@ -244,14 +521,12 @@ public sealed class MirrorExecRunner
 
                     sendWindow.Abort();
 
-                    // Send high-priority EXEC_SIGNAL("SIGINT") to the remote process
                     sender.TryEnqueueControl(MirrorFrame.CreateJson(
                         MirrorFrameType.ExecSignal,
                         CallerStreamId,
                         MirrorFrameFlags.None,
                         new ExecSignalPayload { Signal = MirrorProtocolConstants.SignalInt }));
 
-                    // Wait up to CancelGracePeriod (default 3s) for remote EXEC_EXIT before aborting locally
                     try
                     {
                         sessionCts.CancelAfter(options.CancelGracePeriod);
@@ -262,7 +537,6 @@ public sealed class MirrorExecRunner
                     }
                 });
 
-                // Start optional stdin uplink pump
                 var stdinTask = options.HasStdin
                     ? PumpStdinAsync(context.Streams, sender, sendWindow, stdinCts.Token)
                     : Task.CompletedTask;
@@ -270,6 +544,7 @@ public sealed class MirrorExecRunner
                 ExecExitPayload? remoteExit = null;
                 string? transportErrorCode = null;
                 string? transportErrorMessage = null;
+                var sawAnyOutputOrStart = false;
 
                 try
                 {
@@ -287,10 +562,11 @@ public sealed class MirrorExecRunner
                         switch (frame.Type)
                         {
                             case MirrorFrameType.ExecStarted:
-                                // Acknowledged; continue streaming.
+                                sawAnyOutputOrStart = true;
                                 break;
 
                             case MirrorFrameType.StdoutData:
+                                sawAnyOutputOrStart = true;
                                 if (!frame.Payload.IsEmpty)
                                 {
                                     if (jsonMode)
@@ -309,6 +585,7 @@ public sealed class MirrorExecRunner
                                 break;
 
                             case MirrorFrameType.StderrData:
+                                sawAnyOutputOrStart = true;
                                 if (!frame.Payload.IsEmpty)
                                 {
                                     if (jsonMode)
@@ -358,7 +635,6 @@ public sealed class MirrorExecRunner
                 }
                 catch (OperationCanceledException) when (Volatile.Read(ref localCancelTriggered) != 0)
                 {
-                    // Grace period expired without receiving EXEC_EXIT: send STREAM_RESET and return 130.
                     try
                     {
                         var resetFrame = MirrorFrame.CreateJson(
@@ -379,14 +655,15 @@ public sealed class MirrorExecRunner
                     }
 
                     await CleanupUplinkAsync(stdinCts, sendWindow, stdinTask, sender, channel).ConfigureAwait(false);
-                    return EmitLocalCancel(
-                        context,
-                        jsonMode,
-                        options.TargetAgentId,
-                        requestId,
-                        ElapsedMs(startedTimestamp),
-                        stdoutBuffer?.ToArray() ?? [],
-                        stderrBuffer?.ToArray() ?? []);
+                    return ExecAttemptOutcome.Completed(
+                        EmitLocalCancel(
+                            context,
+                            jsonMode,
+                            options.TargetAgentId,
+                            requestId,
+                            ElapsedMs(startedTimestamp),
+                            stdoutBuffer?.ToArray() ?? [],
+                            stderrBuffer?.ToArray() ?? []));
                 }
                 catch (MirrorProtocolException ex)
                 {
@@ -427,31 +704,47 @@ public sealed class MirrorExecRunner
                         });
                     }
 
-                    return exitCode;
+                    return ExecAttemptOutcome.Completed(exitCode);
                 }
 
                 if (Volatile.Read(ref localCancelTriggered) != 0)
                 {
-                    return EmitLocalCancel(
-                        context,
-                        jsonMode,
-                        options.TargetAgentId,
-                        requestId,
-                        ElapsedMs(startedTimestamp),
-                        stdoutBuffer?.ToArray() ?? [],
-                        stderrBuffer?.ToArray() ?? []);
+                    return ExecAttemptOutcome.Completed(
+                        EmitLocalCancel(
+                            context,
+                            jsonMode,
+                            options.TargetAgentId,
+                            requestId,
+                            ElapsedMs(startedTimestamp),
+                            stdoutBuffer?.ToArray() ?? [],
+                            stderrBuffer?.ToArray() ?? []));
                 }
 
-                return EmitTransportError(
+                var effectiveErrorCode = transportErrorCode ?? MirrorErrorCodes.TunnelDisconnected;
+
+                // If cached device token expired before remote execution started, refresh silently and retry once.
+                if (allowSilentRetryOnAuthExpiry &&
+                    !sawAnyOutputOrStart &&
+                    IsRetryableDeviceTokenError(effectiveErrorCode))
+                {
+                    return ExecAttemptOutcome.RefreshAndRetry();
+                }
+
+                var shouldClearCache = options.UseDeviceAuth &&
+                    (IsPermanentTrustFailure(effectiveErrorCode) || IsRetryableDeviceTokenError(effectiveErrorCode));
+
+                var errExit = EmitTransportError(
                     context,
                     jsonMode,
                     options.TargetAgentId,
                     requestId,
                     ElapsedMs(startedTimestamp),
-                    transportErrorCode ?? MirrorErrorCodes.TunnelDisconnected,
+                    effectiveErrorCode,
                     transportErrorMessage ?? "Execution terminated unexpectedly.",
                     stdoutBuffer?.ToArray() ?? [],
                     stderrBuffer?.ToArray() ?? []);
+
+                return ExecAttemptOutcome.Completed(errExit, shouldClearCache);
             }
             finally
             {
@@ -467,6 +760,26 @@ public sealed class MirrorExecRunner
                     await rawStderr.DisposeAsync().ConfigureAwait(false);
                 }
             }
+        }
+    }
+
+    private static bool IsRetryableDeviceTokenError(string errorCode) =>
+        string.Equals(errorCode, MirrorErrorCodes.DeviceTokenExpired, StringComparison.Ordinal) ||
+        string.Equals(errorCode, MirrorErrorCodes.CallerAuthFailed, StringComparison.Ordinal);
+
+    private static bool IsPermanentTrustFailure(string errorCode) =>
+        string.Equals(errorCode, MirrorErrorCodes.DeviceRevoked, StringComparison.Ordinal) ||
+        string.Equals(errorCode, MirrorErrorCodes.DeviceNotTrusted, StringComparison.Ordinal);
+
+    private static void TryDeleteCachedToken(ISecretStore secrets, string cacheKey)
+    {
+        try
+        {
+            secrets.DeleteSecret(MirrorProtocolConstants.SecretStoreScope, cacheKey);
+        }
+        catch
+        {
+            // Best-effort cache cleanup.
         }
     }
 
@@ -656,5 +969,22 @@ public sealed class MirrorExecRunner
     private static long ElapsedMs(long startedTimestamp)
     {
         return Math.Max(0L, (long)Math.Round(Stopwatch.GetElapsedTime(startedTimestamp).TotalMilliseconds));
+    }
+
+    private readonly record struct DeviceTokenAcquireResult(
+        bool Success,
+        string? DeviceToken,
+        int FailureExitCode);
+
+    private readonly record struct ExecAttemptOutcome(
+        int ExitCode,
+        bool ShouldRefreshAndRetry,
+        bool ShouldClearCachedToken)
+    {
+        public static ExecAttemptOutcome Completed(int exitCode, bool clearCachedToken = false) =>
+            new(exitCode, ShouldRefreshAndRetry: false, ShouldClearCachedToken: clearCachedToken);
+
+        public static ExecAttemptOutcome RefreshAndRetry() =>
+            new(MirrorProtocolConstants.ExitCodeTransportError, ShouldRefreshAndRetry: true, ShouldClearCachedToken: true);
     }
 }

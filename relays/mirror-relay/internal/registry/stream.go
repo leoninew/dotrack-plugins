@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	v1 "github.com/leoninew/dotrack-mirror/relays/mirror-relay/protocol/v1"
 )
@@ -23,12 +24,29 @@ type StreamHandle struct {
 	ID      uint32
 	session *TunnelSession
 
+	grantID atomic.Pointer[string]
+
 	mu        sync.Mutex
 	cond      *sync.Cond
 	closed    bool
 	inbox     []StreamMessage
 	inboxHead int
 	maxInbox  int
+}
+
+func (h *StreamHandle) SetGrantID(grantID string) {
+	if grantID == "" {
+		return
+	}
+	id := grantID
+	h.grantID.Store(&id)
+}
+
+func (h *StreamHandle) GrantID() string {
+	if p := h.grantID.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 func newStreamHandle(id uint32, session *TunnelSession, maxInbox int) *StreamHandle {

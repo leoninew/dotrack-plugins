@@ -26,6 +26,21 @@ public static class MirrorSecretKeys
     /// <summary>Default <c>ISecretStore</c> key for the relay HTTP API token.</summary>
     public const string DefaultRelayApiTokenKey = "relay-api-token";
 
+    /// <summary><c>ISecretStore</c> key storing the local device's Ed25519 32-byte raw seed (base64url).</summary>
+    public const string DevicePrivateKey = "device-private-key";
+
+    /// <summary>Prefix for per-agent cached short-lived device grant tokens in <c>ISecretStore</c>.</summary>
+    public const string DeviceGrantTokenPrefix = "device-grant-token:";
+
+    /// <summary>
+    /// Builds the <c>ISecretStore</c> key for a cached short-lived device grant token targeting <paramref name="agentId"/>.
+    /// </summary>
+    public static string BuildDeviceGrantTokenKey(string agentId)
+    {
+        var validated = AgentIdValidator.ValidateOrThrow(agentId);
+        return DeviceGrantTokenPrefix + validated;
+    }
+
     /// <summary>
     /// Parses a CLI kind token (<c>agent-secret</c>, <c>caller-token</c>, or <c>relay-api-token</c>).
     /// </summary>

@@ -51,6 +51,15 @@ public sealed record MirrorAuditEntry
 
     /// <summary>Optional canonical protocol error code.</summary>
     public string? ErrorCode { get; init; }
+
+    /// <summary>Client device identifier when authorized via Stage 2 device auth.</summary>
+    public string? ClientDeviceId { get; init; }
+
+    /// <summary>Trust grant identifier when authorized via Stage 2 device auth.</summary>
+    public string? GrantId { get; init; }
+
+    /// <summary>Authentication method used (<c>device</c>, <c>token</c>, or <c>none</c>).</summary>
+    public string? AuthMethod { get; init; }
 }
 
 /// <summary>
@@ -110,7 +119,7 @@ public sealed class AuditLogWriter : IDisposable
                 FilePath,
                 FileMode.Append,
                 FileAccess.Write,
-                FileShare.Read,
+                FileShare.ReadWrite,
                 bufferSize: 4096,
                 useAsync: true);
 

@@ -56,17 +56,39 @@ public sealed class AgentExecutionTests : IDisposable
         };
         await Assert.ThrowsAsync<CommandUsageException>(() => cmdNoSecret.ExecuteAsync(ctx));
 
-        // 2. Has agentSecret, missing callerToken, AllowNoCallerToken=false -> CommandUsageException (fail-closed)
+        // 2. Has agentSecret, missing callerToken, --auth-mode token & AllowNoCallerToken=false -> CommandUsageException (fail-closed)
         store.SetSecret(MirrorProtocolConstants.SecretStoreScope, "agent-secret:agent-01", "sec_valid_agent_secret_0123456");
         var cmdFailClosed = new MirrorAgentCommand(runner, resolver)
         {
             Relay = "https://relay.example.com",
             AgentId = "agent-01",
             WorkDir = _tempRoot,
+            AuthMode = "token",
             AllowNoCallerToken = false,
         };
         var ex = await Assert.ThrowsAsync<CommandUsageException>(() => cmdFailClosed.ExecuteAsync(ctx));
         Assert.Contains("fail-closed", ex.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 3. --auth-mode device forbids --allow-no-caller-token -> CommandUsageException (exit 2)
+        var cmdDeviceAnon = new MirrorAgentCommand(runner, resolver)
+        {
+            Relay = "https://relay.example.com",
+            AgentId = "agent-01",
+            WorkDir = _tempRoot,
+            AuthMode = "device",
+            AllowNoCallerToken = true,
+        };
+        await Assert.ThrowsAsync<CommandUsageException>(() => cmdDeviceAnon.ExecuteAsync(ctx));
+
+        // 4. Invalid --auth-mode value -> CommandUsageException (exit 2)
+        var cmdBadMode = new MirrorAgentCommand(runner, resolver)
+        {
+            Relay = "https://relay.example.com",
+            AgentId = "agent-01",
+            WorkDir = _tempRoot,
+            AuthMode = "invalid-mode",
+        };
+        await Assert.ThrowsAsync<CommandUsageException>(() => cmdBadMode.ExecuteAsync(ctx));
     }
 
     [Fact]
@@ -618,11 +640,26 @@ public sealed class AgentExecutionTests : IDisposable
         {
             if (File.Exists(path))
             {
-                var lines = (await File.ReadAllTextAsync(path, Encoding.UTF8))
-                    .Split('\n', StringSplitOptions.RemoveEmptyEntries);
-                if (lines.Length >= expectedCount)
+                try
                 {
-                    return;
+                    await using var stream = new FileStream(
+                        path,
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete,
+                        bufferSize: 4096,
+                        useAsync: true);
+                    using var reader = new StreamReader(stream, Encoding.UTF8);
+                    var content = await reader.ReadToEndAsync();
+                    var lines = content.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                    if (lines.Length >= expectedCount)
+                    {
+                        return;
+                    }
+                }
+                catch (IOException)
+                {
+                    // Transient sharing contention on Windows while the audit writer flushes.
                 }
             }
 
