@@ -116,7 +116,32 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
             return;
         }
 
-        _ = Task.Run(() => ExecuteStreamAsync(streamId, open));
+        // Pre-register the active stream synchronously on the tunnel read loop BEFORE dispatching
+        // ExecuteStreamAsync so pipelined STDIN_DATA (including FlagFin), EXEC_SIGNAL, STREAM_WINDOW,
+        // and STREAM_RESET frames arriving immediately after EXEC_OPEN are never dropped.
+        ActiveStream active;
+        try
+        {
+            active = new ActiveStream(
+                streamId,
+                _options.StreamWindowBytes,
+                _options.WindowReplenishThresholdBytes,
+                _options.SignalGracePeriod,
+                _sessionCts.Token);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        if (!_streams.TryAdd(streamId, active))
+        {
+            active.Dispose();
+            SendResetControl(streamId, MirrorErrorCodes.InvalidRequest, $"Duplicate streamId {streamId}.");
+            return;
+        }
+
+        active.CompletionTask = Task.Run(() => ExecuteStreamAsync(active, open));
     }
 
     /// <summary>
@@ -257,14 +282,23 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
         _concurrencyGate.Dispose();
     }
 
-    private async Task ExecuteStreamAsync(uint streamId, ExecOpenPayload open)
+    private async Task ExecuteStreamAsync(ActiveStream active, ExecOpenPayload open)
     {
+        var streamId = active.StreamId;
         var startedTimestamp = Stopwatch.GetTimestamp();
         var requestId = string.IsNullOrWhiteSpace(open.RequestId) ? $"req_{streamId}" : open.RequestId;
         var envKeys = open.Env is { Count: > 0 } ? open.Env.Keys.OrderBy(static k => k, StringComparer.Ordinal).ToArray() : null;
+        var acquiredConcurrencyGate = false;
 
-        // 1. Authorize caller according to configured --auth-mode (auto | device | token)
-        var auth = AuthorizeExecOpen(open);
+        try
+        {
+            if (active.WasAborted || _sessionCts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            // 1. Authorize caller according to configured --auth-mode (auto | device | token)
+            var auth = AuthorizeExecOpen(open);
         if (!auth.IsAuthorized)
         {
             var errCode = auth.ErrorCode ?? MirrorErrorCodes.CallerAuthFailed;
@@ -506,107 +540,99 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
             return;
         }
 
-        ActiveStream? active = null;
-        try
-        {
-            // 4. Resolve and validate working directory before spawning process so missing CWD
-            // is distinguished cleanly from missing executable (exitCode 127).
-            if (!Directory.Exists(effectiveWorkDir))
-            {
-                SendResetControl(
-                    streamId,
-                    MirrorErrorCodes.ExecStartFailed,
-                    $"Working directory does not exist: '{effectiveWorkDir}'.");
+        acquiredConcurrencyGate = true;
 
+        // 4. Resolve and validate working directory before spawning process so missing CWD
+        // is distinguished cleanly from missing executable (exitCode 127).
+        if (!Directory.Exists(effectiveWorkDir))
+        {
+            SendResetControl(
+                streamId,
+                MirrorErrorCodes.ExecStartFailed,
+                $"Working directory does not exist: '{effectiveWorkDir}'.");
+
+            await WriteAuditSafeAsync(new MirrorAuditEntry
+            {
+                RequestId = requestId,
+                AgentId = _options.AgentId,
+                Generation = _options.Generation,
+                Outcome = MirrorErrorCodes.ExecStartFailed,
+                Argv = open.Argv,
+                Shell = open.Shell,
+                Cwd = effectiveWorkDir,
+                EnvKeys = envKeys,
+                DurationMs = ElapsedMs(startedTimestamp),
+                ErrorCode = MirrorErrorCodes.ExecStartFailed,
+                ClientDeviceId = auth.ClientDeviceId,
+                GrantId = auth.GrantId,
+                AuthMethod = auth.AuthMethod,
+            }).ConfigureAwait(false);
+            return;
+        }
+
+        // 4.5. Stage 3 E2EE handshake (when caller requested E2EE)
+        MirrorE2eeSession? e2eeSession = null;
+        E2eeHandshakePayload? agentE2eeHandshake = null;
+        if (open.E2ee is not null)
+        {
+            try
+            {
+                var agentEphemeral = MirrorE2eeSession.GenerateEphemeralKeyPair();
+                e2eeSession = MirrorE2eeSession.CreateForAgent(requestId, agentEphemeral, open.E2ee);
+                agentE2eeHandshake = new E2eeHandshakePayload
+                {
+                    Algorithm = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm,
+                    EphemeralPublicKey = agentEphemeral.PublicKeyBase64Url,
+                };
+            }
+            catch (MirrorProtocolException ex)
+            {
+                SendResetControl(streamId, ex.ErrorCode, ex.Message);
                 await WriteAuditSafeAsync(new MirrorAuditEntry
                 {
                     RequestId = requestId,
                     AgentId = _options.AgentId,
                     Generation = _options.Generation,
-                    Outcome = MirrorErrorCodes.ExecStartFailed,
+                    Outcome = ex.ErrorCode,
                     Argv = open.Argv,
                     Shell = open.Shell,
                     Cwd = effectiveWorkDir,
                     EnvKeys = envKeys,
                     DurationMs = ElapsedMs(startedTimestamp),
-                    ErrorCode = MirrorErrorCodes.ExecStartFailed,
+                    ErrorCode = ex.ErrorCode,
                     ClientDeviceId = auth.ClientDeviceId,
                     GrantId = auth.GrantId,
                     AuthMethod = auth.AuthMethod,
                 }).ConfigureAwait(false);
                 return;
             }
+        }
 
-            // 4.5. Stage 3 E2EE handshake (when caller requested E2EE)
-            MirrorE2eeSession? e2eeSession = null;
-            E2eeHandshakePayload? agentE2eeHandshake = null;
-            if (open.E2ee is not null)
-            {
-                try
-                {
-                    var agentEphemeral = MirrorE2eeSession.GenerateEphemeralKeyPair();
-                    e2eeSession = MirrorE2eeSession.CreateForAgent(requestId, agentEphemeral, open.E2ee);
-                    agentE2eeHandshake = new E2eeHandshakePayload
-                    {
-                        Algorithm = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm,
-                        EphemeralPublicKey = agentEphemeral.PublicKeyBase64Url,
-                    };
-                }
-                catch (MirrorProtocolException ex)
-                {
-                    SendResetControl(streamId, ex.ErrorCode, ex.Message);
-                    await WriteAuditSafeAsync(new MirrorAuditEntry
-                    {
-                        RequestId = requestId,
-                        AgentId = _options.AgentId,
-                        Generation = _options.Generation,
-                        Outcome = ex.ErrorCode,
-                        Argv = open.Argv,
-                        Shell = open.Shell,
-                        Cwd = effectiveWorkDir,
-                        EnvKeys = envKeys,
-                        DurationMs = ElapsedMs(startedTimestamp),
-                        ErrorCode = ex.ErrorCode,
-                        ClientDeviceId = auth.ClientDeviceId,
-                        GrantId = auth.GrantId,
-                        AuthMethod = auth.AuthMethod,
-                    }).ConfigureAwait(false);
-                    return;
-                }
-            }
+        // 5. Bind authorization & E2EE metadata to the already-registered active stream
+        active.ConfigureSession(
+            auth.GrantId,
+            auth.ClientDeviceId,
+            auth.AuthMethod,
+            e2eeSession,
+            agentE2eeHandshake);
 
-            // 5. Register active stream before starting process so signals/resets/stdin are never missed
-            active = new ActiveStream(
-                streamId,
-                _options.StreamWindowBytes,
-                _options.WindowReplenishThresholdBytes,
-                _options.SignalGracePeriod,
-                _sessionCts.Token,
-                auth.GrantId,
-                auth.ClientDeviceId,
-                auth.AuthMethod,
-                e2eeSession,
-                agentE2eeHandshake);
+        if (active.WasAborted || _sessionCts.IsCancellationRequested)
+        {
+            return;
+        }
 
-            if (!_streams.TryAdd(streamId, active))
-            {
-                SendResetControl(streamId, MirrorErrorCodes.InvalidRequest, $"Duplicate streamId {streamId}.");
-                return;
-            }
-
-            var runTask = RunProcessForStreamAsync(active, open, requestId, effectiveWorkDir, envKeys, startedTimestamp);
-            active.CompletionTask = runTask;
-            await runTask.ConfigureAwait(false);
+        await RunProcessForStreamAsync(active, open, requestId, effectiveWorkDir, envKeys, startedTimestamp)
+            .ConfigureAwait(false);
         }
         finally
         {
-            if (active is not null)
-            {
-                _streams.TryRemove(streamId, out _);
-                active.Dispose();
-            }
+            _streams.TryRemove(streamId, out _);
+            active.Dispose();
 
-            _concurrencyGate.Release();
+            if (acquiredConcurrencyGate)
+            {
+                _concurrencyGate.Release();
+            }
         }
     }
 
@@ -1415,6 +1441,11 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
         private readonly Channel<MirrorFrame> _stdinChannel;
         private readonly object _gate = new();
         private Process? _process;
+        private string? _grantId;
+        private string? _clientDeviceId;
+        private string? _authMethod;
+        private MirrorE2eeSession? _e2eeSession;
+        private E2eeHandshakePayload? _agentE2eeHandshake;
         private int _timedOut;
         private int _cancelled;
         private int _aborted;
@@ -1434,11 +1465,11 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
             E2eeHandshakePayload? agentE2eeHandshake = null)
         {
             StreamId = streamId;
-            GrantId = grantId;
-            ClientDeviceId = clientDeviceId;
-            AuthMethod = authMethod;
-            E2eeSession = e2eeSession;
-            AgentE2eeHandshake = agentE2eeHandshake;
+            _grantId = grantId;
+            _clientDeviceId = clientDeviceId;
+            _authMethod = authMethod;
+            _e2eeSession = e2eeSession;
+            _agentE2eeHandshake = agentE2eeHandshake;
             _signalGracePeriod = signalGracePeriod;
             SendWindow = new StreamSendWindow(initialWindowBytes);
             ReceiveWindow = new StreamReceiveWindow(replenishThresholdBytes);
@@ -1452,15 +1483,42 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
 
         public uint StreamId { get; }
 
-        public string? GrantId { get; }
+        public string? GrantId => Volatile.Read(ref _grantId);
 
-        public string? ClientDeviceId { get; }
+        public string? ClientDeviceId => Volatile.Read(ref _clientDeviceId);
 
-        public string? AuthMethod { get; }
+        public string? AuthMethod => Volatile.Read(ref _authMethod);
 
-        public MirrorE2eeSession? E2eeSession { get; }
+        public MirrorE2eeSession? E2eeSession => Volatile.Read(ref _e2eeSession);
 
-        public E2eeHandshakePayload? AgentE2eeHandshake { get; }
+        public E2eeHandshakePayload? AgentE2eeHandshake => Volatile.Read(ref _agentE2eeHandshake);
+
+        public void ConfigureSession(
+            string? grantId,
+            string? clientDeviceId,
+            string? authMethod,
+            MirrorE2eeSession? e2eeSession,
+            E2eeHandshakePayload? agentE2eeHandshake)
+        {
+            Volatile.Write(ref _grantId, grantId);
+            Volatile.Write(ref _clientDeviceId, clientDeviceId);
+            Volatile.Write(ref _authMethod, authMethod);
+            Volatile.Write(ref _agentE2eeHandshake, agentE2eeHandshake);
+
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                e2eeSession?.Dispose();
+                return;
+            }
+
+            var previous = Interlocked.Exchange(ref _e2eeSession, e2eeSession);
+            previous?.Dispose();
+
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                Interlocked.Exchange(ref _e2eeSession, null)?.Dispose();
+            }
+        }
 
         public StreamSendWindow SendWindow { get; }
 
@@ -1639,7 +1697,7 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
 
             SendWindow.Abort();
             _stdinChannel.Writer.TryComplete();
-            E2eeSession?.Dispose();
+            Interlocked.Exchange(ref _e2eeSession, null)?.Dispose();
             _abortCts.Dispose();
         }
     }

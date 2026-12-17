@@ -592,6 +592,56 @@ public sealed class AgentExecutionTests : IDisposable
         Assert.Equal(TimeSpan.FromMilliseconds(500), recordedDelays[0]);
     }
 
+    [Fact]
+    public async Task RemoteProcessExecutor_PipelinedStdinImmediatelyAfterExecOpen_NeverDropsFinFrame()
+    {
+        var (agentWs, relayWs) = InMemoryWebSocket.CreatePair();
+        await using var agentChannel = new MirrorWebSocketFrameChannel(agentWs);
+        await using var relayChannel = new MirrorWebSocketFrameChannel(relayWs);
+        await using var sender = new PrioritizedFrameSender(agentChannel);
+        using var diag = new StringWriter();
+
+        await using var executor = new RemoteProcessExecutor(
+            new AgentExecutionOptions
+            {
+                AgentId = "node-pipe-race",
+                Generation = 1,
+                DefaultWorkDir = _tempRoot,
+                AllowNoCallerToken = true,
+            },
+            sender,
+            diag);
+
+        var (argv, shell) = OperatingSystem.IsWindows()
+            ? (new[] { "findstr", "/N", "." }, false)
+            : (new[] { "/bin/cat" }, false);
+
+        for (uint streamId = 1; streamId <= 10; streamId++)
+        {
+            var payloadText = $"race-line-{streamId}\n";
+            var payloadBytes = Encoding.UTF8.GetBytes(payloadText);
+
+            // Pipeline EXEC_OPEN + STDIN_DATA(FIN) synchronously with zero delay on the tunnel read loop.
+            executor.HandleExecOpen(streamId, new ExecOpenPayload
+            {
+                AgentId = "node-pipe-race",
+                RequestId = $"req_pipe_{streamId}",
+                Argv = argv,
+                Shell = shell,
+                HasStdin = true,
+            });
+            executor.HandleStdinData(streamId, payloadBytes, fin: true);
+
+            var frames = await ReadUntilExitAsync(relayChannel, streamId);
+            var exitFrame = Assert.Single(frames, static f => f.Type == MirrorFrameType.ExecExit);
+            var exit = exitFrame.DecodeJsonPayload<ExecExitPayload>();
+            Assert.Equal(0, exit.ExitCode);
+
+            var stdout = CombineStreamText(frames, MirrorFrameType.StdoutData);
+            Assert.Contains($"race-line-{streamId}", stdout, StringComparison.Ordinal);
+        }
+    }
+
     private static async Task<MirrorFrame> ReceiveWithTimeoutAsync(MirrorWebSocketFrameChannel channel, int timeoutSeconds = 5)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
