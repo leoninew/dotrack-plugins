@@ -768,10 +768,14 @@ public sealed partial class DetachedJobManager : IAsyncDisposable
                     CompletedAt = completedAt,
                     DurationMs = durationMs,
                 };
-                _snapshot = updated;
             }
 
             AtomicJsonFileStore.WriteAtomic(_metaPath, updated);
+
+            lock (_gate)
+            {
+                _snapshot = updated;
+            }
         }
 
         public void ForcePersistCancelledIfNeeded()
@@ -793,10 +797,14 @@ public sealed partial class DetachedJobManager : IAsyncDisposable
                     CompletedAt = completedAt,
                     DurationMs = durationMs,
                 };
-                _snapshot = updated;
             }
 
             AtomicJsonFileStore.WriteAtomic(_metaPath, updated);
+
+            lock (_gate)
+            {
+                _snapshot = updated;
+            }
         }
     }
 }
