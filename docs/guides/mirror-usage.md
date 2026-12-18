@@ -693,7 +693,7 @@ dotrack mirror exec -t dev-box-01 --raw -- cat archive.tar.gz > local.tar.gz
   - 可按需通过 `-e LC_ALL=C.UTF-8`、`-e PYTHONUTF8=1` 约束远端工具输出 UTF-8；
   - `--output json` 模式始终将捕获的 `stdout`/`stderr` 按 UTF-8 解码为 JSON 字符串。
 
-### 8.4 原生单文件大文件分片传输（`mirror push` / `mirror pull`）
+### 8.4 原生文件与目录分片传输（`mirror push` / `mirror pull` / `mirror cp`）
 
 基于 `mirror-v1` 文件流帧（`FILE_OPEN(30)` / `FILE_READY(31)` / `FILE_CHUNK(32)` / `FILE_DONE(33)`），复用既有 `/exec/v1` 隧道与 E2EE/零信任设备鉴权底座，中继全程盲透传且零落盘（通过 `--max-transfer-streams` 默认限制 8 条并发文件流防小内存容器 OOM）。
 
@@ -710,8 +710,17 @@ dotrack mirror push ./release.bin /workspace/artifacts/release.bin \
 # 从远端下载文件到本地目录（自动拼接文件名）
 dotrack mirror pull /workspace/artifacts/release.bin ./downloads/
 
-# 强制关闭续传从 0 重传，或关闭 E2EE 明文传输
+# 递归传输目录并开启流式 Gzip 压缩、排除构建/版本目录（内置 System.Formats.Tar，零外部 tar 依赖）
+dotrack mirror push -R -z --exclude .git --exclude "node_modules/**" ./dist /workspace/dist
+dotrack mirror pull -R -z /workspace/logs ./local-logs
+
+# 使用 scp 风格的 mirror cp 语法糖（自动兼容 Windows 盘符 C:\... 与 <agentId>:<remotePath>）
+dotrack mirror cp ./release.bin dev-box-01:/workspace/release.bin
+dotrack mirror cp -R -z dev-box-01:/workspace/dist ./dist-copy
+
+# 强制关闭续传从 0 重传，或关闭 E2EE 明文传输；对已压缩后缀可用 --compress-force 强制压缩
 dotrack mirror push ./release.bin /workspace/release.bin --no-resume --no-e2ee
+dotrack mirror push -z --compress-force ./data.zip /workspace/data.zip
 
 # 面向脚本与上层 UI：stdout 输出单条纯净 JSON，stderr 输出 NDJSON 进度事件（或 --no-progress 静默）
 dotrack mirror pull /workspace/release.bin ./release.bin --output json --progress-json
@@ -719,9 +728,11 @@ dotrack mirror pull /workspace/release.bin ./release.bin --output json --progres
 
 关键行为与策略说明：
 - **大文件分片与流控**：默认单片 `256 KiB`（范围 `64k`–`512k`），默认滑动窗口 `2 MiB`（范围 `512k`–`4m`，每消费一半自动回发 `STREAM_WINDOW`），无进展空闲超时默认 `60s`（`--idle-timeout`）；
-- **默认断点续传与防错拼**：接收方在目标同目录写入隐藏 `.mirror-<sha256[..12]>.part`（Unix `0600`）；再次传输默认开启 `--resume` 并校验已有 `.part` 前缀 `SHA-256`，匹配则直接从断点续传，上传若检测到本地源文件已修改则以 `checksum_mismatch` 拒绝错拼（可传 `--no-resume` 重传）；全部传输完成且完整流式 `SHA-256` 一致后原子替换为目标文件；
-- **默认覆盖保护与单文件边界**：目标文件已存在时默认返回 `file_exists`（退出码 `255`），须显式传 `--overwrite` 才允许替换；一期仅支持单文件，传入目录返回 `is_directory`（目录递归传输与 `cp` 语法糖规划于二期）；
-- **进度展示**：TTY 终端向 `stderr` 节流刷新单行进度条（进度条、百分比、已传/总大小、速率、ETA、`(E2EE)`）；非 TTY 自动降级为无 ANSI 里程碑行；`--output json` 保持 `stdout` 单条纯净 JSON（`transportOk`/`agentId`/`direction`/`localPath`/`remotePath`/`totalBytes`/`bytesTransferred`/`resumedFrom`/`sha256`/`e2ee`/`durationMs`/`averageBytesPerSec`）；
+- **默认断点续传与防错拼（单文件）**：接收方在目标同目录写入隐藏 `.mirror-<sha256[..12]>.part`（Unix `0600`）；再次传输默认开启 `--resume` 并校验已有 `.part` 前缀 `SHA-256`，匹配则直接从断点续传，上传若检测到本地源文件已修改则以 `checksum_mismatch` 拒绝错拼（可传 `--no-resume` 重传）；全部传输完成且完整流式 `SHA-256` 一致后原子替换为目标文件；
+- **目录递归传输（`-R|--recursive`）与 Tar Slip 防护**：短选项为大写 `-R`（保留 `-r|--relay`）；发送端使用 `.NET` 内置 PAX Tar 流式打包（不产生全量临时 tar 文件），支持 `--exclude` glob 过滤（最多 64 条）与空目录保留；接收端强防 Tar Slip（拒绝绝对路径、Windows 盘符、NUL、`..`、`SymbolicLink`/`HardLink` 及父目录符号链接逃逸，强制条目数与 `maxFileSizeBytes` 上限）并以未压缩 Tar 流 `SHA-256` 端到端校验；
+- **流式压缩（`-z|--compress`）**：压缩在 E2EE 加密之前执行；单文件自动跳过 `.zip`/`.gz`/`.tgz`/`.bz2`/`.xz`/`.zst`/`.7z`/`.nupkg`/`.jpg`/`.png`/`.mp4` 等已压缩后缀（`--compress-force` 可强制），启用 Gzip 时自动置 `resumeOffset = 0`，校验 `SHA-256` 始终对应未压缩原始内容；
+- **默认覆盖保护**：无论单文件还是目录传输，目标文件已存在时默认返回 `file_exists`（退出码 `255`），须显式传 `--overwrite` 才允许替换；单文件模式传入目录未加 `-R` 时返回 `is_directory`；
+- **进度展示**：TTY 终端向 `stderr` 节流刷新单行进度条（进度条、百分比、已传/总大小、速率、ETA、文件数及 `(gzip, E2EE)` 标识）；非 TTY 自动降级为无 ANSI 里程碑行；`--output json` 保持 `stdout` 单条纯净 JSON（含 `entryType`/`compression`/`filesTransferred`/`wireBytesTransferred`）；
 - **Agent 策略与撤销**：`--policy-file` 与 `devicePolicies` 支持配置 `allowFileUpload`（默认 `true`）、`allowFileDownload`（默认 `true`）、`allowedTransferRoots`（未配置回退 `allowedCwds`，逐级解析符号链接防 `..`/symlink 逃逸）与 `maxFileSizeBytes`；在线执行 `dotrack mirror trust revoke` 会立即中断关联 `grantId` 的在途文件传输并记录至 `<DataDir>/mirror/audit.jsonl`。
 
 ## 9. 本地构建、双目标打包与跨语言测试

@@ -115,6 +115,7 @@ public sealed class MirrorPlugin : IDotRackPlugin
         builder.AddCommand<MirrorExecCommand>();
         builder.AddCommand<MirrorPushCommand>();
         builder.AddCommand<MirrorPullCommand>();
+        builder.AddCommand<MirrorCpCommand>();
     }
 
     private static HttpClient CreateDefaultHttpClient()

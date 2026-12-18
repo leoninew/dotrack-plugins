@@ -50,6 +50,18 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
     [Option("--overwrite", Description = "Allow replacing an existing destination file (disabled by default).")]
     public bool Overwrite { get; set; }
 
+    [Option("-R|--recursive", Description = "Transfer directories recursively as a streaming PAX tar archive.")]
+    public bool Recursive { get; set; }
+
+    [Option("-z|--compress", Description = "Enable streaming Gzip compression (auto-skips already-compressed single-file extensions).")]
+    public bool Compress { get; set; }
+
+    [Option("--compress-force", Description = "Force streaming Gzip compression even for already-compressed file extensions.")]
+    public bool CompressForce { get; set; }
+
+    [Option("--exclude", Description = "Exclude glob pattern for recursive directory transfers (repeatable or comma-separated, max 64).")]
+    public string[]? Exclude { get; set; }
+
     [Option("--e2ee", Description = "Encrypt file chunks end-to-end with X25519 + AES-256-GCM.")]
     public bool E2ee { get; set; }
 
@@ -80,11 +92,8 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
     /// <summary>Gets the canonical command name for usage error diagnostics.</summary>
     protected abstract string CommandName { get; }
 
-    /// <summary>Gets the canonical transfer direction (<c>upload</c> or <c>download</c>).</summary>
-    protected abstract string Direction { get; }
-
-    /// <summary>Resolves the effective local and remote paths for this transfer command.</summary>
-    protected abstract (string LocalPath, string RemotePath) ResolvePaths();
+    /// <summary>Resolves transfer direction, validated target agent ID, local path, and remote path.</summary>
+    protected abstract MirrorCpResolution ResolveTransferPlan(MirrorSettings settings);
 
     /// <inheritdoc />
     public override async Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
@@ -127,13 +136,15 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
             CommandName,
             "--window-size");
 
+        var excludes = FileTransferHelpers.ParseExcludePatterns(Exclude, CommandName);
         var authMode = MirrorAuthModeParser.Parse(AuthMode, CommandName);
         var settings = MirrorSettings.FromContext(context);
         var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, CommandName);
-        var rawTarget = !string.IsNullOrWhiteSpace(Target) ? Target : settings.DefaultTarget;
-        var targetAgentId = AgentIdValidator.ValidateOrThrow(rawTarget, CommandName, "--target");
-
-        var (localPath, remotePath) = ResolvePaths();
+        var plan = ResolveTransferPlan(settings);
+        var targetAgentId = plan.TargetAgentId;
+        var direction = plan.Direction;
+        var localPath = plan.LocalPath;
+        var remotePath = plan.RemotePath;
         var effectiveResume = !NoResume;
         var effectiveUseE2ee = E2ee || (!NoE2ee && settings.DefaultE2ee);
         var allowCleartextFallback = AllowCleartextFallback || settings.AllowCleartextSecretFallback;
@@ -169,7 +180,7 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
                         {
                             TransportOk = false,
                             AgentId = targetAgentId,
-                            Direction = Direction,
+                            Direction = direction,
                             LocalPath = localPath,
                             RemotePath = remotePath,
                             ErrorCode = MirrorErrorCodes.DeviceNotTrusted,
@@ -193,7 +204,7 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
         {
             RelayBaseUri = relayBaseUri,
             TargetAgentId = targetAgentId,
-            Direction = Direction,
+            Direction = direction,
             LocalPath = localPath,
             RemotePath = remotePath,
             CallerToken = useDeviceAuth ? null : callerToken.Value,
@@ -210,6 +221,10 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
             WindowBytes = parsedWindowSize,
             IdleTimeoutSeconds = IdleTimeoutSeconds,
             ProgressMode = progressMode,
+            Recursive = Recursive,
+            Compress = Compress,
+            CompressForce = CompressForce,
+            Excludes = excludes,
         };
 
         return await _transferRunner
@@ -219,9 +234,9 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
 }
 
 /// <summary>
-/// Uploads a single local file to a remote mirror agent (<c>dotrack mirror push &lt;localPath&gt; [remotePath]</c>).
+/// Uploads a local file or directory to a remote mirror agent (<c>dotrack mirror push &lt;localPath&gt; [remotePath]</c>).
 /// </summary>
-[Command("push", Description = "Upload a single local file to a remote mirror agent with chunking, resume, and optional E2EE.")]
+[Command("push", Description = "Upload a local file or directory (-R) to a remote mirror agent with chunking, compression, resume, and optional E2EE.")]
 public sealed class MirrorPushCommand : MirrorFileTransferCommandBase
 {
     /// <summary>
@@ -237,24 +252,24 @@ public sealed class MirrorPushCommand : MirrorFileTransferCommandBase
     {
     }
 
-    [Argument(0, "localPath", Description = "Local source file path to upload.", Required = true)]
+    [Argument(0, "localPath", Description = "Local source file or directory path to upload.", Required = true)]
     public string LocalPath { get; set; } = string.Empty;
 
-    [Argument(1, "remotePath", Description = "Optional remote destination file path (defaults to source file name in agent workdir).", Required = false)]
+    [Argument(1, "remotePath", Description = "Optional remote destination path (defaults to source name in agent workdir).", Required = false)]
     public string? RemotePath { get; set; }
 
     /// <inheritdoc />
     protected override string CommandName => "mirror push";
 
     /// <inheritdoc />
-    protected override string Direction => MirrorProtocolConstants.FileDirectionUpload;
-
-    /// <inheritdoc />
-    protected override (string LocalPath, string RemotePath) ResolvePaths()
+    protected override MirrorCpResolution ResolveTransferPlan(MirrorSettings settings)
     {
+        var rawTarget = !string.IsNullOrWhiteSpace(Target) ? Target : settings.DefaultTarget;
+        var targetAgentId = AgentIdValidator.ValidateOrThrow(rawTarget, CommandName, "--target");
+
         if (string.IsNullOrWhiteSpace(LocalPath))
         {
-            throw new CommandUsageException("Local source file path is required.", CommandName, "localPath");
+            throw new CommandUsageException("Local source path is required.", CommandName, "localPath");
         }
 
         var trimmedLocal = LocalPath.Trim();
@@ -278,14 +293,14 @@ public sealed class MirrorPushCommand : MirrorFileTransferCommandBase
             }
         }
 
-        return (trimmedLocal, resolvedRemote);
+        return new MirrorCpResolution(MirrorProtocolConstants.FileDirectionUpload, targetAgentId, trimmedLocal, resolvedRemote);
     }
 }
 
 /// <summary>
-/// Downloads a single remote file from a mirror agent (<c>dotrack mirror pull &lt;remotePath&gt; [localPath]</c>).
+/// Downloads a remote file or directory from a mirror agent (<c>dotrack mirror pull &lt;remotePath&gt; [localPath]</c>).
 /// </summary>
-[Command("pull", Description = "Download a single remote file from a mirror agent with chunking, resume, and optional E2EE.")]
+[Command("pull", Description = "Download a remote file or directory (-R) from a mirror agent with chunking, compression, resume, and optional E2EE.")]
 public sealed class MirrorPullCommand : MirrorFileTransferCommandBase
 {
     /// <summary>
@@ -301,31 +316,31 @@ public sealed class MirrorPullCommand : MirrorFileTransferCommandBase
     {
     }
 
-    [Argument(0, "remotePath", Description = "Remote source file path on the target agent.", Required = true)]
+    [Argument(0, "remotePath", Description = "Remote source file or directory path on the target agent.", Required = true)]
     public string RemotePath { get; set; } = string.Empty;
 
-    [Argument(1, "localPath", Description = "Optional local destination file or directory path (defaults to remote file name in current directory).", Required = false)]
+    [Argument(1, "localPath", Description = "Optional local destination file or directory path (defaults to remote name in current directory).", Required = false)]
     public string? LocalPath { get; set; }
 
     /// <inheritdoc />
     protected override string CommandName => "mirror pull";
 
     /// <inheritdoc />
-    protected override string Direction => MirrorProtocolConstants.FileDirectionDownload;
-
-    /// <inheritdoc />
-    protected override (string LocalPath, string RemotePath) ResolvePaths()
+    protected override MirrorCpResolution ResolveTransferPlan(MirrorSettings settings)
     {
+        var rawTarget = !string.IsNullOrWhiteSpace(Target) ? Target : settings.DefaultTarget;
+        var targetAgentId = AgentIdValidator.ValidateOrThrow(rawTarget, CommandName, "--target");
+
         if (string.IsNullOrWhiteSpace(RemotePath))
         {
-            throw new CommandUsageException("Remote source file path is required.", CommandName, "remotePath");
+            throw new CommandUsageException("Remote source path is required.", CommandName, "remotePath");
         }
 
         var trimmedRemote = RemotePath.Trim();
         var remoteFileName = FileTransferHelpers.ExtractRemoteFileName(trimmedRemote);
         if (string.IsNullOrWhiteSpace(remoteFileName))
         {
-            throw new CommandUsageException($"Cannot determine file name from remote path '{RemotePath}'.", CommandName, "remotePath");
+            throw new CommandUsageException($"Cannot determine file or directory name from remote path '{RemotePath}'.", CommandName, "remotePath");
         }
 
         string resolvedLocal;
@@ -336,7 +351,13 @@ public sealed class MirrorPullCommand : MirrorFileTransferCommandBase
         else
         {
             var trimmedLocal = LocalPath.Trim();
-            if (Directory.Exists(trimmedLocal) || trimmedLocal.EndsWith('/') || trimmedLocal.EndsWith('\\'))
+            var isRelativeCurrentOrTrailingSep =
+                string.Equals(trimmedLocal, ".", StringComparison.Ordinal) ||
+                string.Equals(trimmedLocal, "..", StringComparison.Ordinal) ||
+                trimmedLocal.EndsWith('/') ||
+                trimmedLocal.EndsWith('\\');
+
+            if (isRelativeCurrentOrTrailingSep || (!Recursive && Directory.Exists(trimmedLocal)))
             {
                 resolvedLocal = Path.Combine(trimmedLocal, remoteFileName);
             }
@@ -346,6 +367,6 @@ public sealed class MirrorPullCommand : MirrorFileTransferCommandBase
             }
         }
 
-        return (resolvedLocal, trimmedRemote);
+        return new MirrorCpResolution(MirrorProtocolConstants.FileDirectionDownload, targetAgentId, resolvedLocal, trimmedRemote);
     }
 }

@@ -1,6 +1,6 @@
 # Mirror Protocol v1 Specification (`mirror-v1`)
 
-最后修改时间: 2026-12-18 18:38:00
+最后修改时间: 2026-12-18 19:53:00
 
 本规范是 `dotrack-plugins` 中 Go 中继（`relays/mirror-relay`）与 .NET 插件（`plugins/DotRack.Plugin.Mirror`，NuGet 包 `dotrack-mirror-plugin`）共同遵守的**跨语言权威线协议契约**。所有常量、帧头编码、载荷结构与边界样本同步固化在 [fixtures/frames.json](fixtures/frames.json)，双方测试套件必须同时读取同一夹具完成双向编解码核验。
 
@@ -557,3 +557,26 @@ dotrack-mirror-v1:relay-api
 - **覆盖保护**：当 `overwrite == false`（默认）且目标正式文件已存在时，接收方必须在 `FILE_OPEN` 阶段立即拒绝（`STREAM_RESET("file_exists")`），并在最终原子落盘前做二次检查；
 - **一期单文件边界**：若源或目标路径指向目录，且未自动补全文件名（如 `pull` 远端目录、`push` 本地目录），必须拒绝并返回 `is_directory`；
 - **新增标准错误码（9 个）**：`file_not_found`、`file_exists`、`is_directory`、`path_denied`、`file_too_large`、`insufficient_space`、`checksum_mismatch`、`transfer_aborted`、`transfer_timeout`。
+
+### 12.4 目录递归传输与流式压缩扩展（`mirror-file-transfer-ext`，二期）
+
+跨语言前向兼容字段与验证样本固化于 [fixtures/file_transfer_ext.json](fixtures/file_transfer_ext.json)。本扩展**零新增帧类型、零新增中继路由、零新增外部依赖**，继续复用 `FILE_OPEN(30)` / `FILE_READY(31)` / `FILE_CHUNK(32)` / `FILE_DONE(33)` 与既有 E2EE、滑动窗口、策略边界和在线撤销机制：
+
+- **常量与枚举**：
+  - `FileEntryTypeFile = "file"`（缺省值）、`FileEntryTypeDirectory = "directory"`；
+  - `FileCompressionNone = "none"`（缺省值）、`FileCompressionGzip = "gzip"`；
+  - `MaxDirectoryExcludePatterns = 64`、`MaxDirectoryEntries = 100000`。
+- **前向兼容可选载荷字段**：
+  - `FILE_OPEN (30)` 新增可选：`entryType?`、`compression?`、`fileCount?`、`totalUncompressedBytes?`、`excludes?: string[]`（下载目录时由 Agent 过滤，最多 64 条）；
+  - `FILE_READY (31)` 新增可选：`entryType?`、`compression?`、`fileCount?`、`totalUncompressedBytes?`；
+  - `FILE_DONE (33)` 新增可选：`filesTransferred?`、`wireBytesTransferred?`（实际经过 `FILE_CHUNK` 传输的线缆字节数，压缩场景下小于原始字节数）。
+- **单文件流式压缩（`entryType == "file"`, `compression == "gzip"`）**：
+  - 启用 Gzip 压缩时自动禁用字节偏移续传（`resumeOffset = 0`），并在 E2EE 加密之前执行压缩；
+  - `FILE_DONE.sha256` 始终为**未压缩原始文件**的 SHA-256（发送端压缩前计算、接收端解压后计算）；
+  - 客户端 `--compress` 对已压缩常见后缀（`.zip`/`.gz`/`.tgz`/`.bz2`/`.xz`/`.zst`/`.7z`/`.nupkg`/`.jpg`/`.png`/`.mp4` 等）默认智能跳过压缩（传 `--compress-force` 可强制压缩）。
+- **目录流式归档与 Tar Slip 防护（`entryType == "directory"`）**：
+  - 发送端使用 `.NET` 内置 PAX Tar（`System.Formats.Tar`）将相对路径文件逐一写入流，可选经 `GZipStream` 压缩，再按 `chunkSize` 分片通过 `FILE_CHUNK` 发送（零外部 `tar` 命令、零全量临时归档文件）；
+  - `FILE_DONE.sha256` 为**未压缩 PAX Tar 字节流**的 SHA-256，接收端边解压边校验完整流哈希；
+  - 接收端强制执行 Tar Slip 防护：拒绝绝对路径、Windows 盘符前缀、NUL 字符、含 `..` 路径段、`SymbolicLink`/`HardLink` 及非常规设备条目，校验每个条目的规范全路径与已存在父目录符号链接目标严格位于目标根目录内，超 `MaxDirectoryEntries` 或累计解包字节超 `MaxFileSizeBytes` 立即中止；
+  - 覆盖保护一致：目标目录内已存在同名文件且 `overwrite == false` 时拒绝并返回 `file_exists`；每个文件先写同目录 `.part` 再原子替换。
+- **Go 中继校验规则**：`handleFileOpen` 对非空 `entryType` / `compression` 与 `len(excludes) <= 64` 做轻量校验后继续原样盲透传全部字节。

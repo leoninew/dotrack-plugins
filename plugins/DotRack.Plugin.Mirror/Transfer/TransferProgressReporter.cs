@@ -44,6 +44,9 @@ public sealed class TransferProgressReporter : IDisposable
     private readonly long _totalBytes;
     private readonly long _resumedFrom;
     private readonly bool _e2ee;
+    private readonly string? _entryType;
+    private readonly int? _fileCount;
+    private readonly string? _compression;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly TimeSpan _ttyThrottle;
     private readonly TimeSpan _nonTtyInterval;
@@ -66,7 +69,10 @@ public sealed class TransferProgressReporter : IDisposable
         long totalBytes,
         long resumedFrom,
         bool e2ee,
-        Func<DateTimeOffset>? utcNow = null)
+        Func<DateTimeOffset>? utcNow = null,
+        string? entryType = null,
+        int? fileCount = null,
+        string? compression = null)
     {
         ArgumentNullException.ThrowIfNull(streams);
 
@@ -78,7 +84,7 @@ public sealed class TransferProgressReporter : IDisposable
 
         if (resolvedMode == TransferProgressMode.Disabled)
         {
-            return new TransferProgressReporter(null, null, TransferProgressMode.Disabled, direction, totalBytes, resumedFrom, e2ee, utcNow);
+            return new TransferProgressReporter(null, null, TransferProgressMode.Disabled, direction, totalBytes, resumedFrom, e2ee, utcNow, entryType: entryType, fileCount: fileCount, compression: compression);
         }
 
         var stderrStream = streams.OpenStandardError();
@@ -87,7 +93,7 @@ public sealed class TransferProgressReporter : IDisposable
             AutoFlush = true,
             NewLine = "\n",
         };
-        return new TransferProgressReporter(stderrStream, writer, resolvedMode, direction, totalBytes, resumedFrom, e2ee, utcNow);
+        return new TransferProgressReporter(stderrStream, writer, resolvedMode, direction, totalBytes, resumedFrom, e2ee, utcNow, entryType: entryType, fileCount: fileCount, compression: compression);
     }
 
     /// <summary>
@@ -103,7 +109,10 @@ public sealed class TransferProgressReporter : IDisposable
         bool e2ee,
         Func<DateTimeOffset>? utcNow = null,
         TimeSpan? ttyThrottle = null,
-        TimeSpan? nonTtyInterval = null)
+        TimeSpan? nonTtyInterval = null,
+        string? entryType = null,
+        int? fileCount = null,
+        string? compression = null)
     {
         _ownedStderrStream = ownedStderrStream;
         _writer = writer;
@@ -112,6 +121,9 @@ public sealed class TransferProgressReporter : IDisposable
         _totalBytes = Math.Max(0, totalBytes);
         _resumedFrom = Math.Clamp(resumedFrom, 0, _totalBytes);
         _e2ee = e2ee;
+        _entryType = entryType;
+        _fileCount = fileCount;
+        _compression = compression;
         _utcNow = utcNow ?? (static () => DateTimeOffset.UtcNow);
         _ttyThrottle = ttyThrottle ?? DefaultTtyThrottle;
         _nonTtyInterval = nonTtyInterval ?? DefaultNonTtyInterval;
@@ -125,7 +137,7 @@ public sealed class TransferProgressReporter : IDisposable
     /// <summary>
     /// Reports newly transferred byte progress (cumulative session bytes transferred since <c>resumedFrom</c>).
     /// </summary>
-    public void Report(long sessionBytesTransferred, bool force = false)
+    public void Report(long sessionBytesTransferred, bool force = false, int? filesCompleted = null)
     {
         if (_resolvedMode == TransferProgressMode.Disabled || _writer is null || Volatile.Read(ref _disposed) != 0)
         {
@@ -133,7 +145,9 @@ public sealed class TransferProgressReporter : IDisposable
         }
 
         var now = _utcNow();
-        var overallBytes = Math.Min(_totalBytes, _resumedFrom + Math.Max(0, sessionBytesTransferred));
+        var overallBytes = _totalBytes > 0
+            ? Math.Min(_totalBytes, _resumedFrom + Math.Max(0, sessionBytesTransferred))
+            : Math.Max(0, sessionBytesTransferred);
         var percent = _totalBytes == 0 ? 100.0 : Math.Clamp((double)overallBytes * 100.0 / _totalBytes, 0.0, 100.0);
         var elapsedSec = Math.Max(0.001, (now - _startedAt).TotalSeconds);
         var bytesPerSec = sessionBytesTransferred > 0 ? sessionBytesTransferred / elapsedSec : 0.0;
@@ -148,7 +162,7 @@ public sealed class TransferProgressReporter : IDisposable
                     return;
                 }
 
-                EmitTtyLine(overallBytes, percent, bytesPerSec, etaSeconds);
+                EmitTtyLine(overallBytes, percent, bytesPerSec, etaSeconds, filesCompleted);
                 _lastEmitAt = now;
                 break;
 
@@ -160,7 +174,7 @@ public sealed class TransferProgressReporter : IDisposable
                     return;
                 }
 
-                EmitNonTtyLine(overallBytes, percent, bytesPerSec, etaSeconds);
+                EmitNonTtyLine(overallBytes, percent, bytesPerSec, etaSeconds, filesCompleted);
                 _lastNonTtyBucket = Math.Max(_lastNonTtyBucket, bucket);
                 _lastEmitAt = now;
                 break;
@@ -171,7 +185,7 @@ public sealed class TransferProgressReporter : IDisposable
                     return;
                 }
 
-                EmitJsonEvent("progress", overallBytes, percent, bytesPerSec, etaSeconds);
+                EmitJsonEvent("progress", overallBytes, percent, bytesPerSec, etaSeconds, filesCompleted);
                 _lastEmitAt = now;
                 break;
         }
@@ -180,7 +194,7 @@ public sealed class TransferProgressReporter : IDisposable
     /// <summary>
     /// Finalizes progress rendering (emitting the 100% update on success and closing any TTY carriage-return line cleanly).
     /// </summary>
-    public void Complete(long sessionBytesTransferred, bool succeeded)
+    public void Complete(long sessionBytesTransferred, bool succeeded, int? filesCompleted = null)
     {
         if (_finished || _resolvedMode == TransferProgressMode.Disabled || _writer is null || Volatile.Read(ref _disposed) != 0)
         {
@@ -190,7 +204,7 @@ public sealed class TransferProgressReporter : IDisposable
         _finished = true;
         if (succeeded)
         {
-            Report(sessionBytesTransferred, force: true);
+            Report(sessionBytesTransferred, force: true, filesCompleted: filesCompleted ?? _fileCount);
         }
 
         if (_resolvedMode == TransferProgressMode.Tty && _hasEmittedTtyLine)
@@ -200,7 +214,7 @@ public sealed class TransferProgressReporter : IDisposable
         }
     }
 
-    private void EmitTtyLine(long overallBytes, double percent, double bytesPerSec, double? etaSeconds)
+    private void EmitTtyLine(long overallBytes, double percent, double bytesPerSec, double? etaSeconds, int? filesCompleted)
     {
         const int barWidth = 20;
         var filled = (int)Math.Round(percent / 100.0 * barWidth);
@@ -222,8 +236,9 @@ public sealed class TransferProgressReporter : IDisposable
 
         var speedText = $"{FileTransferHelpers.FormatBytes(bytesPerSec)}/s";
         var etaText = FormatEta(etaSeconds);
-        var e2eeTag = _e2ee ? "  (E2EE)" : string.Empty;
-        var line = $"[{bar}] {percent,5:0.0}%  {FileTransferHelpers.FormatBytes(overallBytes)} / {FileTransferHelpers.FormatBytes(_totalBytes)}  {speedText}  ETA {etaText}{e2eeTag}";
+        var filesTag = FormatFilesTag(filesCompleted);
+        var flagsTag = FormatFeatureFlagsTag();
+        var line = $"[{bar}] {percent,5:0.0}%  {FileTransferHelpers.FormatBytes(overallBytes)} / {FileTransferHelpers.FormatBytes(_totalBytes)}{filesTag}  {speedText}  ETA {etaText}{flagsTag}";
 
         var padding = line.Length < _lastTtyLineLength ? new string(' ', _lastTtyLineLength - line.Length) : string.Empty;
         _lastTtyLineLength = Math.Max(_lastTtyLineLength, line.Length);
@@ -239,30 +254,67 @@ public sealed class TransferProgressReporter : IDisposable
         _writer.Flush();
     }
 
-    private void EmitNonTtyLine(long overallBytes, double percent, double bytesPerSec, double? etaSeconds)
+    private void EmitNonTtyLine(long overallBytes, double percent, double bytesPerSec, double? etaSeconds, int? filesCompleted)
     {
         var speedText = $"{FileTransferHelpers.FormatBytes(bytesPerSec)}/s";
         var etaText = FormatEta(etaSeconds);
-        var e2eeTag = _e2ee ? " (E2EE)" : string.Empty;
+        var filesTag = FormatFilesTag(filesCompleted);
+        var flagsTag = FormatFeatureFlagsTag();
         _writer!.WriteLine(
-            $"[mirror:{_direction}] {percent.ToString("0.0", CultureInfo.InvariantCulture)}% ({FileTransferHelpers.FormatBytes(overallBytes)} / {FileTransferHelpers.FormatBytes(_totalBytes)}, {speedText}, ETA {etaText}){e2eeTag}");
+            $"[mirror:{_direction}] {percent.ToString("0.0", CultureInfo.InvariantCulture)}% ({FileTransferHelpers.FormatBytes(overallBytes)} / {FileTransferHelpers.FormatBytes(_totalBytes)}{filesTag}, {speedText}, ETA {etaText}){flagsTag}");
     }
 
-    private void EmitJsonEvent(string eventName, long overallBytes, double percent, double bytesPerSec, double? etaSeconds)
+    private void EmitJsonEvent(string eventName, long overallBytes, double percent, double bytesPerSec, double? etaSeconds, int? filesCompleted)
     {
         var payload = new
         {
             Event = eventName,
             Direction = _direction,
+            EntryType = _entryType,
+            Compression = _compression,
             BytesTransferred = overallBytes,
             BytesTotal = _totalBytes,
             ResumedFrom = _resumedFrom,
+            FilesTransferred = filesCompleted,
+            FilesTotal = _fileCount,
             Percent = Math.Round(percent, 2),
             BytesPerSec = Math.Round(bytesPerSec, 2),
             EtaSeconds = etaSeconds.HasValue ? Math.Round(etaSeconds.Value, 2) : (double?)null,
             E2ee = _e2ee,
         };
         _writer!.WriteLine(JsonSerializer.Serialize(payload, MirrorFrameCodec.JsonOptions));
+    }
+
+    private string FormatFilesTag(int? filesCompleted)
+    {
+        if (!string.Equals(_entryType, MirrorProtocolConstants.FileEntryTypeDirectory, StringComparison.Ordinal))
+        {
+            return string.Empty;
+        }
+
+        if (filesCompleted is not null && _fileCount is > 0)
+        {
+            return $" ({filesCompleted.Value}/{_fileCount.Value} files)";
+        }
+
+        if (_fileCount is not null)
+        {
+            return $" ({_fileCount.Value} files)";
+        }
+
+        return filesCompleted is not null ? $" ({filesCompleted.Value} files)" : string.Empty;
+    }
+
+    private string FormatFeatureFlagsTag()
+    {
+        var isGzip = string.Equals(_compression, MirrorProtocolConstants.FileCompressionGzip, StringComparison.Ordinal);
+        return (isGzip, _e2ee) switch
+        {
+            (true, true) => " (gzip, E2EE)",
+            (true, false) => " (gzip)",
+            (false, true) => " (E2EE)",
+            (false, false) => string.Empty,
+        };
     }
 
     private static string FormatEta(double? etaSeconds)

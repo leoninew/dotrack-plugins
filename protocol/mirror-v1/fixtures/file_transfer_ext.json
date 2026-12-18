@@ -1,0 +1,123 @@
+{
+  "description": "Stage 5 Phase 2 (mirror-file-transfer-ext) cross-language contract fixtures: forward-compatible directory recursion, streaming gzip compression, excludes, and cp endpoint parsing vectors.",
+  "constants": {
+    "entryTypeFile": "file",
+    "entryTypeDirectory": "directory",
+    "compressionNone": "none",
+    "compressionGzip": "gzip",
+    "maxDirectoryExcludePatterns": 64,
+    "maxDirectoryEntries": 100000
+  },
+  "validEntryTypes": [
+    "file",
+    "directory"
+  ],
+  "invalidEntryTypes": [
+    "symlink",
+    "archive",
+    "DIR"
+  ],
+  "validCompressions": [
+    "none",
+    "gzip"
+  ],
+  "invalidCompressions": [
+    "zstd",
+    "br",
+    "GZIP"
+  ],
+  "jsonSamples": [
+    {
+      "name": "file_open_directory_upload_gzip",
+      "version": 1,
+      "type": 30,
+      "streamId": 1,
+      "flags": 0,
+      "headerHex": "011e000000010000",
+      "payload": {
+        "agentId": "build-linux-01",
+        "requestId": "req_dir_transfer_01",
+        "direction": "upload",
+        "remotePath": "/workspace/dist",
+        "fileSize": 0,
+        "chunkSize": 262144,
+        "windowBytes": 2097152,
+        "resume": false,
+        "overwrite": true,
+        "entryType": "directory",
+        "compression": "gzip",
+        "fileCount": 12,
+        "totalUncompressedBytes": 1048576,
+        "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+        "deviceAuthToken": "mdt_sample_dir_transfer_token"
+      }
+    },
+    {
+      "name": "file_open_directory_download_with_excludes",
+      "version": 1,
+      "type": 30,
+      "streamId": 2,
+      "flags": 0,
+      "headerHex": "011e000000020000",
+      "payload": {
+        "agentId": "build-linux-01",
+        "requestId": "req_dir_download_02",
+        "direction": "download",
+        "remotePath": "/workspace/logs",
+        "fileSize": 0,
+        "chunkSize": 262144,
+        "windowBytes": 2097152,
+        "resume": false,
+        "overwrite": false,
+        "entryType": "directory",
+        "compression": "gzip",
+        "excludes": [
+          ".git",
+          "node_modules/**",
+          "*.tmp"
+        ],
+        "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+        "deviceAuthToken": "mdt_sample_dir_transfer_token"
+      }
+    },
+    {
+      "name": "file_ready_directory_gzip",
+      "version": 1,
+      "type": 31,
+      "streamId": 2,
+      "flags": 0,
+      "headerHex": "011f000000020000",
+      "payload": {
+        "requestId": "req_dir_download_02",
+        "grantId": "grt_0123456789abcdef",
+        "direction": "download",
+        "remotePath": "/workspace/logs",
+        "fileSize": 0,
+        "chunkSize": 262144,
+        "windowBytes": 2097152,
+        "resumeOffset": 0,
+        "entryType": "directory",
+        "compression": "gzip",
+        "fileCount": 5,
+        "totalUncompressedBytes": 262144
+      }
+    },
+    {
+      "name": "file_done_directory_fin",
+      "version": 1,
+      "type": 33,
+      "streamId": 2,
+      "flags": 1,
+      "headerHex": "0121000000020001",
+      "payload": {
+        "requestId": "req_dir_download_02",
+        "remotePath": "/workspace/logs",
+        "sha256": "8907317eb4e055a0a1b5a652f9524f1a166f833af9ba8ec75b791783cfd06995",
+        "bytesTransferred": 262144,
+        "totalBytes": 262144,
+        "filesTransferred": 5,
+        "wireBytesTransferred": 48120
+      }
+    }
+  ]
+}

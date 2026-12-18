@@ -318,6 +318,21 @@ public sealed record FileOpenPayload
 
     /// <summary>Optional Stage 3/4 X25519 E2EE ephemeral handshake parameters from caller.</summary>
     public E2eeHandshakePayload? E2ee { get; init; }
+
+    /// <summary>Optional entry type (<c>"file"</c> default or <c>"directory"</c>; <c>SPEC.md</c> §12.4).</summary>
+    public string? EntryType { get; init; }
+
+    /// <summary>Optional stream compression mode (<c>"none"</c> default or <c>"gzip"</c>; <c>SPEC.md</c> §12.4).</summary>
+    public string? Compression { get; init; }
+
+    /// <summary>Optional regular file count for directory upload pre-scan (<c>SPEC.md</c> §12.4).</summary>
+    public int? FileCount { get; init; }
+
+    /// <summary>Optional estimated total uncompressed regular-file bytes for directory upload (<c>SPEC.md</c> §12.4).</summary>
+    public long? TotalUncompressedBytes { get; init; }
+
+    /// <summary>Optional glob exclude patterns for directory download (<c>&lt;= 64</c>; <c>SPEC.md</c> §12.4).</summary>
+    public IReadOnlyList<string>? Excludes { get; init; }
 }
 
 /// <summary>
@@ -357,6 +372,18 @@ public sealed record FileReadyPayload
 
     /// <summary>Optional signed Stage 4 X25519 E2EE handshake response from the agent.</summary>
     public E2eeHandshakePayload? E2ee { get; init; }
+
+    /// <summary>Optional confirmed entry type (<c>"file"</c> or <c>"directory"</c>; <c>SPEC.md</c> §12.4).</summary>
+    public string? EntryType { get; init; }
+
+    /// <summary>Optional confirmed stream compression mode (<c>"none"</c> or <c>"gzip"</c>; <c>SPEC.md</c> §12.4).</summary>
+    public string? Compression { get; init; }
+
+    /// <summary>Optional regular file count for directory download pre-scan (<c>SPEC.md</c> §12.4).</summary>
+    public int? FileCount { get; init; }
+
+    /// <summary>Optional estimated total uncompressed regular-file bytes for directory download (<c>SPEC.md</c> §12.4).</summary>
+    public long? TotalUncompressedBytes { get; init; }
 }
 
 /// <summary>
@@ -381,6 +408,12 @@ public sealed record FileDonePayload
 
     /// <summary>Optional file modification timestamp in Unix milliseconds.</summary>
     public long? MtimeUnixMs { get; init; }
+
+    /// <summary>Optional count of regular files transferred when <c>entryType == "directory"</c> (<c>SPEC.md</c> §12.4).</summary>
+    public int? FilesTransferred { get; init; }
+
+    /// <summary>Optional actual wire payload bytes transferred (post-compression, pre-E2EE; <c>SPEC.md</c> §12.4).</summary>
+    public long? WireBytesTransferred { get; init; }
 }
 
 /// <summary>

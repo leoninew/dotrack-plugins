@@ -180,6 +180,29 @@ public sealed class AgentPolicyEvaluator
                 $"Invalid file transfer direction '{open.Direction}'. Expected 'upload' or 'download'.");
         }
 
+        if (open.EntryType is not null && !MirrorProtocolConstants.IsValidFileEntryType(open.EntryType))
+        {
+            return PolicyEvaluationResult.Deny(
+                MirrorErrorCodes.InvalidRequest,
+                $"Invalid file transfer entryType '{open.EntryType}'. Expected 'file' or 'directory'.");
+        }
+
+        if (open.Compression is not null && !MirrorProtocolConstants.IsValidFileCompression(open.Compression))
+        {
+            return PolicyEvaluationResult.Deny(
+                MirrorErrorCodes.InvalidRequest,
+                $"Invalid file transfer compression '{open.Compression}'. Expected 'none' or 'gzip'.");
+        }
+
+        if (open.Excludes is { Count: > MirrorProtocolConstants.MaxDirectoryExcludePatterns })
+        {
+            return PolicyEvaluationResult.Deny(
+                MirrorErrorCodes.InvalidRequest,
+                $"Too many exclude patterns ({open.Excludes.Count}); maximum allowed is {MirrorProtocolConstants.MaxDirectoryExcludePatterns}.");
+        }
+
+        var isDirectory = string.Equals(open.EntryType, MirrorProtocolConstants.FileEntryTypeDirectory, StringComparison.Ordinal);
+
         // 1. E2EE requirement check
         if (policy.RequireE2ee)
         {
@@ -216,18 +239,26 @@ public sealed class AgentPolicyEvaluator
         // 3. Upload size validation
         if (direction == MirrorProtocolConstants.FileDirectionUpload)
         {
-            if (open.FileSize < 0)
+            if (open.FileSize < 0 || open.TotalUncompressedBytes is < 0 || open.FileCount is < 0)
             {
                 return PolicyEvaluationResult.Deny(
                     MirrorErrorCodes.InvalidRequest,
-                    $"Invalid negative fileSize ({open.FileSize}).");
+                    $"Invalid negative file transfer size or count (fileSize={open.FileSize}, totalUncompressedBytes={open.TotalUncompressedBytes}, fileCount={open.FileCount}).");
             }
 
-            if (policy.MaxFileSizeBytes is > 0 && open.FileSize > policy.MaxFileSizeBytes.Value)
+            if (isDirectory && open.FileCount is > MirrorProtocolConstants.MaxDirectoryEntries)
             {
                 return PolicyEvaluationResult.Deny(
                     MirrorErrorCodes.FileTooLarge,
-                    $"File size {open.FileSize} bytes exceeds agent maxFileSizeBytes ({policy.MaxFileSizeBytes.Value} bytes).");
+                    $"Directory fileCount {open.FileCount.Value} exceeds maximum permitted entries ({MirrorProtocolConstants.MaxDirectoryEntries}).");
+            }
+
+            var declaredBytes = isDirectory ? (open.TotalUncompressedBytes ?? 0L) : open.FileSize;
+            if (policy.MaxFileSizeBytes is > 0 && declaredBytes > policy.MaxFileSizeBytes.Value)
+            {
+                return PolicyEvaluationResult.Deny(
+                    MirrorErrorCodes.FileTooLarge,
+                    $"Transfer size {declaredBytes} bytes exceeds agent maxFileSizeBytes ({policy.MaxFileSizeBytes.Value} bytes).");
             }
         }
 
@@ -294,6 +325,16 @@ public sealed class AgentPolicyEvaluator
         }
 
         return PolicyEvaluationResult.Allow;
+    }
+
+    /// <summary>
+    /// Returns the effective <see cref="AgentPolicyConfig.MaxFileSizeBytes"/> limit for <paramref name="authenticatedClientDeviceId"/>,
+    /// or <see langword="null"/> when no size limit is configured.
+    /// </summary>
+    public long? GetEffectiveMaxFileSizeBytes(string? authenticatedClientDeviceId = null)
+    {
+        var policy = _basePolicy.ResolveForDevice(authenticatedClientDeviceId);
+        return policy.MaxFileSizeBytes is > 0 ? policy.MaxFileSizeBytes.Value : null;
     }
 
     /// <summary>

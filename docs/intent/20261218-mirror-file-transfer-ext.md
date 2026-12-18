@@ -1,10 +1,10 @@
 # Intent / 意图：20261218-mirror-file-transfer-ext
 
-最后修改时间: 2026-12-18 18:28:00
+最后修改时间: 2026-12-18 19:53:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Background and goals / 背景与目标
 
@@ -50,11 +50,12 @@ Draft
 ## Questions and decisions / 未决问题与决定
 
 - **分期决策**：一期不做目录，二期专项交付目录递归传输、流式压缩与 `cp` 语法糖（用户于 `<internal-id>` `messageSeq: 162`、`163` 确认）。
-- **待一期完成后复核的细节**：
-  1. 目录流中断后的续传策略（二期默认按“文件级跳过已完整存在的同大小/同哈希文件”实现目录断点续传，而非流式 `tar` 字节偏移续传，待进入二期 Plan 评审时确认）；
-  2. `tar` 元数据保留范围（默认保留相对路径、mtime 与 Unix 可执行位 `0755`/`0644`，不恢复跨机 UID/GID）。
+- **已确认细节（`messageSeq: 178` 授权启动选项 A）**：
+  1. 短选项命名：递归选项采用 **`-R|--recursive`**（避免与全局 `-r|--relay` 短选项冲突），压缩选项采用 `-z|--compress`（附 `--compress-force`）；
+  2. 目录流覆盖保护与一期一致：目标目录内存在同名文件且未传 `--overwrite` 时默认返回 `file_exists` 拒绝覆盖，传入 `--overwrite` 原子替换；
+  3. 目录流元数据保留相对路径、空目录、UTC `mtime` 及 Unix 文件权限位（屏蔽 setuid/setgid，不恢复跨机 UID/GID）；流式 Tar 校验以未压缩 PAX Tar 字节流 SHA-256 保障端到端完整。
 
 ## Risks and review / 风险与审查记录
 
 - **风险**：Tar Slip / 符号链接逃逸安全风险 → `T02` 强制校验每条 `TarEntry.Name` 规范化后必须严格位于目标根目录内，默认忽略或拒绝危险符号链接；Windows 路径分隔符 `\` 与 tar 标准 `/` 转换 → 统一在归档内使用 POSIX `/` 并在解包端安全还原。
-- **审查记录**：本意图为批次 2 规划草稿（`Draft`），待批次 1（`20261218-mirror-file-transfer`）验收完成后再由用户确认并正式激活。
+- **审查记录**：批次 1（`20261218-mirror-file-transfer`）已于提交 `a3301a4` 验收落盘；用户已于 `<internal-id>` `messageSeq: 178` 授权启动批次 2（选项 A）。

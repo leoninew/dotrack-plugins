@@ -398,6 +398,18 @@ func (s *RelayServer) handleFileOpen(
 		sendResetAndClose(callerStreamID, v1.CodeInvalidRequest, "FILE_OPEN fileSize must be >= 0 for upload")
 		return
 	}
+	if openPayload.EntryType != "" && !v1.IsValidFileEntryType(openPayload.EntryType) {
+		sendResetAndClose(callerStreamID, v1.CodeInvalidRequest, "FILE_OPEN entryType must be 'file' or 'directory'")
+		return
+	}
+	if openPayload.Compression != "" && !v1.IsValidFileCompression(openPayload.Compression) {
+		sendResetAndClose(callerStreamID, v1.CodeInvalidRequest, "FILE_OPEN compression must be 'none' or 'gzip'")
+		return
+	}
+	if len(openPayload.Excludes) > v1.MaxDirectoryExcludePatterns {
+		sendResetAndClose(callerStreamID, v1.CodeInvalidRequest, fmt.Sprintf("FILE_OPEN excludes exceeds maximum of %d patterns", v1.MaxDirectoryExcludePatterns))
+		return
+	}
 
 	sess := s.registry.Get(agentID)
 	if sess == nil {

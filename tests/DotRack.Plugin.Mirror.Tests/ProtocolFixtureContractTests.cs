@@ -17,6 +17,7 @@ public sealed class ProtocolFixtureContractTests
     private static readonly JsonDocument UnifiedIdentityFixtureDocument = LoadFixtureDocument("unified_identity.json");
     private static readonly JsonDocument JoinCodeFixtureDocument = LoadFixtureDocument("join_code.json");
     private static readonly JsonDocument FileTransferFixtureDocument = LoadFixtureDocument("file_transfer.json");
+    private static readonly JsonDocument FileTransferExtFixtureDocument = LoadFixtureDocument("file_transfer_ext.json");
 
     private static JsonDocument LoadFixtureDocument(string fileName)
     {
@@ -1154,6 +1155,68 @@ public sealed class ProtocolFixtureContractTests
                 ? agentSession.DecryptFrame(encrypted)
                 : clientSession.DecryptFrame(encrypted);
             Assert.Equal(plaintext, decrypted);
+        }
+    }
+
+    [Fact]
+    public void FileTransferExtFixture_ConstantsValidationAndJsonSamples_MatchByteForByte()
+    {
+        var root = FileTransferExtFixtureDocument.RootElement;
+
+        // 1. Constants
+        var constants = root.GetProperty("constants");
+        Assert.Equal(MirrorProtocolConstants.FileEntryTypeFile, constants.GetProperty("entryTypeFile").GetString());
+        Assert.Equal(MirrorProtocolConstants.FileEntryTypeDirectory, constants.GetProperty("entryTypeDirectory").GetString());
+        Assert.Equal(MirrorProtocolConstants.FileCompressionNone, constants.GetProperty("compressionNone").GetString());
+        Assert.Equal(MirrorProtocolConstants.FileCompressionGzip, constants.GetProperty("compressionGzip").GetString());
+        Assert.Equal(MirrorProtocolConstants.MaxDirectoryExcludePatterns, constants.GetProperty("maxDirectoryExcludePatterns").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.MaxDirectoryEntries, constants.GetProperty("maxDirectoryEntries").GetInt32());
+
+        // 2. EntryType & Compression case-sensitive validation
+        foreach (var valid in root.GetProperty("validEntryTypes").EnumerateArray())
+        {
+            Assert.True(MirrorProtocolConstants.IsValidFileEntryType(valid.GetString()), $"Expected valid entryType '{valid.GetString()}'.");
+        }
+
+        foreach (var invalid in root.GetProperty("invalidEntryTypes").EnumerateArray())
+        {
+            Assert.False(MirrorProtocolConstants.IsValidFileEntryType(invalid.GetString()), $"Expected invalid entryType '{invalid.GetString()}'.");
+        }
+
+        foreach (var valid in root.GetProperty("validCompressions").EnumerateArray())
+        {
+            Assert.True(MirrorProtocolConstants.IsValidFileCompression(valid.GetString()), $"Expected valid compression '{valid.GetString()}'.");
+        }
+
+        foreach (var invalid in root.GetProperty("invalidCompressions").EnumerateArray())
+        {
+            Assert.False(MirrorProtocolConstants.IsValidFileCompression(invalid.GetString()), $"Expected invalid compression '{invalid.GetString()}'.");
+        }
+
+        // 3. All 4 Phase 2 JSON samples round-trip exact headerHex and typed JSON fields
+        var samples = root.GetProperty("jsonSamples").EnumerateArray().ToArray();
+        Assert.Equal(4, samples.Length);
+
+        foreach (var sample in samples)
+        {
+            var name = sample.GetProperty("name").GetString()!;
+            var type = (MirrorFrameType)sample.GetProperty("type").GetByte();
+            var streamId = sample.GetProperty("streamId").GetUInt32();
+            var flags = (MirrorFrameFlags)sample.GetProperty("flags").GetUInt16();
+            var expectedHeaderHex = sample.GetProperty("headerHex").GetString()!;
+            var payloadElement = sample.GetProperty("payload");
+            var payloadBytes = Encoding.UTF8.GetBytes(payloadElement.GetRawText());
+
+            var wire = MirrorFrameCodec.Encode(MirrorFrame.Create(type, streamId, flags, payloadBytes));
+            Assert.Equal(expectedHeaderHex, Convert.ToHexString(wire.AsSpan(0, MirrorProtocolConstants.HeaderSizeBytes)).ToLowerInvariant());
+
+            var decoded = MirrorFrameCodec.Decode(wire);
+            var reencoded = ReencodeTypedSample(decoded);
+            var reencodedWire = MirrorFrameCodec.Encode(reencoded);
+            Assert.Equal(expectedHeaderHex, Convert.ToHexString(reencodedWire.AsSpan(0, MirrorProtocolConstants.HeaderSizeBytes)).ToLowerInvariant());
+
+            using var actualDoc = JsonDocument.Parse(reencoded.Payload);
+            AssertJsonElementEquivalent(payloadElement, actualDoc.RootElement, name);
         }
     }
 

@@ -905,6 +905,37 @@ func TestFileOpenValidationErrorsDoNotLeakSlots(t *testing.T) {
 			wantCode: v1.CodeInvalidRequest,
 		},
 		{
+			name:     "invalid entryType rejected",
+			streamID: 1,
+			payload:  v1.FileOpenPayload{AgentID: agentID, Direction: v1.FileDirectionUpload, RemotePath: "/a", EntryType: "symlink"},
+			wantCode: v1.CodeInvalidRequest,
+		},
+		{
+			name:     "invalid compression rejected",
+			streamID: 1,
+			payload:  v1.FileOpenPayload{AgentID: agentID, Direction: v1.FileDirectionUpload, RemotePath: "/a", Compression: "zstd"},
+			wantCode: v1.CodeInvalidRequest,
+		},
+		{
+			name:     "too many excludes rejected",
+			streamID: 1,
+			payload: func() v1.FileOpenPayload {
+				excludes := make([]string, v1.MaxDirectoryExcludePatterns+1)
+				for i := range excludes {
+					excludes[i] = "*.tmp"
+				}
+				return v1.FileOpenPayload{
+					AgentID:     agentID,
+					Direction:   v1.FileDirectionDownload,
+					RemotePath:  "/workspace/logs",
+					EntryType:   v1.FileEntryTypeDirectory,
+					Compression: v1.FileCompressionGzip,
+					Excludes:    excludes,
+				}
+			}(),
+			wantCode: v1.CodeInvalidRequest,
+		},
+		{
 			name:     "offline agent rejected",
 			streamID: 1,
 			payload:  v1.FileOpenPayload{AgentID: agentID, Direction: v1.FileDirectionDownload, RemotePath: "/a"},
@@ -940,5 +971,181 @@ func TestFileOpenValidationErrorsDoNotLeakSlots(t *testing.T) {
 		})
 	}
 
+	waitForTransferSlots(t, srv.ActiveTransferStreams, 0)
+}
+
+func TestFileTransferDirectoryGzipBlindPassthrough(t *testing.T) {
+	const agentID = "file-dir-gzip-01"
+	agent := makeAgentIdentity(agentID, "dev-filedir000001", 0x67)
+	srv, _, ts := newTestRelay(t, nil, agent.record())
+
+	agentConn, _ := connectMockAgent(t, ts, agent, v1.AuthHelloPayload{ProtocolVersion: 1})
+	defer agentConn.CloseNow()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	wantExcludes := []string{".git", "node_modules/**", "*.tmp"}
+	// Opaque gzip-stream bytes (relay must never unpack or inspect).
+	wireChunk := []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xab, 0xcd, 0xef}
+
+	agentDoneCh := make(chan error, 1)
+	go func() {
+		var streamID uint32
+		for {
+			_, raw, err := agentConn.Read(ctx)
+			if err != nil {
+				agentDoneCh <- err
+				return
+			}
+			f, err := v1.DecodeFrame(raw)
+			if err != nil {
+				agentDoneCh <- err
+				return
+			}
+			switch f.Type {
+			case v1.FramePing:
+				pong, _ := v1.EncodeFrame(v1.FramePong, 0, v1.FlagFin, f.Payload)
+				_ = agentConn.Write(ctx, websocket.MessageBinary, pong)
+			case v1.FrameFileOpen:
+				streamID = f.StreamID
+				openReq, err := v1.DecodeJSONPayload[v1.FileOpenPayload](f)
+				if err != nil {
+					agentDoneCh <- err
+					return
+				}
+				if openReq.EntryType != v1.FileEntryTypeDirectory ||
+					openReq.Compression != v1.FileCompressionGzip ||
+					openReq.FileCount != 12 ||
+					openReq.TotalUncompressedBytes != 1048576 ||
+					len(openReq.Excludes) != len(wantExcludes) {
+					t.Errorf("directory+gzip FILE_OPEN metadata altered: %+v", openReq)
+				}
+				ready, _ := v1.EncodeJSONFrame(v1.FrameFileReady, streamID, v1.FlagNone, v1.FileReadyPayload{
+					RequestID:              openReq.RequestID,
+					GrantID:                "grt_dir_gzip_01",
+					Direction:              v1.FileDirectionUpload,
+					RemotePath:             openReq.RemotePath,
+					FileSize:               0,
+					ChunkSize:              v1.DefaultFileChunkBytes,
+					WindowBytes:            v1.DefaultFileWindowBytes,
+					ResumeOffset:           0,
+					EntryType:              v1.FileEntryTypeDirectory,
+					Compression:            v1.FileCompressionGzip,
+					FileCount:              12,
+					TotalUncompressedBytes: 1048576,
+				})
+				_ = agentConn.Write(ctx, websocket.MessageBinary, ready)
+			case v1.FrameFileChunk:
+				if f.Flags != (v1.FlagBinary|v1.FlagFin) || !bytes.Equal(f.Payload, wireChunk) {
+					t.Errorf("gzip wire chunk altered: flags=%#x payload=%x", f.Flags, f.Payload)
+				}
+			case v1.FrameFileDone:
+				clientDone, err := v1.DecodeJSONPayload[v1.FileDonePayload](f)
+				if err != nil {
+					agentDoneCh <- err
+					return
+				}
+				if clientDone.FilesTransferred != 12 || clientDone.WireBytesTransferred != int64(len(wireChunk)) {
+					t.Errorf("caller FILE_DONE dir metrics altered: %+v", clientDone)
+				}
+				commit, _ := v1.EncodeJSONFrame(v1.FrameFileDone, streamID, v1.FlagFin, v1.FileDonePayload{
+					RequestID:            clientDone.RequestID,
+					RemotePath:           "/workspace/dist",
+					Sha256:               clientDone.Sha256,
+					BytesTransferred:     1048576,
+					TotalBytes:           1048576,
+					FilesTransferred:     12,
+					WireBytesTransferred: int64(len(wireChunk)),
+				})
+				_ = agentConn.Write(ctx, websocket.MessageBinary, commit)
+				agentDoneCh <- nil
+				return
+			}
+		}
+	}()
+
+	execURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/exec/v1?agent=" + agentID
+	callerConn, _, err := websocket.Dial(ctx, execURL, nil)
+	if err != nil {
+		t.Fatalf("dial /exec/v1: %v", err)
+	}
+	defer callerConn.CloseNow()
+
+	openBytes, err := v1.EncodeJSONFrame(v1.FrameFileOpen, 1, v1.FlagNone, v1.FileOpenPayload{
+		RequestID:              "req_dir_gzip_01",
+		AgentID:                agentID,
+		Direction:              v1.FileDirectionUpload,
+		RemotePath:             "/workspace/dist",
+		FileSize:               0,
+		ChunkSize:              v1.DefaultFileChunkBytes,
+		WindowBytes:            v1.DefaultFileWindowBytes,
+		Resume:                 false,
+		Overwrite:              true,
+		EntryType:              v1.FileEntryTypeDirectory,
+		Compression:            v1.FileCompressionGzip,
+		FileCount:              12,
+		TotalUncompressedBytes: 1048576,
+		Excludes:               wantExcludes,
+	})
+	if err != nil {
+		t.Fatalf("encode FILE_OPEN: %v", err)
+	}
+	if err := callerConn.Write(ctx, websocket.MessageBinary, openBytes); err != nil {
+		t.Fatalf("write FILE_OPEN: %v", err)
+	}
+
+	_, rawReady, err := callerConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read FILE_READY: %v", err)
+	}
+	readyFrame, err := v1.DecodeFrame(rawReady)
+	if err != nil || readyFrame.Type != v1.FrameFileReady {
+		t.Fatalf("expected FILE_READY, got %+v err=%v", readyFrame, err)
+	}
+	readyPayload, err := v1.DecodeJSONPayload[v1.FileReadyPayload](readyFrame)
+	if err != nil ||
+		readyPayload.EntryType != v1.FileEntryTypeDirectory ||
+		readyPayload.Compression != v1.FileCompressionGzip ||
+		readyPayload.FileCount != 12 ||
+		readyPayload.TotalUncompressedBytes != 1048576 {
+		t.Fatalf("unexpected directory+gzip FILE_READY: %+v err=%v", readyPayload, err)
+	}
+
+	chunkFrame, _ := v1.EncodeFrame(v1.FrameFileChunk, 1, v1.FlagBinary|v1.FlagFin, wireChunk)
+	if err := callerConn.Write(ctx, websocket.MessageBinary, chunkFrame); err != nil {
+		t.Fatalf("write FILE_CHUNK: %v", err)
+	}
+	callerDoneBytes, _ := v1.EncodeJSONFrame(v1.FrameFileDone, 1, v1.FlagNone, v1.FileDonePayload{
+		RequestID:            "req_dir_gzip_01",
+		Sha256:               "8907317eb4e055a0a1b5a652f9524f1a166f833af9ba8ec75b791783cfd06995",
+		BytesTransferred:     1048576,
+		TotalBytes:           1048576,
+		FilesTransferred:     12,
+		WireBytesTransferred: int64(len(wireChunk)),
+	})
+	if err := callerConn.Write(ctx, websocket.MessageBinary, callerDoneBytes); err != nil {
+		t.Fatalf("write caller FILE_DONE: %v", err)
+	}
+
+	_, rawDone, err := callerConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read final FILE_DONE: %v", err)
+	}
+	doneFrame, err := v1.DecodeFrame(rawDone)
+	if err != nil || doneFrame.Type != v1.FrameFileDone || doneFrame.Flags&v1.FlagFin == 0 {
+		t.Fatalf("expected final FILE_DONE(FlagFin), got %+v err=%v", doneFrame, err)
+	}
+	finalDone, err := v1.DecodeJSONPayload[v1.FileDonePayload](doneFrame)
+	if err != nil || finalDone.FilesTransferred != 12 || finalDone.WireBytesTransferred != int64(len(wireChunk)) {
+		t.Fatalf("unexpected final FILE_DONE: %+v err=%v", finalDone, err)
+	}
+
+	if err := <-agentDoneCh; err != nil {
+		t.Fatalf("agent goroutine failed: %v", err)
+	}
+	if _, _, err := callerConn.Read(ctx); err == nil {
+		t.Fatal("expected relay to close caller WS after Agent FILE_DONE(FlagFin)")
+	}
 	waitForTransferSlots(t, srv.ActiveTransferStreams, 0)
 }

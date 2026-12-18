@@ -1,15 +1,15 @@
 # Plan / 计划：20261218-mirror-file-transfer-ext
 
-最后修改时间: 2026-12-18 18:28:00
+最后修改时间: 2026-12-18 20:11:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Intent basis / 意图依据
 
-- 意图文档：[docs/intent/20261218-mirror-file-transfer-ext.md](../intent/20261218-mirror-file-transfer-ext.md)（状态 `Draft`）
-- 前置阶段依赖：[docs/plan/20261218-mirror-file-transfer.md](20261218-mirror-file-transfer.md)（批次 1 全部验收完成后启动本计划）
+- 意图文档：[docs/intent/20261218-mirror-file-transfer-ext.md](../intent/20261218-mirror-file-transfer-ext.md)（状态 `Accepted`，授权依据 `<internal-id>` `messageSeq: 178`）
+- 前置阶段依赖：[docs/plan/20261218-mirror-file-transfer.md](20261218-mirror-file-transfer.md)（已于提交 `a3301a4` 全部验收完成）
 - 覆盖验收编号：`A01`–`A06`
 
 ## Technical decisions / 技术设计与决策
@@ -52,23 +52,27 @@ Draft
 
 ## Tasks and coordination / 子任务与协调
 
-- 方案修订、权威协调根与主责：`rev1`、`<workspace>/dotrack-plugins`（分支 `develop`）、主责 `产品`（`<internal-id>`）
-- 阶段授权：规划草稿（`Draft`），待批次 1（`20261218-mirror-file-transfer`）验收后再进入正式授权与子任务文档创建
+- 方案修订、权威协调根与主责：`rev1`、`<workspace>/dotrack-plugins`（分支 `develop`，基线 `a3301a4`）、主责 `产品`（`<internal-id>`）
+- 阶段授权：用户已于 `<internal-id>` `messageSeq: 178` 授权启动二期实施（选项 A）；`-R|--recursive` 与 `-r|--relay` 解耦，目录覆盖保护默认遵循 `--overwrite`
 
 | ID | 任务文档 | 直接前置任务与版本要求 | 预期交付与验收归属 |
 | --- | --- | --- | --- |
-| T01 | 待批次 1 验收后生成（`docs/task/20261218-mirror-file-transfer-ext/T01-*.md`） | `20261218-mirror-file-transfer/T04` 已验收 | 协议扩展字段与夹具样本（`A01`、`A04`、`A06`） |
-| T02 | 待批次 1 验收后生成（`docs/task/20261218-mirror-file-transfer-ext/T02-*.md`） | `T01` | 流式目录传输、Tar Slip 防护、`--exclude`、`--compress`、`cp` 命令与双目标单测 + Go 夹具同步（`A01`–`A06`） |
-| T03 | 待批次 1 验收后生成（`docs/task/20261218-mirror-file-transfer-ext/T03-*.md`） | `T02` | 跨进程 E2E、文档同步与最终验收报告（`A01`–`A06`） |
+| T01 | `docs/task/20261218-mirror-file-transfer-ext/T01-protocol-and-fixtures.md` | 无（基线 `a3301a4`） | `SPEC.md` §12.4 + `fixtures/file_transfer_ext.json`（`A01`、`A04`、`A06`） |
+| T02 | `docs/task/20261218-mirror-file-transfer-ext/T02-go-relay-protocol-sync.md` | `T01` | Go 中继 `protocol/v1` 可选字段、`handleFileOpen` 轻量校验、`file_transfer_ext.json` 契约与 `-race` 验证（`A06`） |
+| T03 | `docs/task/20261218-mirror-file-transfer-ext/T03-dotnet-directory-compress-cp.md` | `T01` | `.NET` 流式目录传输（`-R|--recursive`）、Tar Slip 防护、`--exclude`、`-z|--compress`、`cp` 命令与双目标单测（`A01`–`A05`） |
+| T04 | `docs/task/20261218-mirror-file-transfer-ext/T04-e2e-docs-and-verification.md` | `T02`、`T03` | 跨进程目录/压缩/`cp` E2E、文档同步与最终验收报告（`A01`–`A06`） |
 
 | ID | 执行状态 | 执行者 | 分配编号 | 工作基线或交付位置 | 审查结论或阻塞 |
 | --- | --- | --- | --- | --- | --- |
-| T01 | unassigned | 产品（Lead） | 待分配 | 依赖批次 1 验收 | 阻塞于 `20261218-mirror-file-transfer` |
-| T02 | unassigned | 插件开发 / Go中继开发 | 待分配 | 依赖 `T01` | 阻塞于 `T01` |
-| T03 | unassigned | 产品（Lead） | 待分配 | 依赖 `T02` | 阻塞于 `T02` |
+| T01 | accepted | 产品（Lead） | `E-T01-1` | `SPEC.md` §12.4、`fixtures/file_transfer_ext.json` | 已完成并验核确定性夹具 |
+| T02 | accepted | Go中继开发 | `E-T02-1` | `relays/mirror-relay/**`（`go vet` + `go test -race` 6/6 全绿） | 已审查验收通过（`go.mod` 零新增依赖） |
+| T03 | accepted | 插件开发 | `E-T03-1` | `plugins/DotRack.Plugin.Mirror/**`、`tests/DotRack.Plugin.Mirror.Tests/**`（122/122 × 2 全绿） | 已审查验收通过（0 Warning、0 新增包、0 红线命中） |
+| T04 | accepted | 产品（Lead） | `E-T04-1` | `MirrorFileTransferExtE2ETests.cs`、`README.md`、`mirror-usage.md`、`docs/verification/20261218-mirror-file-transfer-ext.md` | 已完成跨进程 E2E（17/17 × 2）与全量门禁验收 |
 
-- 集成顺序与责任：严格排在批次 1 验收之后，按 `T01` → `T02` → `T03` 推进。
-- 分配历史：尚未派发（规划阶段）。
+- 集成顺序与责任：`T01` →（`T02` ∥ `T03`）→ `T04`。`T02` 与 `T03` 写边界完全互斥（`relays/mirror-relay/**` vs `plugins/**` + `tests/DotRack.Plugin.Mirror.Tests/**`）。
+- 分配历史：
+  - `2026-12-18 19:53`：`T01`（`E-T01-1`）由 `产品` 完成；
+  - `2026-12-18 19:53`：`T02`（`E-T02-1`）派发给 `Go中继开发`，`T03`（`E-T03-1`）派发给 `插件开发`（依据 `messageSeq: 178`）。
 
 ## Checks and review / 检查与审查记录
 

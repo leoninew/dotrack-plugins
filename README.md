@@ -13,7 +13,7 @@ dotrack-plugins/
 │   ├── guides/mirror-usage.md          # 完整使用、零信任设备认证、策略/E2EE/后台任务与运维指南
 │   └── intent|plan|task|verification/  # 分阶段 SpecFlow 文档与验收记录
 ├── protocol/
-│   └── mirror-v1/                      # 跨语言二进制帧协议规范（SPEC.md）与共享夹具（frames / device_auth / stage3 / unified_identity / join_code / file_transfer）
+│   └── mirror-v1/                      # 跨语言二进制帧协议规范（SPEC.md）与共享夹具（frames / device_auth / stage3 / unified_identity / join_code / file_transfer / file_transfer_ext）
 ├── relays/
 │   └── mirror-relay/                   # 轻量 Go 多平台中继服务（仅依赖 github.com/coder/websocket）+ 多架构 Dockerfile
 ├── plugins/
@@ -38,7 +38,7 @@ dotrack-plugins/
 - **统一 Ed25519 身份与信任**：`mirror device <init|show|rotate>`、`mirror pair [--join-code <code|->]`（含 Agent 公钥钉扎）、`mirror trust <list|pending|approve|reject|revoke>`
 - **节点发现与探针**：`mirror agent`（零 `agent-secret`，`-a` 可选默认取规范化 `hostname`，支持 `--policy-file`/`--allow`/`--deny`/`--allow-cwd`/`--no-shell`/`--require-e2ee`/`--tag`/`--expose`）、`mirror targets [--tag]`、`mirror capabilities`（别名 `caps`）、`mirror ping`
 - **远端执行与快捷映射**：`mirror exec [--e2ee | --no-e2ee | --detach]`、`mirror alias <set|list|show|remove|export-shims>`、`mirror run <name> [-- args...]`
-- **单文件大文件分片传输**：`mirror push <localPath> [remotePath]`、`mirror pull <remotePath> [localPath]`（默认 `--resume` 断点续传、显式 `--overwrite` 保护、大窗口分片流控、流式 SHA-256 原子落盘、TTY/非 TTY/`--progress-json` 进度展示与 E2EE）
+- **文件与目录分片传输**：`mirror push` / `mirror pull` / `mirror cp`（支持单文件默认 `--resume` 断点续传、显式 `--overwrite` 保护、`-R|--recursive` 纯流式目录传输与 Tar Slip 防护、`--exclude`、`-z|--compress` 流式压缩、大窗口流控、流式 SHA-256 原子落盘、TTY/非 TTY/`--progress-json` 进度展示与 E2EE）
 - **后台异步任务**：`mirror jobs <list|status|logs|cancel>`（`list` 别名 `ls`）
 
 ## 三步一行快速上手（免装 `.NET SDK` / `dotnet tool`）
@@ -57,9 +57,9 @@ dotrack mirror setup agent -r https://your-relay.example.com --tag linux,dotnet 
 dotrack mirror setup client -r https://your-relay.example.com -t <被控机hostname> --join-code <XXXX-XXXX>
 # 完成后控制机直接零冗余参数执行（后续新增控制机也可在被控机运行 `dotrack mirror invite` 签发新码，或继续使用 6 位确认码审批）：
 dotrack mirror exec -- git status --short
-# 上传与下载大文件（默认开启 E2EE、分片断点续传与进度展示）：
+# 上传与下载大文件或整个目录（默认开启 E2EE、进度展示，支持 -R 递归目录、-z 压缩与 cp 语法糖）：
 dotrack mirror push ./release.bin /workspace/release.bin
-dotrack mirror pull /workspace/release.bin ./downloaded.bin
+dotrack mirror cp -R -z --exclude .git ./dist <被控机hostname>:/workspace/dist
 ```
 
 > 本地局域网快速演练、策略 JSON 示例、本地垫片导出、在线/离线撤销、`--auth-mode` 兼容矩阵、生产三模式与退出码表请见 [docs/guides/mirror-usage.md](docs/guides/mirror-usage.md)。
@@ -97,7 +97,7 @@ bash scripts/pack-plugins.sh --output ./artifacts/packages
 - 三步一行零门槛上手（`one-line-onboarding`）：[意图](docs/intent/20261217-one-line-onboarding.md)、[计划](docs/plan/20261217-one-line-onboarding.md)、[验收报告](docs/verification/20261217-one-line-onboarding.md)
 - 一次性接入码免审批配对（`mirror-join-code`）：[意图](docs/intent/20261218-mirror-join-code.md)、[计划](docs/plan/20261218-mirror-join-code.md)、[验收报告](docs/verification/20261218-mirror-join-code.md)
 - 原生单文件分片传输与断点续传（`mirror-file-transfer`，一期已实现）：[意图](docs/intent/20261218-mirror-file-transfer.md)、[计划](docs/plan/20261218-mirror-file-transfer.md)、[验收报告](docs/verification/20261218-mirror-file-transfer.md)
-- 目录递归传输、流式压缩与 `cp` 语法糖（`mirror-file-transfer-ext`，二期规划中）：[意图](docs/intent/20261218-mirror-file-transfer-ext.md)、[计划](docs/plan/20261218-mirror-file-transfer-ext.md)
+- 目录递归传输、流式压缩与 `cp` 语法糖（`mirror-file-transfer-ext`，二期已实现）：[意图](docs/intent/20261218-mirror-file-transfer-ext.md)、[计划](docs/plan/20261218-mirror-file-transfer-ext.md)、[验收报告](docs/verification/20261218-mirror-file-transfer-ext.md)
 
 ## 分阶段演进路线
 

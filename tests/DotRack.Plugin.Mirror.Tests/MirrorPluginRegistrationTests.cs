@@ -71,6 +71,7 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Contains(typeof(MirrorExecCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorPushCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorPullCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorCpCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorAliasCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorAliasSetCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorAliasListCommand), builder.RegisteredCommands);
@@ -102,6 +103,14 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Equal("setup", setupAttr.Name);
         Assert.Contains("init", setupAttr.Aliases);
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(ToolCapabilityProber));
+
+        // Guard against short-option conflicts on file transfer commands (-r is --relay, -R is --recursive, -z is --compress)
+        var relayOpt = typeof(MirrorFileTransferCommandBase).GetProperty(nameof(MirrorFileTransferCommandBase.Relay))!.GetCustomAttribute<OptionAttribute>();
+        var recursiveOpt = typeof(MirrorFileTransferCommandBase).GetProperty(nameof(MirrorFileTransferCommandBase.Recursive))!.GetCustomAttribute<OptionAttribute>();
+        var compressOpt = typeof(MirrorFileTransferCommandBase).GetProperty(nameof(MirrorFileTransferCommandBase.Compress))!.GetCustomAttribute<OptionAttribute>();
+        Assert.Equal("-r|--relay", relayOpt?.Template);
+        Assert.Equal("-R|--recursive", recursiveOpt?.Template);
+        Assert.Equal("-z|--compress", compressOpt?.Template);
 
         // Guard against Microsoft.Extensions.DependencyInjection constructor ambiguity (multiple public constructors of equal max arity).
         foreach (var cmdType in builder.RegisteredCommands)

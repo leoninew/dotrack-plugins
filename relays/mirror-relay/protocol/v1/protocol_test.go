@@ -1929,3 +1929,129 @@ func TestSharedFileTransferFixtureContract(t *testing.T) {
 		})
 	}
 }
+
+func TestSharedFileTransferExtFixtureContract(t *testing.T) {
+	fixturePath := filepath.Join("..", "..", "..", "..", "protocol", "mirror-v1", "fixtures", "file_transfer_ext.json")
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("read shared file_transfer_ext fixture %s: %v", fixturePath, err)
+	}
+
+	var fx struct {
+		Constants struct {
+			EntryTypeFile               string `json:"entryTypeFile"`
+			EntryTypeDirectory          string `json:"entryTypeDirectory"`
+			CompressionNone             string `json:"compressionNone"`
+			CompressionGzip             string `json:"compressionGzip"`
+			MaxDirectoryExcludePatterns int    `json:"maxDirectoryExcludePatterns"`
+			MaxDirectoryEntries         int    `json:"maxDirectoryEntries"`
+		} `json:"constants"`
+		ValidEntryTypes     []string `json:"validEntryTypes"`
+		InvalidEntryTypes   []string `json:"invalidEntryTypes"`
+		ValidCompressions   []string `json:"validCompressions"`
+		InvalidCompressions []string `json:"invalidCompressions"`
+		JSONSamples         []struct {
+			Name      string          `json:"name"`
+			Version   uint8           `json:"version"`
+			Type      uint8           `json:"type"`
+			StreamID  uint32          `json:"streamId"`
+			Flags     uint16          `json:"flags"`
+			HeaderHex string          `json:"headerHex"`
+			Payload   json.RawMessage `json:"payload"`
+		} `json:"jsonSamples"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("unmarshal file_transfer_ext.json: %v", err)
+	}
+
+	// Verify constants.
+	if fx.Constants.EntryTypeFile != v1.FileEntryTypeFile ||
+		fx.Constants.EntryTypeDirectory != v1.FileEntryTypeDirectory ||
+		fx.Constants.CompressionNone != v1.FileCompressionNone ||
+		fx.Constants.CompressionGzip != v1.FileCompressionGzip ||
+		fx.Constants.MaxDirectoryExcludePatterns != v1.MaxDirectoryExcludePatterns ||
+		fx.Constants.MaxDirectoryEntries != v1.MaxDirectoryEntries {
+		t.Fatalf("file_transfer_ext constants mismatch: %+v", fx.Constants)
+	}
+
+	// Verify entry type & compression validators.
+	for _, et := range fx.ValidEntryTypes {
+		if !v1.IsValidFileEntryType(et) {
+			t.Fatalf("expected valid entryType %q to pass", et)
+		}
+	}
+	for _, et := range fx.InvalidEntryTypes {
+		if v1.IsValidFileEntryType(et) {
+			t.Fatalf("expected invalid entryType %q to fail", et)
+		}
+	}
+	for _, c := range fx.ValidCompressions {
+		if !v1.IsValidFileCompression(c) {
+			t.Fatalf("expected valid compression %q to pass", c)
+		}
+	}
+	for _, c := range fx.InvalidCompressions {
+		if v1.IsValidFileCompression(c) {
+			t.Fatalf("expected invalid compression %q to fail", c)
+		}
+	}
+
+	// Verify all 4 jsonSamples headerHex + typed round-trip.
+	if len(fx.JSONSamples) != 4 {
+		t.Fatalf("expected 4 jsonSamples in file_transfer_ext.json, got %d", len(fx.JSONSamples))
+	}
+	for _, sample := range fx.JSONSamples {
+		t.Run(sample.Name, func(t *testing.T) {
+			encoded, err := v1.EncodeFrame(v1.FrameType(sample.Type), sample.StreamID, sample.Flags, sample.Payload)
+			if err != nil {
+				t.Fatalf("EncodeFrame: %v", err)
+			}
+			if gotHeader := hex.EncodeToString(encoded[:v1.HeaderSizeBytes]); gotHeader != sample.HeaderHex {
+				t.Fatalf("headerHex mismatch: want=%s got=%s", sample.HeaderHex, gotHeader)
+			}
+			decoded, err := v1.DecodeFrame(encoded)
+			if err != nil {
+				t.Fatalf("DecodeFrame: %v", err)
+			}
+
+			var typed any
+			switch v1.FrameType(sample.Type) {
+			case v1.FrameFileOpen:
+				p, err := v1.DecodeJSONPayload[v1.FileOpenPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode FileOpenPayload: %v", err)
+				}
+				typed = p
+			case v1.FrameFileReady:
+				p, err := v1.DecodeJSONPayload[v1.FileReadyPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode FileReadyPayload: %v", err)
+				}
+				typed = p
+			case v1.FrameFileDone:
+				p, err := v1.DecodeJSONPayload[v1.FileDonePayload](decoded)
+				if err != nil {
+					t.Fatalf("decode FileDonePayload: %v", err)
+				}
+				typed = p
+			default:
+				t.Fatalf("unexpected frame type %d in file_transfer_ext.json", sample.Type)
+			}
+
+			reencoded, err := v1.EncodeJSONFrame(v1.FrameType(sample.Type), sample.StreamID, sample.Flags, typed)
+			if err != nil {
+				t.Fatalf("reencode typed frame: %v", err)
+			}
+			var wantObj, gotObj any
+			if err := json.Unmarshal(sample.Payload, &wantObj); err != nil {
+				t.Fatalf("unmarshal sample: %v", err)
+			}
+			if err := json.Unmarshal(reencoded[v1.HeaderSizeBytes:], &gotObj); err != nil {
+				t.Fatalf("unmarshal reencoded: %v", err)
+			}
+			if !reflect.DeepEqual(wantObj, gotObj) {
+				t.Fatalf("file_transfer_ext typed JSON round-trip mismatch:\nwant=%#v\ngot =%#v", wantObj, gotObj)
+			}
+		})
+	}
+}

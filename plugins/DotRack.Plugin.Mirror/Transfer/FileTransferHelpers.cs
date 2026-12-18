@@ -15,6 +15,113 @@ public static class FileTransferHelpers
     private const int HashBufferBytes = 131_072;
 
     /// <summary>
+    /// File extensions already compressed where single-file <c>--compress</c> automatically downgrades to
+    /// <c>compression="none"</c> unless <c>--compress-force</c> is specified (<c>SPEC.md</c> §12.4).
+    /// </summary>
+    public static IReadOnlySet<string> IncompressibleExtensions { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ".zip",
+        ".gz",
+        ".tgz",
+        ".bz2",
+        ".xz",
+        ".zst",
+        ".7z",
+        ".rar",
+        ".nupkg",
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".webp",
+        ".gif",
+        ".mp3",
+        ".mp4",
+        ".mkv",
+        ".pdf",
+        ".woff2",
+    };
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="filePath"/> has an already-compressed file extension.
+    /// </summary>
+    public static bool IsIncompressibleExtension(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return false;
+        }
+
+        var ext = Path.GetExtension(filePath.Trim());
+        return !string.IsNullOrEmpty(ext) && IncompressibleExtensions.Contains(ext);
+    }
+
+    /// <summary>
+    /// Resolves the effective <c>compression</c> value (<c>"none"</c> or <c>"gzip"</c>) for a single-file transfer,
+    /// honoring smart extension skipping unless <paramref name="compressForce"/> is set.
+    /// </summary>
+    public static string ResolveSingleFileCompression(string? filePath, bool compress, bool compressForce)
+    {
+        if (compressForce)
+        {
+            return MirrorProtocolConstants.FileCompressionGzip;
+        }
+
+        if (!compress)
+        {
+            return MirrorProtocolConstants.FileCompressionNone;
+        }
+
+        return IsIncompressibleExtension(filePath)
+            ? MirrorProtocolConstants.FileCompressionNone
+            : MirrorProtocolConstants.FileCompressionGzip;
+    }
+
+    /// <summary>
+    /// Parses repeatable or comma-separated <c>--exclude</c> glob patterns and enforces
+    /// <see cref="MirrorProtocolConstants.MaxDirectoryExcludePatterns"/>.
+    /// </summary>
+    public static IReadOnlyList<string>? ParseExcludePatterns(string[]? rawExcludes, string commandName)
+    {
+        if (rawExcludes is null || rawExcludes.Length == 0)
+        {
+            return null;
+        }
+
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in rawExcludes)
+        {
+            if (string.IsNullOrWhiteSpace(item))
+            {
+                continue;
+            }
+
+            foreach (var part in item.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (part.Length == 0)
+                {
+                    continue;
+                }
+
+                if (seen.Add(part))
+                {
+                    result.Add(part);
+                }
+            }
+        }
+
+        if (result.Count > MirrorProtocolConstants.MaxDirectoryExcludePatterns)
+        {
+            throw new CommandUsageException(
+                $"Too many --exclude patterns ({result.Count}); maximum allowed is {MirrorProtocolConstants.MaxDirectoryExcludePatterns}.",
+                commandName,
+                "--exclude");
+        }
+
+        return result.Count > 0 ? result : null;
+    }
+
+    /// <summary>
     /// Computes the deterministic sibling hidden <c>.part</c> path for <paramref name="targetFullPath"/>:
     /// <c>.mirror-&lt;sha256(normalizedTarget)[..12]&gt;.part</c> in the same directory so atomic
     /// <see cref="File.Move(string, string, bool)"/> never crosses filesystem boundaries.

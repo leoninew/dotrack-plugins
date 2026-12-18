@@ -155,6 +155,34 @@ public static class MirrorProtocolConstants
     /// <summary>Canonical file transfer direction string for agent-to-client download (<c>pull</c>).</summary>
     public const string FileDirectionDownload = "download";
 
+    /// <summary>Canonical single-file entry type identifier (<c>SPEC.md</c> §12.4).</summary>
+    public const string FileEntryTypeFile = "file";
+
+    /// <summary>Canonical recursive directory archive entry type identifier (<c>SPEC.md</c> §12.4).</summary>
+    public const string FileEntryTypeDirectory = "directory";
+
+    /// <summary>Canonical uncompressed transfer stream identifier (<c>SPEC.md</c> §12.4).</summary>
+    public const string FileCompressionNone = "none";
+
+    /// <summary>Canonical Gzip streaming compression identifier (<c>SPEC.md</c> §12.4).</summary>
+    public const string FileCompressionGzip = "gzip";
+
+    /// <summary>Maximum number of <c>--exclude</c> glob patterns permitted in a single directory transfer request.</summary>
+    public const int MaxDirectoryExcludePatterns = 64;
+
+    /// <summary>Maximum number of entries (files + directories) permitted in a single directory archive stream.</summary>
+    public const int MaxDirectoryEntries = 100_000;
+
+    /// <summary>Returns <see langword="true"/> when <paramref name="value"/> is a valid case-sensitive <c>entryType</c> (<c>"file"</c> or <c>"directory"</c>).</summary>
+    public static bool IsValidFileEntryType(string? value) =>
+        string.Equals(value, FileEntryTypeFile, StringComparison.Ordinal) ||
+        string.Equals(value, FileEntryTypeDirectory, StringComparison.Ordinal);
+
+    /// <summary>Returns <see langword="true"/> when <paramref name="value"/> is a valid case-sensitive <c>compression</c> mode (<c>"none"</c> or <c>"gzip"</c>).</summary>
+    public static bool IsValidFileCompression(string? value) =>
+        string.Equals(value, FileCompressionNone, StringComparison.Ordinal) ||
+        string.Equals(value, FileCompressionGzip, StringComparison.Ordinal);
+
     /// <summary>Canonical Stage 3 E2EE algorithm identifier.</summary>
     public const string E2eeAlgorithmX25519Aes256Gcm = "x25519-aes256gcm";
 

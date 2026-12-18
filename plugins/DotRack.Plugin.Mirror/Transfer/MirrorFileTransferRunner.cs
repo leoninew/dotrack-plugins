@@ -75,6 +75,18 @@ public sealed record MirrorFileTransferOptions
     /// <summary>Requested progress rendering mode.</summary>
     public TransferProgressMode ProgressMode { get; init; } = TransferProgressMode.Auto;
 
+    /// <summary>When <see langword="true"/>, enables recursive directory transfer (<c>-R|--recursive</c>).</summary>
+    public bool Recursive { get; init; }
+
+    /// <summary>When <see langword="true"/>, enables streaming Gzip compression (<c>-z|--compress</c>, skipping already-compressed single-file extensions).</summary>
+    public bool Compress { get; init; }
+
+    /// <summary>When <see langword="true"/>, forces streaming Gzip compression even for already-compressed extensions (<c>--compress-force</c>).</summary>
+    public bool CompressForce { get; init; }
+
+    /// <summary>Optional glob exclude patterns applied during recursive directory transfers (<c>--exclude</c>).</summary>
+    public IReadOnlyList<string>? Excludes { get; init; }
+
     /// <summary>Optional explicit request ID (auto-generated when omitted).</summary>
     public string? RequestId { get; init; }
 
@@ -114,8 +126,20 @@ public sealed record MirrorFileTransferJsonResult
     /// <summary>Starting byte offset if resumed from a <c>.part</c> file.</summary>
     public long ResumedFrom { get; init; }
 
-    /// <summary>Verified 64-character lowercase hex SHA-256 of the complete file.</summary>
+    /// <summary>Verified 64-character lowercase hex SHA-256 of the complete file or uncompressed Tar stream.</summary>
     public string? Sha256 { get; init; }
+
+    /// <summary>Optional entry type (<c>"file"</c> or <c>"directory"</c>; <c>SPEC.md</c> §12.4).</summary>
+    public string? EntryType { get; init; }
+
+    /// <summary>Optional effective compression mode (<c>"none"</c> or <c>"gzip"</c>; <c>SPEC.md</c> §12.4).</summary>
+    public string? Compression { get; init; }
+
+    /// <summary>Optional number of regular files transferred during a recursive directory transfer.</summary>
+    public int? FilesTransferred { get; init; }
+
+    /// <summary>Optional actual wire payload bytes transferred (post-compression, pre-E2EE).</summary>
+    public long? WireBytesTransferred { get; init; }
 
     /// <summary>Whether Stage 3/4 E2EE protected <c>FILE_CHUNK</c> frames.</summary>
     public bool E2ee { get; init; }
@@ -186,19 +210,21 @@ public sealed class MirrorFileTransferRunner
         {
             if (Directory.Exists(localFullPath))
             {
-                return EmitFailure(
-                    context,
-                    jsonMode,
-                    options,
-                    requestId,
-                    localFullPath,
-                    options.RemotePath,
-                    MirrorErrorCodes.IsDirectory,
-                    $"Local path '{localFullPath}' is a directory. Phase 1 supports single-file transfers only.",
-                    startedTs);
+                if (!options.Recursive)
+                {
+                    return EmitFailure(
+                        context,
+                        jsonMode,
+                        options,
+                        requestId,
+                        localFullPath,
+                        options.RemotePath,
+                        MirrorErrorCodes.IsDirectory,
+                        $"Local path '{localFullPath}' is a directory. Pass -R/--recursive to transfer directories.",
+                        startedTs);
+                }
             }
-
-            if (!File.Exists(localFullPath))
+            else if (!File.Exists(localFullPath))
             {
                 return EmitFailure(
                     context,
@@ -208,38 +234,57 @@ public sealed class MirrorFileTransferRunner
                     localFullPath,
                     options.RemotePath,
                     MirrorErrorCodes.FileNotFound,
-                    $"Local source file '{localFullPath}' was not found.",
+                    $"Local source path '{localFullPath}' was not found.",
                     startedTs);
             }
         }
         else if (direction == MirrorProtocolConstants.FileDirectionDownload)
         {
-            if (Directory.Exists(localFullPath))
+            if (options.Recursive)
             {
-                return EmitFailure(
-                    context,
-                    jsonMode,
-                    options,
-                    requestId,
-                    localFullPath,
-                    options.RemotePath,
-                    MirrorErrorCodes.IsDirectory,
-                    $"Local destination path '{localFullPath}' is a directory.",
-                    startedTs);
+                if (File.Exists(localFullPath))
+                {
+                    return EmitFailure(
+                        context,
+                        jsonMode,
+                        options,
+                        requestId,
+                        localFullPath,
+                        options.RemotePath,
+                        MirrorErrorCodes.FileExists,
+                        $"Local destination path '{localFullPath}' already exists as a regular file.",
+                        startedTs);
+                }
             }
-
-            if (!options.Overwrite && File.Exists(localFullPath))
+            else
             {
-                return EmitFailure(
-                    context,
-                    jsonMode,
-                    options,
-                    requestId,
-                    localFullPath,
-                    options.RemotePath,
-                    MirrorErrorCodes.FileExists,
-                    $"Local file '{localFullPath}' already exists. Pass --overwrite to replace it.",
-                    startedTs);
+                if (Directory.Exists(localFullPath))
+                {
+                    return EmitFailure(
+                        context,
+                        jsonMode,
+                        options,
+                        requestId,
+                        localFullPath,
+                        options.RemotePath,
+                        MirrorErrorCodes.IsDirectory,
+                        $"Local destination path '{localFullPath}' is a directory.",
+                        startedTs);
+                }
+
+                if (!options.Overwrite && File.Exists(localFullPath))
+                {
+                    return EmitFailure(
+                        context,
+                        jsonMode,
+                        options,
+                        requestId,
+                        localFullPath,
+                        options.RemotePath,
+                        MirrorErrorCodes.FileExists,
+                        $"Local file '{localFullPath}' already exists. Pass --overwrite to replace it.",
+                        startedTs);
+                }
             }
         }
         else
@@ -343,22 +388,60 @@ public sealed class MirrorFileTransferRunner
         var direction = options.Direction.Trim().ToLowerInvariant();
         var idleTimeout = TimeSpan.FromSeconds(Math.Max(1, options.IdleTimeoutSeconds));
 
+        var isDirectory = direction == MirrorProtocolConstants.FileDirectionUpload
+            ? Directory.Exists(localFullPath)
+            : options.Recursive;
+
+        string effectiveCompression;
+        if (isDirectory)
+        {
+            effectiveCompression = (options.Compress || options.CompressForce)
+                ? MirrorProtocolConstants.FileCompressionGzip
+                : MirrorProtocolConstants.FileCompressionNone;
+        }
+        else
+        {
+            var extHintPath = direction == MirrorProtocolConstants.FileDirectionUpload
+                ? localFullPath
+                : options.RemotePath;
+            effectiveCompression = FileTransferHelpers.ResolveSingleFileCompression(extHintPath, options.Compress, options.CompressForce);
+        }
+
+        var useGzip = string.Equals(effectiveCompression, MirrorProtocolConstants.FileCompressionGzip, StringComparison.Ordinal);
+        var effectiveResume = !isDirectory && !useGzip && options.Resume;
+
         long uploadFileSize = 0;
         long? uploadMtimeUnixMs = null;
+        DirectoryScanResult? uploadDirScan = null;
         long? downloadResumeOffset = null;
         string? downloadResumePrefixSha256 = null;
         string? localPartPath = null;
 
         if (direction == MirrorProtocolConstants.FileDirectionUpload)
         {
-            var info = new FileInfo(localFullPath);
-            uploadFileSize = info.Length;
-            uploadMtimeUnixMs = new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero).ToUnixTimeMilliseconds();
+            if (isDirectory)
+            {
+                try
+                {
+                    uploadDirScan = DirectoryArchiveStreamer.ScanDirectory(localFullPath, options.Excludes, maxTotalBytes: null, cancellationToken);
+                }
+                catch (MirrorProtocolException ex)
+                {
+                    var code = EmitFailure(context, jsonMode, options, requestId, localFullPath, options.RemotePath, ex.ErrorCode, ex.Message, startedTs);
+                    return new TransferAttemptOutcome(code, false, false);
+                }
+            }
+            else
+            {
+                var info = new FileInfo(localFullPath);
+                uploadFileSize = info.Length;
+                uploadMtimeUnixMs = new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero).ToUnixTimeMilliseconds();
+            }
         }
-        else
+        else if (!isDirectory)
         {
             localPartPath = FileTransferHelpers.GetPartFilePath(localFullPath);
-            if (options.Resume && File.Exists(localPartPath))
+            if (effectiveResume && File.Exists(localPartPath))
             {
                 var partLen = new FileInfo(localPartPath).Length;
                 if (partLen > 0)
@@ -418,7 +501,7 @@ public sealed class MirrorFileTransferRunner
                 FileSize = uploadFileSize,
                 ChunkSize = FileTransferHelpers.ClampChunkSize(options.ChunkSize),
                 WindowBytes = FileTransferHelpers.ClampWindowBytes(options.WindowBytes),
-                Resume = options.Resume,
+                Resume = effectiveResume,
                 Overwrite = options.Overwrite,
                 ResumeOffset = downloadResumeOffset,
                 ResumePrefixSha256 = downloadResumePrefixSha256,
@@ -427,6 +510,13 @@ public sealed class MirrorFileTransferRunner
                 ClientDeviceId = clientDeviceId,
                 DeviceAuthToken = deviceAuthToken,
                 E2ee = clientE2eePayload,
+                EntryType = isDirectory ? MirrorProtocolConstants.FileEntryTypeDirectory : (useGzip ? MirrorProtocolConstants.FileEntryTypeFile : null),
+                Compression = (isDirectory || useGzip) ? effectiveCompression : null,
+                FileCount = uploadDirScan?.FileCount,
+                TotalUncompressedBytes = uploadDirScan?.TotalUncompressedBytes,
+                Excludes = (isDirectory && direction == MirrorProtocolConstants.FileDirectionDownload && options.Excludes is { Count: > 0 })
+                    ? options.Excludes
+                    : null,
             };
 
             try
@@ -522,8 +612,53 @@ public sealed class MirrorFileTransferRunner
 
             using (e2eeSession)
             {
+                var confirmedCompression = string.IsNullOrEmpty(ready.Compression) ? effectiveCompression : ready.Compression;
+                var confirmedUseGzip = string.Equals(confirmedCompression, MirrorProtocolConstants.FileCompressionGzip, StringComparison.Ordinal);
+
                 if (direction == MirrorProtocolConstants.FileDirectionUpload)
                 {
+                    if (isDirectory)
+                    {
+                        return await RunDirectoryUploadTransferAsync(
+                            options,
+                            context,
+                            channel,
+                            sender,
+                            requestId,
+                            localFullPath,
+                            effectiveRemotePath,
+                            uploadDirScan!,
+                            confirmedUseGzip,
+                            negotiatedChunkSize,
+                            negotiatedWindowBytes,
+                            idleTimeout,
+                            e2eeSession,
+                            jsonMode,
+                            startedTs,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+
+                    if (confirmedUseGzip)
+                    {
+                        return await RunSingleFileGzipUploadTransferAsync(
+                            options,
+                            context,
+                            channel,
+                            sender,
+                            requestId,
+                            localFullPath,
+                            effectiveRemotePath,
+                            uploadFileSize,
+                            uploadMtimeUnixMs,
+                            negotiatedChunkSize,
+                            negotiatedWindowBytes,
+                            idleTimeout,
+                            e2eeSession,
+                            jsonMode,
+                            startedTs,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+
                     return await RunUploadTransferAsync(
                         options,
                         context,
@@ -545,6 +680,46 @@ public sealed class MirrorFileTransferRunner
                 }
                 else
                 {
+                    if (isDirectory)
+                    {
+                        return await RunDirectoryDownloadTransferAsync(
+                            options,
+                            context,
+                            channel,
+                            sender,
+                            requestId,
+                            localFullPath,
+                            effectiveRemotePath,
+                            ready,
+                            confirmedUseGzip,
+                            negotiatedWindowBytes,
+                            idleTimeout,
+                            e2eeSession,
+                            jsonMode,
+                            startedTs,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+
+                    if (confirmedUseGzip)
+                    {
+                        return await RunSingleFileGzipDownloadTransferAsync(
+                            options,
+                            context,
+                            channel,
+                            sender,
+                            requestId,
+                            localFullPath,
+                            localPartPath!,
+                            effectiveRemotePath,
+                            ready,
+                            negotiatedWindowBytes,
+                            idleTimeout,
+                            e2eeSession,
+                            jsonMode,
+                            startedTs,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+
                     return await RunDownloadTransferAsync(
                         options,
                         context,
@@ -831,7 +1006,23 @@ public sealed class MirrorFileTransferRunner
                 var committedRemote = string.IsNullOrWhiteSpace(agentFinalDone.RemotePath) ? effectiveRemotePath : agentFinalDone.RemotePath;
                 await channel.CloseGracefullyAsync(WebSocketCloseStatus.NormalClosure, "upload complete", CancellationToken.None).ConfigureAwait(false);
                 return new TransferAttemptOutcome(
-                    EmitSuccess(context, jsonMode, options, requestId, localFullPath, committedRemote, totalBytes, bytesTransferred, resumeOffset, fullSha256, e2eeSession is not null, startedTs),
+                    EmitSuccess(
+                        context,
+                        jsonMode,
+                        options,
+                        requestId,
+                        localFullPath,
+                        committedRemote,
+                        totalBytes,
+                        bytesTransferred,
+                        resumeOffset,
+                        fullSha256,
+                        e2eeSession is not null,
+                        startedTs,
+                        entryType: MirrorProtocolConstants.FileEntryTypeFile,
+                        compression: MirrorProtocolConstants.FileCompressionNone,
+                        filesTransferred: null,
+                        wireBytesTransferred: bytesTransferred),
                     false,
                     false);
             }
@@ -1127,7 +1318,23 @@ public sealed class MirrorFileTransferRunner
                 progress.Complete(bytesTransferred, succeeded: true);
                 await channel.CloseGracefullyAsync(WebSocketCloseStatus.NormalClosure, "download complete", CancellationToken.None).ConfigureAwait(false);
                 return new TransferAttemptOutcome(
-                    EmitSuccess(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, totalBytes, bytesTransferred, acceptedResumeOffset, computedSha256, e2eeSession is not null, startedTs),
+                    EmitSuccess(
+                        context,
+                        jsonMode,
+                        options,
+                        requestId,
+                        localFullPath,
+                        effectiveRemotePath,
+                        totalBytes,
+                        bytesTransferred,
+                        acceptedResumeOffset,
+                        computedSha256,
+                        e2eeSession is not null,
+                        startedTs,
+                        entryType: MirrorProtocolConstants.FileEntryTypeFile,
+                        compression: MirrorProtocolConstants.FileCompressionNone,
+                        filesTransferred: null,
+                        wireBytesTransferred: bytesTransferred),
                     false,
                     false);
             }
@@ -1158,6 +1365,1089 @@ public sealed class MirrorFileTransferRunner
         finally
         {
             runningHash?.Dispose();
+        }
+    }
+
+    private async Task<TransferAttemptOutcome> RunDirectoryUploadTransferAsync(
+        MirrorFileTransferOptions options,
+        ICommandContext context,
+        MirrorWebSocketFrameChannel channel,
+        PrioritizedFrameSender sender,
+        string requestId,
+        string localFullPath,
+        string effectiveRemotePath,
+        DirectoryScanResult scan,
+        bool useGzip,
+        int chunkSize,
+        int windowBytes,
+        TimeSpan idleTimeout,
+        MirrorE2eeSession? e2eeSession,
+        bool jsonMode,
+        long startedTs,
+        CancellationToken cancellationToken)
+    {
+        var compression = useGzip ? MirrorProtocolConstants.FileCompressionGzip : MirrorProtocolConstants.FileCompressionNone;
+        using var progress = TransferProgressReporter.Create(
+            context.Streams,
+            options.ProgressMode,
+            MirrorProtocolConstants.FileDirectionUpload,
+            scan.TotalUncompressedBytes,
+            resumedFrom: 0,
+            e2eeSession is not null,
+            entryType: MirrorProtocolConstants.FileEntryTypeDirectory,
+            fileCount: scan.FileCount,
+            compression: compression);
+
+        var sendWindow = new StreamSendWindow(windowBytes);
+        using var transferCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        StreamResetPayload? remoteReset = null;
+        FileDonePayload? agentFinalDone = null;
+        Exception? receiveError = null;
+        var agentDoneTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var receiveTask = StartUploadControlReceiveLoop(
+            channel,
+            sendWindow,
+            transferCts,
+            reset => remoteReset = reset,
+            done => agentFinalDone = done,
+            err => receiveError = err,
+            agentDoneTcs);
+
+        long progressBytes = 0;
+        var e2eeOverhead = e2eeSession is not null ? MirrorProtocolConstants.E2eeFrameOverheadBytes : 0;
+        var maxPlaintext = Math.Max(1, chunkSize - e2eeOverhead);
+
+        try
+        {
+            var summary = await DirectoryArchiveStreamer
+                .StreamDirectoryArchiveToChunksAsync(
+                    scan,
+                    useGzip,
+                    maxPlaintext,
+                    (chunk, isFin, ct) => SendClientChunkWithWindowAsync(sender, sendWindow, chunkSize, idleTimeout, e2eeSession, chunk, isFin, ct),
+                    uncompressed =>
+                    {
+                        Interlocked.Exchange(ref progressBytes, uncompressed);
+                        progress.Report(uncompressed);
+                    },
+                    transferCts.Token)
+                .ConfigureAwait(false);
+
+            await EnqueueDataWithIdleTimeoutAsync(
+                sender,
+                MirrorFrame.CreateJson(
+                    MirrorFrameType.FileDone,
+                    CallerStreamId,
+                    MirrorFrameFlags.None,
+                    new FileDonePayload
+                    {
+                        RequestId = requestId,
+                        Sha256 = summary.UncompressedTarSha256,
+                        BytesTransferred = summary.UncompressedTarBytes,
+                        TotalBytes = summary.UncompressedTarBytes,
+                        FilesTransferred = summary.FilesTransferred,
+                        WireBytesTransferred = summary.WireBytesTransferred,
+                    }),
+                idleTimeout,
+                transferCts.Token).ConfigureAwait(false);
+
+            using var doneIdleCts = CancellationTokenSource.CreateLinkedTokenSource(transferCts.Token);
+            doneIdleCts.CancelAfter(idleTimeout);
+            try
+            {
+                await agentDoneTcs.Task.WaitAsync(doneIdleCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!transferCts.Token.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Timed out waiting for agent FILE_DONE confirmation after {idleTimeout.TotalSeconds:0}s.");
+            }
+
+            await transferCts.CancelAsync().ConfigureAwait(false);
+            await receiveTask.ConfigureAwait(false);
+
+            if (remoteReset is not null)
+            {
+                progress.Complete(Interlocked.Read(ref progressBytes), succeeded: false);
+                var resetCode = string.IsNullOrWhiteSpace(remoteReset.Code) ? MirrorErrorCodes.TransferAborted : remoteReset.Code;
+                var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, resetCode, remoteReset.Reason, startedTs);
+                return new TransferAttemptOutcome(exitCode, IsRevocationOrAuthError(resetCode), false);
+            }
+
+            if (agentFinalDone is null)
+            {
+                progress.Complete(Interlocked.Read(ref progressBytes), succeeded: false);
+                var msg = receiveError is not null
+                    ? $"Directory upload interrupted before confirmation: {receiveError.Message}"
+                    : "Connection closed before receiving agent FILE_DONE confirmation.";
+                var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.TunnelDisconnected, msg, startedTs);
+                return new TransferAttemptOutcome(exitCode, false, false);
+            }
+
+            progress.Complete(scan.TotalUncompressedBytes, succeeded: true, filesCompleted: summary.FilesTransferred);
+            var committedRemote = string.IsNullOrWhiteSpace(agentFinalDone.RemotePath) ? effectiveRemotePath : agentFinalDone.RemotePath;
+            await channel.CloseGracefullyAsync(WebSocketCloseStatus.NormalClosure, "directory upload complete", CancellationToken.None).ConfigureAwait(false);
+            return new TransferAttemptOutcome(
+                EmitSuccess(
+                    context,
+                    jsonMode,
+                    options,
+                    requestId,
+                    localFullPath,
+                    committedRemote,
+                    summary.UncompressedTarBytes,
+                    summary.UncompressedTarBytes,
+                    resumedFrom: 0,
+                    summary.UncompressedTarSha256,
+                    e2eeSession is not null,
+                    startedTs,
+                    entryType: MirrorProtocolConstants.FileEntryTypeDirectory,
+                    compression: compression,
+                    filesTransferred: summary.FilesTransferred,
+                    wireBytesTransferred: summary.WireBytesTransferred),
+                false,
+                false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            progress.Complete(Interlocked.Read(ref progressBytes), succeeded: false);
+            sendWindow.Abort();
+            await TrySendBestEffortResetAsync(sender, channel, MirrorErrorCodes.TransferAborted, "Directory upload cancelled by user.").ConfigureAwait(false);
+            await transferCts.CancelAsync().ConfigureAwait(false);
+            await AwaitReceiveCleanupAsync(receiveTask).ConfigureAwait(false);
+            return new TransferAttemptOutcome(
+                EmitCancelled(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, scan.TotalUncompressedBytes, Interlocked.Read(ref progressBytes), 0, startedTs),
+                false,
+                false);
+        }
+        catch (OperationCanceledException) when (remoteReset is not null)
+        {
+            progress.Complete(Interlocked.Read(ref progressBytes), succeeded: false);
+            var resetCode = string.IsNullOrWhiteSpace(remoteReset.Code) ? MirrorErrorCodes.TransferAborted : remoteReset.Code;
+            var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, resetCode, remoteReset.Reason, startedTs);
+            return new TransferAttemptOutcome(exitCode, IsRevocationOrAuthError(resetCode), false);
+        }
+        catch (TimeoutException ex)
+        {
+            progress.Complete(Interlocked.Read(ref progressBytes), succeeded: false);
+            await TrySendBestEffortResetAsync(sender, channel, MirrorErrorCodes.TransferTimeout, ex.Message).ConfigureAwait(false);
+            var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.TransferTimeout, ex.Message, startedTs);
+            return new TransferAttemptOutcome(exitCode, false, false);
+        }
+        catch (Exception ex)
+        {
+            progress.Complete(Interlocked.Read(ref progressBytes), succeeded: false);
+            var errCode = ex is MirrorProtocolException mpe ? mpe.ErrorCode : MirrorErrorCodes.TunnelDisconnected;
+            var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, errCode, ex.Message, startedTs);
+            return new TransferAttemptOutcome(exitCode, false, false);
+        }
+    }
+
+    private async Task<TransferAttemptOutcome> RunSingleFileGzipUploadTransferAsync(
+        MirrorFileTransferOptions options,
+        ICommandContext context,
+        MirrorWebSocketFrameChannel channel,
+        PrioritizedFrameSender sender,
+        string requestId,
+        string localFullPath,
+        string effectiveRemotePath,
+        long totalBytes,
+        long? mtimeUnixMs,
+        int chunkSize,
+        int windowBytes,
+        TimeSpan idleTimeout,
+        MirrorE2eeSession? e2eeSession,
+        bool jsonMode,
+        long startedTs,
+        CancellationToken cancellationToken)
+    {
+        using var progress = TransferProgressReporter.Create(
+            context.Streams,
+            options.ProgressMode,
+            MirrorProtocolConstants.FileDirectionUpload,
+            totalBytes,
+            resumedFrom: 0,
+            e2eeSession is not null,
+            entryType: MirrorProtocolConstants.FileEntryTypeFile,
+            fileCount: null,
+            compression: MirrorProtocolConstants.FileCompressionGzip);
+
+        var sendWindow = new StreamSendWindow(windowBytes);
+        using var transferCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        StreamResetPayload? remoteReset = null;
+        FileDonePayload? agentFinalDone = null;
+        Exception? receiveError = null;
+        var agentDoneTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var receiveTask = StartUploadControlReceiveLoop(
+            channel,
+            sendWindow,
+            transferCts,
+            reset => remoteReset = reset,
+            done => agentFinalDone = done,
+            err => receiveError = err,
+            agentDoneTcs);
+
+        long progressBytes = 0;
+        var e2eeOverhead = e2eeSession is not null ? MirrorProtocolConstants.E2eeFrameOverheadBytes : 0;
+        var maxPlaintext = Math.Max(1, chunkSize - e2eeOverhead);
+
+        try
+        {
+            var summary = await DirectoryArchiveStreamer
+                .StreamSingleFileGzipToChunksAsync(
+                    localFullPath,
+                    totalBytes,
+                    maxPlaintext,
+                    (chunk, isFin, ct) => SendClientChunkWithWindowAsync(sender, sendWindow, chunkSize, idleTimeout, e2eeSession, chunk, isFin, ct),
+                    uncompressed =>
+                    {
+                        Interlocked.Exchange(ref progressBytes, uncompressed);
+                        progress.Report(uncompressed);
+                    },
+                    transferCts.Token)
+                .ConfigureAwait(false);
+
+            await EnqueueDataWithIdleTimeoutAsync(
+                sender,
+                MirrorFrame.CreateJson(
+                    MirrorFrameType.FileDone,
+                    CallerStreamId,
+                    MirrorFrameFlags.None,
+                    new FileDonePayload
+                    {
+                        RequestId = requestId,
+                        Sha256 = summary.UncompressedSha256,
+                        BytesTransferred = totalBytes,
+                        TotalBytes = totalBytes,
+                        MtimeUnixMs = mtimeUnixMs,
+                        WireBytesTransferred = summary.WireBytes,
+                    }),
+                idleTimeout,
+                transferCts.Token).ConfigureAwait(false);
+
+            using var doneIdleCts = CancellationTokenSource.CreateLinkedTokenSource(transferCts.Token);
+            doneIdleCts.CancelAfter(idleTimeout);
+            try
+            {
+                await agentDoneTcs.Task.WaitAsync(doneIdleCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!transferCts.Token.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Timed out waiting for agent FILE_DONE confirmation after {idleTimeout.TotalSeconds:0}s.");
+            }
+
+            await transferCts.CancelAsync().ConfigureAwait(false);
+            await receiveTask.ConfigureAwait(false);
+
+            if (remoteReset is not null)
+            {
+                progress.Complete(Interlocked.Read(ref progressBytes), succeeded: false);
+                var resetCode = string.IsNullOrWhiteSpace(remoteReset.Code) ? MirrorErrorCodes.TransferAborted : remoteReset.Code;
+                var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, resetCode, remoteReset.Reason, startedTs);
+                return new TransferAttemptOutcome(exitCode, IsRevocationOrAuthError(resetCode), false);
+            }
+
+            if (agentFinalDone is null)
+            {
+                progress.Complete(Interlocked.Read(ref progressBytes), succeeded: false);
+                var msg = receiveError is not null
+                    ? $"Upload interrupted before commit confirmation: {receiveError.Message}"
+                    : "Connection closed before receiving agent FILE_DONE confirmation.";
+                var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.TunnelDisconnected, msg, startedTs);
+                return new TransferAttemptOutcome(exitCode, false, false);
+            }
+
+            progress.Complete(totalBytes, succeeded: true);
+            var committedRemote = string.IsNullOrWhiteSpace(agentFinalDone.RemotePath) ? effectiveRemotePath : agentFinalDone.RemotePath;
+            await channel.CloseGracefullyAsync(WebSocketCloseStatus.NormalClosure, "upload complete", CancellationToken.None).ConfigureAwait(false);
+            return new TransferAttemptOutcome(
+                EmitSuccess(
+                    context,
+                    jsonMode,
+                    options,
+                    requestId,
+                    localFullPath,
+                    committedRemote,
+                    totalBytes,
+                    totalBytes,
+                    resumedFrom: 0,
+                    summary.UncompressedSha256,
+                    e2eeSession is not null,
+                    startedTs,
+                    entryType: MirrorProtocolConstants.FileEntryTypeFile,
+                    compression: MirrorProtocolConstants.FileCompressionGzip,
+                    filesTransferred: null,
+                    wireBytesTransferred: summary.WireBytes),
+                false,
+                false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            progress.Complete(Interlocked.Read(ref progressBytes), succeeded: false);
+            sendWindow.Abort();
+            await TrySendBestEffortResetAsync(sender, channel, MirrorErrorCodes.TransferAborted, "Upload cancelled by user.").ConfigureAwait(false);
+            await transferCts.CancelAsync().ConfigureAwait(false);
+            await AwaitReceiveCleanupAsync(receiveTask).ConfigureAwait(false);
+            return new TransferAttemptOutcome(
+                EmitCancelled(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, totalBytes, Interlocked.Read(ref progressBytes), 0, startedTs),
+                false,
+                false);
+        }
+        catch (OperationCanceledException) when (remoteReset is not null)
+        {
+            progress.Complete(Interlocked.Read(ref progressBytes), succeeded: false);
+            var resetCode = string.IsNullOrWhiteSpace(remoteReset.Code) ? MirrorErrorCodes.TransferAborted : remoteReset.Code;
+            var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, resetCode, remoteReset.Reason, startedTs);
+            return new TransferAttemptOutcome(exitCode, IsRevocationOrAuthError(resetCode), false);
+        }
+        catch (TimeoutException ex)
+        {
+            progress.Complete(Interlocked.Read(ref progressBytes), succeeded: false);
+            await TrySendBestEffortResetAsync(sender, channel, MirrorErrorCodes.TransferTimeout, ex.Message).ConfigureAwait(false);
+            var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.TransferTimeout, ex.Message, startedTs);
+            return new TransferAttemptOutcome(exitCode, false, false);
+        }
+        catch (Exception ex)
+        {
+            progress.Complete(Interlocked.Read(ref progressBytes), succeeded: false);
+            var errCode = ex is MirrorProtocolException mpe ? mpe.ErrorCode : MirrorErrorCodes.TunnelDisconnected;
+            var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, errCode, ex.Message, startedTs);
+            return new TransferAttemptOutcome(exitCode, false, false);
+        }
+    }
+
+    private async Task<TransferAttemptOutcome> RunDirectoryDownloadTransferAsync(
+        MirrorFileTransferOptions options,
+        ICommandContext context,
+        MirrorWebSocketFrameChannel channel,
+        PrioritizedFrameSender sender,
+        string requestId,
+        string localFullPath,
+        string effectiveRemotePath,
+        FileReadyPayload ready,
+        bool useGzip,
+        int windowBytes,
+        TimeSpan idleTimeout,
+        MirrorE2eeSession? e2eeSession,
+        bool jsonMode,
+        long startedTs,
+        CancellationToken cancellationToken)
+    {
+        var compression = useGzip ? MirrorProtocolConstants.FileCompressionGzip : MirrorProtocolConstants.FileCompressionNone;
+        var expectedUncompressedBytes = Math.Max(0L, ready.TotalUncompressedBytes ?? 0L);
+
+        if (expectedUncompressedBytes > 0)
+        {
+            var freeSpaceProvider = options.FreeSpaceProvider ?? FileTransferHelpers.TryGetAvailableFreeSpace;
+            var freeBytes = freeSpaceProvider(Path.GetDirectoryName(localFullPath) ?? localFullPath);
+            if (freeBytes is not null && freeBytes.Value < expectedUncompressedBytes)
+            {
+                await TrySendBestEffortResetAsync(sender, channel, MirrorErrorCodes.InsufficientSpace, $"Insufficient local disk space: need {expectedUncompressedBytes} bytes, available {freeBytes.Value} bytes.").ConfigureAwait(false);
+                var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.InsufficientSpace, $"Insufficient local disk space: need {expectedUncompressedBytes} bytes, available {freeBytes.Value} bytes.", startedTs);
+                return new TransferAttemptOutcome(exitCode, false, false);
+            }
+        }
+
+        using var progress = TransferProgressReporter.Create(
+            context.Streams,
+            options.ProgressMode,
+            MirrorProtocolConstants.FileDirectionDownload,
+            expectedUncompressedBytes,
+            resumedFrom: 0,
+            e2eeSession is not null,
+            entryType: MirrorProtocolConstants.FileEntryTypeDirectory,
+            fileCount: ready.FileCount,
+            compression: compression);
+
+        using var extractCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var bridge = DirectoryArchiveStreamer.CreateBridge();
+        long extractedBytesProgress = 0;
+
+        var extractTask = Task.Run(async () =>
+        {
+            try
+            {
+                await using var readStream = bridge.CreateReadStream(extractCts.Token);
+                return await DirectoryArchiveStreamer
+                    .ExtractDirectoryFromStreamAsync(
+                        readStream,
+                        localFullPath,
+                        useGzip,
+                        options.Overwrite,
+                        maxTotalBytes: null,
+                        (bytes, files) =>
+                        {
+                            Interlocked.Exchange(ref extractedBytesProgress, bytes);
+                            progress.Report(bytes, filesCompleted: files);
+                        },
+                        extractCts.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                bridge.FailReader(ex);
+                throw;
+            }
+        }, CancellationToken.None);
+
+        var receiveWindow = new StreamReceiveWindow(Math.Max(1, windowBytes / 2));
+        long wireBytesReceived = 0;
+
+        try
+        {
+            var receivedFinChunk = false;
+            while (!receivedFinChunk)
+            {
+                var maybeFrame = await ReceiveWithIdleTimeoutAsync(channel, idleTimeout, extractCts.Token).ConfigureAwait(false);
+                if (maybeFrame is null)
+                {
+                    bridge.CompleteWriter(new IOException("Connection closed before directory download completed."));
+                    await extractCts.CancelAsync().ConfigureAwait(false);
+                    await AwaitIgnoringErrorAsync(extractTask).ConfigureAwait(false);
+                    progress.Complete(Interlocked.Read(ref extractedBytesProgress), succeeded: false);
+                    var code = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.TunnelDisconnected, "Connection closed before directory download finished.", startedTs);
+                    return new TransferAttemptOutcome(code, false, false);
+                }
+
+                var frame = maybeFrame.Value;
+                if (frame.Type == MirrorFrameType.StreamReset)
+                {
+                    bridge.CompleteWriter(new OperationCanceledException("Download reset by peer."));
+                    await extractCts.CancelAsync().ConfigureAwait(false);
+                    await AwaitIgnoringErrorAsync(extractTask).ConfigureAwait(false);
+                    progress.Complete(Interlocked.Read(ref extractedBytesProgress), succeeded: false);
+                    var reset = frame.Payload.IsEmpty
+                        ? new StreamResetPayload { Code = MirrorErrorCodes.TransferAborted, Reason = "Download reset by peer." }
+                        : frame.DecodeJsonPayload<StreamResetPayload>();
+                    var resetCode = string.IsNullOrWhiteSpace(reset.Code) ? MirrorErrorCodes.TransferAborted : reset.Code;
+                    var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, resetCode, reset.Reason, startedTs);
+                    return new TransferAttemptOutcome(exitCode, IsRevocationOrAuthError(resetCode), false);
+                }
+
+                if (frame.Type != MirrorFrameType.FileChunk)
+                {
+                    bridge.CompleteWriter(new MirrorProtocolException(MirrorErrorCodes.InvalidRequest, $"Expected FILE_CHUNK, received {frame.Type}."));
+                    await extractCts.CancelAsync().ConfigureAwait(false);
+                    await AwaitIgnoringErrorAsync(extractTask).ConfigureAwait(false);
+                    progress.Complete(Interlocked.Read(ref extractedBytesProgress), succeeded: false);
+                    var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.InvalidRequest, $"Expected FILE_CHUNK during directory download, received {frame.Type}.", startedTs);
+                    return new TransferAttemptOutcome(exitCode, false, false);
+                }
+
+                ReadOnlyMemory<byte> plaintext;
+                if (e2eeSession is not null)
+                {
+                    try
+                    {
+                        plaintext = e2eeSession.DecryptFrame(frame);
+                    }
+                    catch (MirrorProtocolException ex)
+                    {
+                        bridge.CompleteWriter(ex);
+                        await extractCts.CancelAsync().ConfigureAwait(false);
+                        await AwaitIgnoringErrorAsync(extractTask).ConfigureAwait(false);
+                        progress.Complete(Interlocked.Read(ref extractedBytesProgress), succeeded: false);
+                        await TrySendBestEffortResetAsync(sender, channel, MirrorErrorCodes.E2eeHandshakeFailed, ex.Message).ConfigureAwait(false);
+                        var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.E2eeHandshakeFailed, ex.Message, startedTs);
+                        return new TransferAttemptOutcome(exitCode, false, false);
+                    }
+                }
+                else
+                {
+                    plaintext = frame.Payload;
+                }
+
+                if (!plaintext.IsEmpty)
+                {
+                    wireBytesReceived += plaintext.Length;
+                    await bridge.WriteChunkAsync(plaintext.ToArray(), extractCts.Token).ConfigureAwait(false);
+                }
+
+                var delta = receiveWindow.RecordConsumed(frame.Payload.Length);
+                if (delta > 0)
+                {
+                    sender.TryEnqueueControl(MirrorFrame.CreateJson(
+                        MirrorFrameType.StreamWindow,
+                        CallerStreamId,
+                        MirrorFrameFlags.None,
+                        new StreamWindowPayload { DeltaBytes = delta }));
+                }
+
+                if (frame.IsFin)
+                {
+                    receivedFinChunk = true;
+                }
+            }
+
+            bridge.CompleteWriter();
+            var extractSummary = await extractTask.ConfigureAwait(false);
+
+            var maybeDone = await ReceiveWithIdleTimeoutAsync(channel, idleTimeout, cancellationToken).ConfigureAwait(false);
+            if (maybeDone is null)
+            {
+                progress.Complete(extractSummary.ExtractedFileBytes, succeeded: false);
+                var code = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.TunnelDisconnected, "Connection closed before receiving FILE_DONE summary.", startedTs);
+                return new TransferAttemptOutcome(code, false, false);
+            }
+
+            if (maybeDone.Value.Type == MirrorFrameType.StreamReset)
+            {
+                progress.Complete(extractSummary.ExtractedFileBytes, succeeded: false);
+                var reset = maybeDone.Value.Payload.IsEmpty
+                    ? new StreamResetPayload { Code = MirrorErrorCodes.TransferAborted, Reason = "Download reset before completion." }
+                    : maybeDone.Value.DecodeJsonPayload<StreamResetPayload>();
+                var resetCode = string.IsNullOrWhiteSpace(reset.Code) ? MirrorErrorCodes.TransferAborted : reset.Code;
+                var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, resetCode, reset.Reason, startedTs);
+                return new TransferAttemptOutcome(exitCode, IsRevocationOrAuthError(resetCode), false);
+            }
+
+            if (maybeDone.Value.Type != MirrorFrameType.FileDone)
+            {
+                progress.Complete(extractSummary.ExtractedFileBytes, succeeded: false);
+                var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.InvalidRequest, $"Expected FILE_DONE after final FILE_CHUNK, received {maybeDone.Value.Type}.", startedTs);
+                return new TransferAttemptOutcome(exitCode, false, false);
+            }
+
+            var agentDone = maybeDone.Value.DecodeJsonPayload<FileDonePayload>();
+            if (!string.Equals(extractSummary.UncompressedTarSha256, agentDone.Sha256?.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                progress.Complete(extractSummary.ExtractedFileBytes, succeeded: false);
+                var exitCode = EmitFailure(
+                    context,
+                    jsonMode,
+                    options,
+                    requestId,
+                    localFullPath,
+                    effectiveRemotePath,
+                    MirrorErrorCodes.ChecksumMismatch,
+                    $"Downloaded directory archive SHA-256 mismatch (expected {agentDone.Sha256}, actual {extractSummary.UncompressedTarSha256}).",
+                    startedTs);
+                return new TransferAttemptOutcome(exitCode, false, false);
+            }
+
+            progress.Complete(extractSummary.ExtractedFileBytes, succeeded: true, filesCompleted: extractSummary.FilesTransferred);
+            await channel.CloseGracefullyAsync(WebSocketCloseStatus.NormalClosure, "directory download complete", CancellationToken.None).ConfigureAwait(false);
+            return new TransferAttemptOutcome(
+                EmitSuccess(
+                    context,
+                    jsonMode,
+                    options,
+                    requestId,
+                    localFullPath,
+                    effectiveRemotePath,
+                    extractSummary.UncompressedTarBytes,
+                    extractSummary.UncompressedTarBytes,
+                    resumedFrom: 0,
+                    extractSummary.UncompressedTarSha256,
+                    e2eeSession is not null,
+                    startedTs,
+                    entryType: MirrorProtocolConstants.FileEntryTypeDirectory,
+                    compression: compression,
+                    filesTransferred: extractSummary.FilesTransferred,
+                    wireBytesTransferred: wireBytesReceived),
+                false,
+                false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            bridge.CompleteWriter();
+            await extractCts.CancelAsync().ConfigureAwait(false);
+            await AwaitIgnoringErrorAsync(extractTask).ConfigureAwait(false);
+            progress.Complete(Interlocked.Read(ref extractedBytesProgress), succeeded: false);
+            await TrySendBestEffortResetAsync(sender, channel, MirrorErrorCodes.TransferAborted, "Directory download cancelled by user.").ConfigureAwait(false);
+            return new TransferAttemptOutcome(
+                EmitCancelled(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, expectedUncompressedBytes, Interlocked.Read(ref extractedBytesProgress), 0, startedTs),
+                false,
+                false);
+        }
+        catch (TimeoutException ex)
+        {
+            bridge.CompleteWriter(ex);
+            await extractCts.CancelAsync().ConfigureAwait(false);
+            await AwaitIgnoringErrorAsync(extractTask).ConfigureAwait(false);
+            progress.Complete(Interlocked.Read(ref extractedBytesProgress), succeeded: false);
+            await TrySendBestEffortResetAsync(sender, channel, MirrorErrorCodes.TransferTimeout, ex.Message).ConfigureAwait(false);
+            var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.TransferTimeout, ex.Message, startedTs);
+            return new TransferAttemptOutcome(exitCode, false, false);
+        }
+        catch (MirrorProtocolException ex)
+        {
+            bridge.CompleteWriter(ex);
+            await extractCts.CancelAsync().ConfigureAwait(false);
+            await AwaitIgnoringErrorAsync(extractTask).ConfigureAwait(false);
+            progress.Complete(Interlocked.Read(ref extractedBytesProgress), succeeded: false);
+            await TrySendBestEffortResetAsync(sender, channel, ex.ErrorCode, ex.Message).ConfigureAwait(false);
+            var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, ex.ErrorCode, ex.Message, startedTs);
+            return new TransferAttemptOutcome(exitCode, false, false);
+        }
+        catch (Exception ex)
+        {
+            bridge.CompleteWriter(ex);
+            await extractCts.CancelAsync().ConfigureAwait(false);
+            await AwaitIgnoringErrorAsync(extractTask).ConfigureAwait(false);
+            progress.Complete(Interlocked.Read(ref extractedBytesProgress), succeeded: false);
+            var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.TunnelDisconnected, ex.Message, startedTs);
+            return new TransferAttemptOutcome(exitCode, false, false);
+        }
+    }
+
+    private async Task<TransferAttemptOutcome> RunSingleFileGzipDownloadTransferAsync(
+        MirrorFileTransferOptions options,
+        ICommandContext context,
+        MirrorWebSocketFrameChannel channel,
+        PrioritizedFrameSender sender,
+        string requestId,
+        string localFullPath,
+        string localPartPath,
+        string effectiveRemotePath,
+        FileReadyPayload ready,
+        int windowBytes,
+        TimeSpan idleTimeout,
+        MirrorE2eeSession? e2eeSession,
+        bool jsonMode,
+        long startedTs,
+        CancellationToken cancellationToken)
+    {
+        var totalBytes = Math.Max(0L, ready.FileSize);
+
+        var parentDir = Path.GetDirectoryName(localFullPath);
+        if (!string.IsNullOrEmpty(parentDir))
+        {
+            Directory.CreateDirectory(parentDir);
+        }
+
+        var freeSpaceProvider = options.FreeSpaceProvider ?? FileTransferHelpers.TryGetAvailableFreeSpace;
+        var freeBytes = freeSpaceProvider(parentDir ?? localFullPath);
+        if (freeBytes is not null && freeBytes.Value < totalBytes)
+        {
+            await TrySendBestEffortResetAsync(sender, channel, MirrorErrorCodes.InsufficientSpace, $"Insufficient local disk space: need {totalBytes} bytes, available {freeBytes.Value} bytes.").ConfigureAwait(false);
+            var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.InsufficientSpace, $"Insufficient local disk space: need {totalBytes} bytes, available {freeBytes.Value} bytes.", startedTs);
+            return new TransferAttemptOutcome(exitCode, false, false);
+        }
+
+        using var progress = TransferProgressReporter.Create(
+            context.Streams,
+            options.ProgressMode,
+            MirrorProtocolConstants.FileDirectionDownload,
+            totalBytes,
+            resumedFrom: 0,
+            e2eeSession is not null,
+            entryType: MirrorProtocolConstants.FileEntryTypeFile,
+            fileCount: null,
+            compression: MirrorProtocolConstants.FileCompressionGzip);
+
+        using var decompressCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var bridge = DirectoryArchiveStreamer.CreateBridge();
+        long decompressedProgress = 0;
+        var committed = false;
+
+        var decompressTask = Task.Run(async () =>
+        {
+            try
+            {
+                await using var readStream = bridge.CreateReadStream(decompressCts.Token);
+                return await DirectoryArchiveStreamer
+                    .DecompressSingleFileFromStreamAsync(
+                        readStream,
+                        localPartPath,
+                        totalBytes,
+                        bytes =>
+                        {
+                            Interlocked.Exchange(ref decompressedProgress, bytes);
+                            progress.Report(bytes);
+                        },
+                        decompressCts.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                bridge.FailReader(ex);
+                throw;
+            }
+        }, CancellationToken.None);
+
+        var receiveWindow = new StreamReceiveWindow(Math.Max(1, windowBytes / 2));
+        long wireBytesReceived = 0;
+
+        try
+        {
+            var receivedFinChunk = false;
+            while (!receivedFinChunk)
+            {
+                var maybeFrame = await ReceiveWithIdleTimeoutAsync(channel, idleTimeout, decompressCts.Token).ConfigureAwait(false);
+                if (maybeFrame is null)
+                {
+                    bridge.CompleteWriter(new IOException("Connection closed before compressed download finished."));
+                    await decompressCts.CancelAsync().ConfigureAwait(false);
+                    await AwaitIgnoringErrorAsync(decompressTask).ConfigureAwait(false);
+                    progress.Complete(Interlocked.Read(ref decompressedProgress), succeeded: false);
+                    var code = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.TunnelDisconnected, "Connection closed before download finished.", startedTs);
+                    return new TransferAttemptOutcome(code, false, false);
+                }
+
+                var frame = maybeFrame.Value;
+                if (frame.Type == MirrorFrameType.StreamReset)
+                {
+                    bridge.CompleteWriter(new OperationCanceledException("Download reset by peer."));
+                    await decompressCts.CancelAsync().ConfigureAwait(false);
+                    await AwaitIgnoringErrorAsync(decompressTask).ConfigureAwait(false);
+                    progress.Complete(Interlocked.Read(ref decompressedProgress), succeeded: false);
+                    var reset = frame.Payload.IsEmpty
+                        ? new StreamResetPayload { Code = MirrorErrorCodes.TransferAborted, Reason = "Download reset by peer." }
+                        : frame.DecodeJsonPayload<StreamResetPayload>();
+                    var resetCode = string.IsNullOrWhiteSpace(reset.Code) ? MirrorErrorCodes.TransferAborted : reset.Code;
+                    var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, resetCode, reset.Reason, startedTs);
+                    return new TransferAttemptOutcome(exitCode, IsRevocationOrAuthError(resetCode), false);
+                }
+
+                if (frame.Type != MirrorFrameType.FileChunk)
+                {
+                    bridge.CompleteWriter(new MirrorProtocolException(MirrorErrorCodes.InvalidRequest, $"Expected FILE_CHUNK, received {frame.Type}."));
+                    await decompressCts.CancelAsync().ConfigureAwait(false);
+                    await AwaitIgnoringErrorAsync(decompressTask).ConfigureAwait(false);
+                    progress.Complete(Interlocked.Read(ref decompressedProgress), succeeded: false);
+                    var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.InvalidRequest, $"Expected FILE_CHUNK during download, received {frame.Type}.", startedTs);
+                    return new TransferAttemptOutcome(exitCode, false, false);
+                }
+
+                ReadOnlyMemory<byte> plaintext;
+                if (e2eeSession is not null)
+                {
+                    try
+                    {
+                        plaintext = e2eeSession.DecryptFrame(frame);
+                    }
+                    catch (MirrorProtocolException ex)
+                    {
+                        bridge.CompleteWriter(ex);
+                        await decompressCts.CancelAsync().ConfigureAwait(false);
+                        await AwaitIgnoringErrorAsync(decompressTask).ConfigureAwait(false);
+                        progress.Complete(Interlocked.Read(ref decompressedProgress), succeeded: false);
+                        await TrySendBestEffortResetAsync(sender, channel, MirrorErrorCodes.E2eeHandshakeFailed, ex.Message).ConfigureAwait(false);
+                        var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.E2eeHandshakeFailed, ex.Message, startedTs);
+                        return new TransferAttemptOutcome(exitCode, false, false);
+                    }
+                }
+                else
+                {
+                    plaintext = frame.Payload;
+                }
+
+                if (!plaintext.IsEmpty)
+                {
+                    wireBytesReceived += plaintext.Length;
+                    await bridge.WriteChunkAsync(plaintext.ToArray(), decompressCts.Token).ConfigureAwait(false);
+                }
+
+                var delta = receiveWindow.RecordConsumed(frame.Payload.Length);
+                if (delta > 0)
+                {
+                    sender.TryEnqueueControl(MirrorFrame.CreateJson(
+                        MirrorFrameType.StreamWindow,
+                        CallerStreamId,
+                        MirrorFrameFlags.None,
+                        new StreamWindowPayload { DeltaBytes = delta }));
+                }
+
+                if (frame.IsFin)
+                {
+                    receivedFinChunk = true;
+                }
+            }
+
+            bridge.CompleteWriter();
+            var decompressed = await decompressTask.ConfigureAwait(false);
+
+            var maybeDone = await ReceiveWithIdleTimeoutAsync(channel, idleTimeout, cancellationToken).ConfigureAwait(false);
+            if (maybeDone is null)
+            {
+                progress.Complete(decompressed.UncompressedBytes, succeeded: false);
+                var code = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.TunnelDisconnected, "Connection closed before receiving FILE_DONE summary.", startedTs);
+                return new TransferAttemptOutcome(code, false, false);
+            }
+
+            if (maybeDone.Value.Type == MirrorFrameType.StreamReset)
+            {
+                progress.Complete(decompressed.UncompressedBytes, succeeded: false);
+                var reset = maybeDone.Value.Payload.IsEmpty
+                    ? new StreamResetPayload { Code = MirrorErrorCodes.TransferAborted, Reason = "Download reset before completion." }
+                    : maybeDone.Value.DecodeJsonPayload<StreamResetPayload>();
+                var resetCode = string.IsNullOrWhiteSpace(reset.Code) ? MirrorErrorCodes.TransferAborted : reset.Code;
+                var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, resetCode, reset.Reason, startedTs);
+                return new TransferAttemptOutcome(exitCode, IsRevocationOrAuthError(resetCode), false);
+            }
+
+            if (maybeDone.Value.Type != MirrorFrameType.FileDone)
+            {
+                progress.Complete(decompressed.UncompressedBytes, succeeded: false);
+                var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.InvalidRequest, $"Expected FILE_DONE after final FILE_CHUNK, received {maybeDone.Value.Type}.", startedTs);
+                return new TransferAttemptOutcome(exitCode, false, false);
+            }
+
+            var agentDone = maybeDone.Value.DecodeJsonPayload<FileDonePayload>();
+            if (decompressed.UncompressedBytes != totalBytes ||
+                agentDone.TotalBytes != totalBytes ||
+                !string.Equals(decompressed.UncompressedSha256, agentDone.Sha256?.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                progress.Complete(decompressed.UncompressedBytes, succeeded: false);
+                var exitCode = EmitFailure(
+                    context,
+                    jsonMode,
+                    options,
+                    requestId,
+                    localFullPath,
+                    effectiveRemotePath,
+                    MirrorErrorCodes.ChecksumMismatch,
+                    $"Downloaded gzip file SHA-256 mismatch (expected {totalBytes}B/{agentDone.Sha256}, actual {decompressed.UncompressedBytes}B/{decompressed.UncompressedSha256}). Target file was not modified.",
+                    startedTs);
+                return new TransferAttemptOutcome(exitCode, false, false);
+            }
+
+            if (!FileTransferHelpers.TryCommitPartAtomically(localPartPath, localFullPath, options.Overwrite))
+            {
+                progress.Complete(decompressed.UncompressedBytes, succeeded: false);
+                var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.FileExists, $"Local file '{localFullPath}' already exists. Pass --overwrite to replace it.", startedTs);
+                return new TransferAttemptOutcome(exitCode, false, false);
+            }
+
+            committed = true;
+            FileTransferHelpers.ApplyMtimeBestEffort(localFullPath, agentDone.MtimeUnixMs ?? ready.MtimeUnixMs);
+            progress.Complete(totalBytes, succeeded: true);
+            await channel.CloseGracefullyAsync(WebSocketCloseStatus.NormalClosure, "download complete", CancellationToken.None).ConfigureAwait(false);
+            return new TransferAttemptOutcome(
+                EmitSuccess(
+                    context,
+                    jsonMode,
+                    options,
+                    requestId,
+                    localFullPath,
+                    effectiveRemotePath,
+                    totalBytes,
+                    totalBytes,
+                    resumedFrom: 0,
+                    decompressed.UncompressedSha256,
+                    e2eeSession is not null,
+                    startedTs,
+                    entryType: MirrorProtocolConstants.FileEntryTypeFile,
+                    compression: MirrorProtocolConstants.FileCompressionGzip,
+                    filesTransferred: null,
+                    wireBytesTransferred: wireBytesReceived),
+                false,
+                false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            bridge.CompleteWriter();
+            await decompressCts.CancelAsync().ConfigureAwait(false);
+            await AwaitIgnoringErrorAsync(decompressTask).ConfigureAwait(false);
+            progress.Complete(Interlocked.Read(ref decompressedProgress), succeeded: false);
+            await TrySendBestEffortResetAsync(sender, channel, MirrorErrorCodes.TransferAborted, "Download cancelled by user.").ConfigureAwait(false);
+            return new TransferAttemptOutcome(
+                EmitCancelled(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, totalBytes, Interlocked.Read(ref decompressedProgress), 0, startedTs),
+                false,
+                false);
+        }
+        catch (TimeoutException ex)
+        {
+            bridge.CompleteWriter(ex);
+            await decompressCts.CancelAsync().ConfigureAwait(false);
+            await AwaitIgnoringErrorAsync(decompressTask).ConfigureAwait(false);
+            progress.Complete(Interlocked.Read(ref decompressedProgress), succeeded: false);
+            await TrySendBestEffortResetAsync(sender, channel, MirrorErrorCodes.TransferTimeout, ex.Message).ConfigureAwait(false);
+            var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.TransferTimeout, ex.Message, startedTs);
+            return new TransferAttemptOutcome(exitCode, false, false);
+        }
+        catch (MirrorProtocolException ex)
+        {
+            bridge.CompleteWriter(ex);
+            await decompressCts.CancelAsync().ConfigureAwait(false);
+            await AwaitIgnoringErrorAsync(decompressTask).ConfigureAwait(false);
+            progress.Complete(Interlocked.Read(ref decompressedProgress), succeeded: false);
+            await TrySendBestEffortResetAsync(sender, channel, ex.ErrorCode, ex.Message).ConfigureAwait(false);
+            var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, ex.ErrorCode, ex.Message, startedTs);
+            return new TransferAttemptOutcome(exitCode, false, false);
+        }
+        catch (Exception ex)
+        {
+            bridge.CompleteWriter(ex);
+            await decompressCts.CancelAsync().ConfigureAwait(false);
+            await AwaitIgnoringErrorAsync(decompressTask).ConfigureAwait(false);
+            progress.Complete(Interlocked.Read(ref decompressedProgress), succeeded: false);
+            var exitCode = EmitFailure(context, jsonMode, options, requestId, localFullPath, effectiveRemotePath, MirrorErrorCodes.TunnelDisconnected, ex.Message, startedTs);
+            return new TransferAttemptOutcome(exitCode, false, false);
+        }
+        finally
+        {
+            if (!committed)
+            {
+                TryDeleteFileBestEffort(localPartPath);
+            }
+        }
+    }
+
+    private static Task StartUploadControlReceiveLoop(
+        MirrorWebSocketFrameChannel channel,
+        StreamSendWindow sendWindow,
+        CancellationTokenSource transferCts,
+        Action<StreamResetPayload> onReset,
+        Action<FileDonePayload> onDone,
+        Action<Exception> onError,
+        TaskCompletionSource<bool> agentDoneTcs)
+    {
+        return Task.Run(async () =>
+        {
+            try
+            {
+                while (!transferCts.Token.IsCancellationRequested)
+                {
+                    var frame = await channel.ReceiveFrameAsync(transferCts.Token).ConfigureAwait(false);
+                    if (frame is null)
+                    {
+                        break;
+                    }
+
+                    if (frame.Value.Type == MirrorFrameType.StreamWindow)
+                    {
+                        var win = frame.Value.DecodeJsonPayload<StreamWindowPayload>();
+                        sendWindow.AddCredit(win.DeltaBytes);
+                    }
+                    else if (frame.Value.Type == MirrorFrameType.StreamReset)
+                    {
+                        var reset = frame.Value.Payload.IsEmpty
+                            ? new StreamResetPayload { Code = MirrorErrorCodes.TransferAborted, Reason = "Upload reset by peer." }
+                            : frame.Value.DecodeJsonPayload<StreamResetPayload>();
+                        onReset(reset);
+                        sendWindow.Abort();
+                        await transferCts.CancelAsync().ConfigureAwait(false);
+                        agentDoneTcs.TrySetResult(false);
+                        break;
+                    }
+                    else if (frame.Value.Type == MirrorFrameType.FileDone)
+                    {
+                        onDone(frame.Value.DecodeJsonPayload<FileDonePayload>());
+                        agentDoneTcs.TrySetResult(true);
+                        break;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected on completion/cancel.
+            }
+            catch (Exception ex)
+            {
+                onError(ex);
+                sendWindow.Abort();
+            }
+            finally
+            {
+                agentDoneTcs.TrySetResult(false);
+            }
+        }, CancellationToken.None);
+    }
+
+    private static async ValueTask SendClientChunkWithWindowAsync(
+        PrioritizedFrameSender sender,
+        StreamSendWindow sendWindow,
+        int chunkSize,
+        TimeSpan idleTimeout,
+        MirrorE2eeSession? e2eeSession,
+        ReadOnlyMemory<byte> chunk,
+        bool isFin,
+        CancellationToken cancellationToken)
+    {
+        var e2eeOverhead = e2eeSession is not null ? MirrorProtocolConstants.E2eeFrameOverheadBytes : 0;
+
+        if (chunk.IsEmpty)
+        {
+            if (!isFin)
+            {
+                return;
+            }
+
+            if (e2eeSession is not null)
+            {
+                await AcquireSendWindowWithIdleTimeoutAsync(sendWindow, idleTimeout, e2eeOverhead, e2eeOverhead, cancellationToken).ConfigureAwait(false);
+                var emptyFin = e2eeSession.EncryptFrame(MirrorFrameType.FileChunk, CallerStreamId, ReadOnlySpan<byte>.Empty, fin: true);
+                await EnqueueDataWithIdleTimeoutAsync(sender, emptyFin, idleTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await EnqueueDataWithIdleTimeoutAsync(
+                    sender,
+                    MirrorFrame.CreateBinary(MirrorFrameType.FileChunk, CallerStreamId, ReadOnlyMemory<byte>.Empty, fin: true),
+                    idleTimeout,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        var offset = 0;
+        while (offset < chunk.Length)
+        {
+            var remaining = chunk.Length - offset;
+            var minWire = e2eeOverhead + 1;
+            var maxWire = Math.Min(chunkSize, remaining + e2eeOverhead);
+            var grantedWire = await AcquireSendWindowWithIdleTimeoutAsync(sendWindow, idleTimeout, minWire, maxWire, cancellationToken).ConfigureAwait(false);
+            var toSend = Math.Min(remaining, grantedWire - e2eeOverhead);
+            var slice = chunk.Slice(offset, toSend);
+            offset += toSend;
+            var frameIsFin = isFin && offset == chunk.Length;
+
+            MirrorFrame frame;
+            if (e2eeSession is not null)
+            {
+                frame = e2eeSession.EncryptFrame(MirrorFrameType.FileChunk, CallerStreamId, slice.Span, frameIsFin);
+            }
+            else
+            {
+                frame = MirrorFrame.CreateBinary(MirrorFrameType.FileChunk, CallerStreamId, slice.ToArray(), frameIsFin);
+            }
+
+            await EnqueueDataWithIdleTimeoutAsync(sender, frame, idleTimeout, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task AwaitReceiveCleanupAsync(Task receiveTask)
+    {
+        try
+        {
+            await receiveTask.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Best-effort cleanup.
+        }
+    }
+
+    private static async Task AwaitIgnoringErrorAsync(Task task)
+    {
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch
+        {
+            // Best-effort cleanup.
+        }
+    }
+
+    private static void TryDeleteFileBestEffort(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup.
         }
     }
 
@@ -1368,7 +2658,11 @@ public sealed class MirrorFileTransferRunner
         long resumedFrom,
         string sha256,
         bool e2ee,
-        long startedTs)
+        long startedTs,
+        string? entryType = null,
+        string? compression = null,
+        int? filesTransferred = null,
+        long? wireBytesTransferred = null)
     {
         var durationMs = ElapsedMs(startedTs);
         var avgBps = durationMs > 0 ? bytesTransferred * 1000.0 / durationMs : bytesTransferred;
@@ -1387,6 +2681,10 @@ public sealed class MirrorFileTransferRunner
                 BytesTransferred = bytesTransferred,
                 ResumedFrom = resumedFrom,
                 Sha256 = sha256,
+                EntryType = entryType,
+                Compression = compression,
+                FilesTransferred = filesTransferred,
+                WireBytesTransferred = wireBytesTransferred,
                 E2ee = e2ee,
                 DurationMs = durationMs,
                 AverageBytesPerSec = Math.Round(avgBps, 2),
@@ -1397,11 +2695,15 @@ public sealed class MirrorFileTransferRunner
             var arrow = options.Direction == MirrorProtocolConstants.FileDirectionUpload
                 ? $"{localFullPath} -> {options.TargetAgentId}:{remotePath}"
                 : $"{options.TargetAgentId}:{remotePath} -> {localFullPath}";
+            var filesTag = filesTransferred is not null ? $", {filesTransferred.Value} files" : string.Empty;
             var resumeTag = resumedFrom > 0 ? $", resumedFrom={FileTransferHelpers.FormatBytes(resumedFrom)}" : string.Empty;
+            var compressTag = string.Equals(compression, MirrorProtocolConstants.FileCompressionGzip, StringComparison.Ordinal) && wireBytesTransferred is not null
+                ? $", gzip wire={FileTransferHelpers.FormatBytes(wireBytesTransferred.Value)}"
+                : string.Empty;
             var e2eeTag = e2ee ? ", E2EE" : string.Empty;
             var shaPrefix = sha256.Length >= 16 ? sha256[..16] : sha256;
             context.Output.WriteResultLine(
-                $"{options.Direction} complete: {arrow} ({FileTransferHelpers.FormatBytes(totalBytes)}{resumeTag}, avg={FileTransferHelpers.FormatBytes(avgBps)}/s, sha256={shaPrefix}…{e2eeTag})");
+                $"{options.Direction} complete: {arrow} ({FileTransferHelpers.FormatBytes(totalBytes)}{filesTag}{resumeTag}{compressTag}, avg={FileTransferHelpers.FormatBytes(avgBps)}/s, sha256={shaPrefix}…{e2eeTag})");
         }
 
         return ExitCodes.Success;
