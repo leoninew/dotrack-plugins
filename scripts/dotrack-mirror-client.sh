@@ -8,7 +8,7 @@
 # Environment overrides:
 #   DOTRACK_TARGET       Target agent ID
 #   DOTRACK_JOIN_CODE    One-time join code XXXX-XXXX (leave empty for 6-digit manual approval)
-#   DOTRACK_RELAY_URL    Relay base URL (required if argument 3 is omitted)
+#   DOTRACK_RELAY_URL    Relay base URL (default: https://relay-legacy.example.com)
 #   DOTRACK_INSTALL_DIR  Install directory (default: ~/.local/bin)
 #   DOTRACK_INSTALL_URL  Custom installer .sh URL (default: official DotRack install.sh)
 #   DOTRACK_NO_PAIR=1    Save profile without pairing
@@ -16,25 +16,15 @@
 set -euo pipefail
 
 DEFAULT_INSTALL_URL='https://raw.githubusercontent.com/leoninew/dotrack/main/scripts/install.sh'
+DEFAULT_RELAY_URL='https://relay-legacy.example.com'
 INSTALL_URL="${DOTRACK_INSTALL_URL:-$DEFAULT_INSTALL_URL}"
 
 HOST_LABEL="$(hostname -s 2>/dev/null || hostname 2>/dev/null || printf 'unix-client')"
 TARGET_AGENT="${1:-${DOTRACK_TARGET:-}}"
 JOIN_CODE="${2:-${DOTRACK_JOIN_CODE:-}}"
-RELAY_URL="${3:-${DOTRACK_RELAY_URL:-}}"
+RELAY_URL="${3:-${DOTRACK_RELAY_URL:-$DEFAULT_RELAY_URL}}"
 INSTALL_DIR="${DOTRACK_INSTALL_DIR:-${HOME}/.local/bin}"
 OS_NAME="$(uname -s)"
-
-if [[ -z "$RELAY_URL" && "${DOTRACK_NO_PROMPT:-0}" != "1" && -t 0 ]]; then
-  printf 'Enter mirror-relay URL (e.g. https://relay.example.com): '
-  IFS= read -r RELAY_URL || true
-fi
-
-if [[ -z "$RELAY_URL" ]]; then
-  printf 'Error: relay URL is required. Pass argument 3 or set DOTRACK_RELAY_URL.\n' >&2
-  printf 'Usage: %s [targetAgentId] [joinCode] <relayUrl>\n' "$0" >&2
-  exit 2
-fi
 
 if [[ -z "$TARGET_AGENT" && "${DOTRACK_NO_PROMPT:-0}" != "1" && -t 0 ]]; then
   printf 'Enter target Agent ID (press Enter to configure relay only): '

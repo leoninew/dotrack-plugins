@@ -7,7 +7,7 @@
 #   bash scripts/dotrack-mirror-agent.sh [agentId] [relayUrl]
 # Environment overrides:
 #   DOTRACK_AGENT_ID     Override agent ID (default: hostname)
-#   DOTRACK_RELAY_URL    Relay base URL (required if argument 2 is omitted)
+#   DOTRACK_RELAY_URL    Relay base URL (default: https://relay-legacy.example.com)
 #   DOTRACK_INSTALL_DIR  Install directory (default: ~/.local/bin)
 #   DOTRACK_INSTALL_URL  Custom installer .sh URL (default: official DotRack install.sh)
 #   DOTRACK_WORKDIR      Optional default agent working directory
@@ -16,24 +16,14 @@
 set -euo pipefail
 
 DEFAULT_INSTALL_URL='https://raw.githubusercontent.com/leoninew/dotrack/main/scripts/install.sh'
+DEFAULT_RELAY_URL='https://relay-legacy.example.com'
 INSTALL_URL="${DOTRACK_INSTALL_URL:-$DEFAULT_INSTALL_URL}"
 
 HOST_LABEL="$(hostname -s 2>/dev/null || hostname 2>/dev/null || printf 'unix-agent')"
 AGENT_ID="${1:-${DOTRACK_AGENT_ID:-$HOST_LABEL}}"
-RELAY_URL="${2:-${DOTRACK_RELAY_URL:-}}"
+RELAY_URL="${2:-${DOTRACK_RELAY_URL:-$DEFAULT_RELAY_URL}}"
 INSTALL_DIR="${DOTRACK_INSTALL_DIR:-${HOME}/.local/bin}"
 OS_NAME="$(uname -s)"
-
-if [[ -z "$RELAY_URL" && "${DOTRACK_NO_PROMPT:-0}" != "1" && -t 0 ]]; then
-  printf 'Enter mirror-relay URL (e.g. https://relay.example.com): '
-  IFS= read -r RELAY_URL || true
-fi
-
-if [[ -z "$RELAY_URL" ]]; then
-  printf 'Error: relay URL is required. Pass argument 2 or set DOTRACK_RELAY_URL.\n' >&2
-  printf 'Usage: %s [agentId] <relayUrl>\n' "$0" >&2
-  exit 2
-fi
 
 printf '============================================================\n'
 printf ' DotRack Mirror Agent Bootstrap (%s)\n' "$OS_NAME"

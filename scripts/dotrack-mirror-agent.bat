@@ -9,7 +9,7 @@ rem Usage:
 rem   %~nx0 [agentId] [relayUrl]
 rem Environment overrides:
 rem   DOTRACK_AGENT_ID         Override agent ID (default: %COMPUTERNAME%)
-rem   DOTRACK_RELAY_URL        Relay base URL (required if argument 2 is omitted)
+rem   DOTRACK_RELAY_URL        Relay base URL (default: https://relay-legacy.example.com)
 rem   DOTRACK_INSTALL_DIR      Install directory (default: %LOCALAPPDATA%\Programs\DotRack\bin)
 rem   DOTRACK_INSTALL_URL      Custom installer .ps1 URL (default: official DotRack install.ps1)
 rem   DOTRACK_PS7_INSTALL_URL  Optional custom PS 7 bundle .ps1 URL
@@ -19,6 +19,7 @@ rem   DOTRACK_NO_START=1       Configure and probe relay without starting the fo
 rem   DOTRACK_NO_PROMPT=1      Disable interactive prompts (for non-interactive automation)
 
 set "DEFAULT_PS_URL=https://raw.githubusercontent.com/leoninew/dotrack/main/scripts/install.ps1"
+set "DEFAULT_RELAY_URL=https://relay-legacy.example.com"
 
 set "AGENT_ID=%~1"
 if "%AGENT_ID%"=="" set "AGENT_ID=%DOTRACK_AGENT_ID%"
@@ -26,16 +27,7 @@ if "%AGENT_ID%"=="" set "AGENT_ID=%COMPUTERNAME%"
 
 set "RELAY_URL=%~2"
 if "%RELAY_URL%"=="" set "RELAY_URL=%DOTRACK_RELAY_URL%"
-if "%RELAY_URL%"=="" (
-    if not "%DOTRACK_NO_PROMPT%"=="1" (
-        set /p "RELAY_URL=Enter mirror-relay URL (e.g. https://relay.example.com): "
-    )
-)
-if "%RELAY_URL%"=="" (
-    echo [ERROR] Relay URL is required. Pass argument 2 or set DOTRACK_RELAY_URL.
-    echo Usage: %~nx0 [agentId] ^<relayUrl^>
-    exit /b 2
-)
+if "%RELAY_URL%"=="" set "RELAY_URL=%DEFAULT_RELAY_URL%"
 
 set "INSTALL_DIR=%DOTRACK_INSTALL_DIR%"
 if "%INSTALL_DIR%"=="" set "INSTALL_DIR=%LOCALAPPDATA%\Programs\DotRack\bin"

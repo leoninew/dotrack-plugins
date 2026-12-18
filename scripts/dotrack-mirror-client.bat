@@ -10,7 +10,7 @@ rem   %~nx0 [targetAgentId] [joinCode] [relayUrl]
 rem Environment overrides:
 rem   DOTRACK_TARGET           Target agent ID
 rem   DOTRACK_JOIN_CODE        One-time join code XXXX-XXXX (leave empty for 6-digit manual approval)
-rem   DOTRACK_RELAY_URL        Relay base URL (required if argument 3 is omitted)
+rem   DOTRACK_RELAY_URL        Relay base URL (default: https://relay-legacy.example.com)
 rem   DOTRACK_INSTALL_DIR      Install directory (default: %LOCALAPPDATA%\Programs\DotRack\bin)
 rem   DOTRACK_INSTALL_URL      Custom installer .ps1 URL (default: official DotRack install.ps1)
 rem   DOTRACK_PS7_INSTALL_URL  Optional custom PS 7 bundle .ps1 URL
@@ -20,6 +20,7 @@ rem   DOTRACK_NO_PROMPT=1      Disable interactive prompts (for non-interactive 
 rem   DOTRACK_FORCE_PS51=1     Force Windows PowerShell 5.1 path
 
 set "DEFAULT_PS_URL=https://raw.githubusercontent.com/leoninew/dotrack/main/scripts/install.ps1"
+set "DEFAULT_RELAY_URL=https://relay-legacy.example.com"
 
 set "TARGET_AGENT=%~1"
 if "%TARGET_AGENT%"=="" set "TARGET_AGENT=%DOTRACK_TARGET%"
@@ -29,17 +30,7 @@ if "%JOIN_CODE%"=="" set "JOIN_CODE=%DOTRACK_JOIN_CODE%"
 
 set "RELAY_URL=%~3"
 if "%RELAY_URL%"=="" set "RELAY_URL=%DOTRACK_RELAY_URL%"
-
-if "%RELAY_URL%"=="" (
-    if not "%DOTRACK_NO_PROMPT%"=="1" (
-        set /p "RELAY_URL=Enter mirror-relay URL (e.g. https://relay.example.com): "
-    )
-)
-if "%RELAY_URL%"=="" (
-    echo [ERROR] Relay URL is required. Pass argument 3 or set DOTRACK_RELAY_URL.
-    echo Usage: %~nx0 [targetAgentId] [joinCode] ^<relayUrl^>
-    exit /b 2
-)
+if "%RELAY_URL%"=="" set "RELAY_URL=%DEFAULT_RELAY_URL%"
 
 if "%TARGET_AGENT%"=="" (
     if not "%DOTRACK_NO_PROMPT%"=="1" (
