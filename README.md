@@ -1,30 +1,31 @@
-# DotRack Plugins
+# Dotrack Plugins
 
-基于 [DotRack](https://github.com/leoninew/dotrack)（`v0.0.2` / `HostApiVersion 0.2`，双 LTS 目标 `net8.0` 与 `net10.0`）构建的官方多插件仓库，首批承载**命令行镜像（CLI Mirror）**插件（NuGet 包名 **`dotrack-mirror-plugin`**，顶层命令 `dotrack mirror`）：在环境 A 零配置运行 `dotrack mirror agent` 主动出站连接中继，以统一双端 Ed25519 设备身份贯穿隧道认证、中继只读 API 签名、零信任设备配对与即时撤销、受限白名单执行策略、节点能力发现、本地命令映射/垫片、防中继 MITM 的端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）以及后台异步任务管理。
+基于 [Dotrack](https://github.com/leoninew/dotrack)（`v0.0.2` / `HostApiVersion 0.2`，双 LTS 目标 `net8.0` 与 `net10.0`）构建的官方多插件仓库，首批承载**命令行镜像（CLI Mirror）**插件（NuGet 包名 **`dotrack-plugin-mirror`**，顶层命令 `dotrack mirror`）：在环境 A 零配置运行 `dotrack mirror agent` 主动出站连接中继，以统一双端 Ed25519 设备身份贯穿隧道认证、中继只读 API 签名、零信任设备配对与即时撤销、受限白名单执行策略、节点能力发现、本地命令映射/垫片、防中继 MITM 的端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）以及后台异步任务管理。
 
-本仓库采用多插件平级扩展结构，后续可在 `plugins/` 下继续承接其他 DotRack 官方插件。
+本仓库采用多插件平级扩展结构，后续可在 `plugins/` 下继续承接其他 Dotrack 官方插件。
 
 ## 仓库目录结构
 
 ```text
 dotrack-plugins/
-├── .github/workflows/                  # CI 与分渠道发布流水线（.nupkg 仅推 nuget.org，中继二进制仅发 GitHub Release）
+├── .github/workflows/                      # CI 与分渠道发布流水线（.nupkg 仅推 nuget.org，中继二进制仅发 GitHub Release）
 ├── docs/
-│   ├── guides/mirror-usage.md          # 完整使用、零信任设备认证、策略/E2EE/后台任务与运维指南
-│   └── intent|plan|task|verification/  # 分阶段 SpecFlow 文档与验收记录
+│   ├── guides/mirror-usage.md              # 完整使用、零信任设备认证、策略/E2EE/后台任务与运维指南
+│   └── intent|plan|task|verification/      # 分阶段 SpecFlow 文档与验收记录
 ├── protocol/
-│   └── mirror-v1/                      # 跨语言二进制帧协议规范（SPEC.md）与共享夹具（frames / device_auth / stage3 / unified_identity / join_code / file_transfer / file_transfer_ext）
+│   └── mirror-v1/                          # 跨语言二进制帧协议规范（SPEC.md）与共享夹具（frames / device_auth / stage3 / unified_identity / join_code / file_transfer / file_transfer_ext）
 ├── relays/
-│   └── mirror-relay/                   # 轻量 Go 多平台中继服务（仅依赖 github.com/coder/websocket）+ 多架构 Dockerfile
+│   └── dotrack-plugin-mirror-relay/        # 轻量 Go 多平台中继服务（仅依赖 github.com/coder/websocket）+ 多架构 Dockerfile
 ├── plugins/
-│   └── DotRack.Plugin.Mirror/          # 命令行镜像插件（net8.0;net10.0，PackageId: dotrack-mirror-plugin，顶层命令 `mirror`）
+│   └── Dotrack.Plugin.Mirror/              # 命令行镜像插件（net8.0;net10.0，PackageId: dotrack-plugin-mirror，顶层命令 `mirror`）
 ├── tests/
-│   ├── DotRack.Plugin.Mirror.Tests/      # 协议夹具、Ed25519、X25519 E2EE、策略/别名/任务与插件单元测试
-│   └── DotRack.Plugin.Mirror.E2E.Tests/  # Go 中继 + DotRack.Host 真实跨进程 E2E 测试
+│   ├── Dotrack.Plugin.Mirror.Tests/        # 协议夹具、Ed25519、X25519 E2EE、策略/别名/任务与插件单元测试
+│   └── Dotrack.Plugin.Mirror.E2E.Tests/    # Go 中继 + Dotrack.Host 真实跨进程 E2E 测试
 ├── scripts/
-│   ├── build-relay.sh                  # 5 平台中继二进制构建与 checksums.txt 生成
-│   └── pack-plugins.sh                 # 多插件双目标构建、测试与 .nupkg 打包（支持 --plugin 过滤）
-├── DotRack.Plugins.sln
+│   ├── build-relay.sh                      # 5 平台中继二进制构建与 checksums.txt 生成
+│   ├── pack-plugins.sh                     # 多插件双目标构建、测试与 .nupkg 打包（支持 --plugin 过滤）
+│   └── dotrack-plugin-mirror-*.{bat,sh}    # Windows / Linux / macOS 一键引导脚本
+├── Dotrack.Plugins.sln
 ├── Directory.Build.props
 ├── Directory.Packages.props
 ├── global.json
@@ -48,7 +49,7 @@ dotrack-plugins/
 curl -fsSL https://raw.githubusercontent.com/leoninew/dotrack/main/scripts/install.sh | sh
 
 # 第 2 步：一行安装 mirror 插件（dotrack 内置 NuGet 客户端直连 nuget.org）
-dotrack plugin install dotrack-mirror-plugin
+dotrack plugin install dotrack-plugin-mirror
 
 # 第 3 步（被控机）：一行配置并上线（自动保存 Profile、初始化 Ed25519 身份、默认签发 5 分钟一次性接入码并打印控制机复制命令）
 dotrack mirror setup agent -r https://your-relay.example.com --tag linux,dotnet --expose git,dotnet --start
@@ -68,22 +69,22 @@ dotrack mirror cp -R -z --exclude .git ./dist <被控机hostname>:/workspace/dis
 
 ```bash
 # Go 中继测试与 5 平台二进制打包
-(cd relays/mirror-relay && go vet ./... && go test -race -count=1 ./...)
+(cd relays/dotrack-plugin-mirror-relay && go vet ./... && go test -race -count=1 ./...)
 bash scripts/build-relay.sh --version 0.1.0 --output ./artifacts/relay-dist
 
-# 若 DotRack.Sdk 0.0.2 尚未发布至 NuGet.org，先从同级 ../dotrack 生成本地 feed
+# 若 Dotrack.Sdk 0.0.2 尚未发布至 NuGet.org，先从同级 ../dotrack 生成本地 feed
 bash ../dotrack/scripts/pack-release.sh --skip-tests --output ./artifacts/dotrack-feed
 
-# .NET 双目标（net8.0 + net10.0）构建、全量测试与插件打包（产出 dotrack-mirror-plugin.<ver>.nupkg）
-dotnet build DotRack.Plugins.sln -c Release -p:RestoreAdditionalProjectSources="$(pwd)/artifacts/dotrack-feed"
-dotnet test DotRack.Plugins.sln -c Release --no-build
+# .NET 双目标（net8.0 + net10.0）构建、全量测试与插件打包（产出 dotrack-plugin-mirror.<ver>.nupkg）
+dotnet build Dotrack.Plugins.sln -c Release -p:RestoreAdditionalProjectSources="$(pwd)/artifacts/dotrack-feed"
+dotnet test Dotrack.Plugins.sln -c Release --no-build
 bash scripts/pack-plugins.sh --output ./artifacts/packages
 ```
 
 ## 发布渠道约定
 
-- **插件 NuGet 包（`nuget.org`）**：推送标签 `dotrack-mirror-plugin-v<semver>` 触发 `.github/workflows/release-mirror-plugin.yml`，仅推送 `dotrack-mirror-plugin.<semver>.nupkg` 至 `nuget.org`（不附加到 GitHub Releases），用户通过 `dotrack plugin install dotrack-mirror-plugin` 安装。
-- **中继多平台二进制（GitHub Releases）**：推送标签 `mirror-relay-v<semver>` 触发 `.github/workflows/release-mirror-relay.yml`，仅上传 5 平台 `mirror-relay` 可执行文件与 `checksums.txt` 至 GitHub Release。
+- **插件 NuGet 包（`nuget.org`）**：推送标签 `dotrack-plugin-mirror-v<semver>` 触发 `.github/workflows/release-mirror-plugin.yml`，仅推送 `dotrack-plugin-mirror.<semver>.nupkg` 至 `nuget.org`（不附加到 GitHub Releases），用户通过 `dotrack plugin install dotrack-plugin-mirror` 安装。
+- **中继多平台二进制（GitHub Releases）**：推送标签 `dotrack-plugin-mirror-relay-v<semver>` 触发 `.github/workflows/release-mirror-relay.yml`，仅上传 5 平台 `dotrack-plugin-mirror-relay` 可执行文件与 `checksums.txt` 至 GitHub Release。
 
 ## 文档导航
 
@@ -105,12 +106,12 @@ bash scripts/pack-plugins.sh --output ./artifacts/packages
 
 1. **阶段 1（`mirror-mvp`，已实现）**：[docs/intent/20261217-mirror-mvp.md](docs/intent/20261217-mirror-mvp.md)
    - 跨语言 `mirror-v1` 8 字节大端二进制帧协议与 Go/.NET 共享夹具契约测试；
-   - Go 轻量多平台中继 `mirror-relay`（直连 TLS / `--trusted-proxy` / `--allow-insecure-http` 三模式、`agents.json` SHA-256 哈希存储与 CLI、多架构 `Dockerfile`、5 平台单二进制 + `checksums.txt`）；
-   - `DotRack.Plugin.Mirror` 双目标插件（`mirror relay` / `auth` / `agent` / `targets` / `ping` / `exec`），支持按需下载并强校验中继二进制、非交互二进制流式执行、`Ctrl+C` 远端进程树中止、双向滑动窗口背压、`--output json`、精确退出码传播、A 端 fail-closed `callerToken` 校验与 `0600` 本地审计日志。
+   - Go 轻量多平台中继 `dotrack-plugin-mirror-relay`（直连 TLS / `--trusted-proxy` / `--allow-insecure-http` 三模式、`agents.json` 公钥存储与 CLI、多架构 `Dockerfile`、5 平台单二进制 + `checksums.txt`）；
+   - `Dotrack.Plugin.Mirror` 双目标插件（`mirror relay` / `auth` / `agent` / `targets` / `ping` / `exec`），支持按需下载并强校验中继二进制、非交互二进制流式执行、`Ctrl+C` 远端进程树中止、双向滑动窗口背压、`--output json`、精确退出码传播、A 端 fail-closed `callerToken` 校验与 `0600` 本地审计日志。
 2. **阶段 2（`mirror-device-auth`，已实现）**：[docs/intent/20261217-mirror-device-auth.md](docs/intent/20261217-mirror-device-auth.md)
    - 跨语言 `mirror-v1` 控制帧 `10..17` 与 RFC 8032 Ed25519 共享夹具（`protocol/mirror-v1/fixtures/device_auth.json`）；
    - Go 中继零信任配对代理（`POST /v1/pairings`、`GET /v1/pairings/{requestId}`、`POST /v1/auth/challenge`、`POST /v1/auth/exchange`、IP/单节点/全局限流、内存擦除）与 `GRANT_REVOKED` 在线即时清流（零新增第三方 Go 依赖）；
-   - `DotRack.Plugin.Mirror` 新增 `mirror device <init|show|rotate>`、`mirror pair`、`mirror trust <list|pending|approve|reject|revoke>` 及 `--auth-mode auto|device|token`，支持私钥入 `ISecretStore`、首次 6 位确认码配对、后续静默 challenge-exchange 自动续期、在线/离线撤销及审计日志记录 `clientDeviceId`/`grantId`/`authMethod`。
+   - `Dotrack.Plugin.Mirror` 新增 `mirror device <init|show|rotate>`、`mirror pair`、`mirror trust <list|pending|approve|reject|revoke>` 及 `--auth-mode auto|device|token`，支持私钥入 `ISecretStore`、首次 6 位确认码配对、后续静默 challenge-exchange 自动续期、在线/离线撤销及审计日志记录 `clientDeviceId`/`grantId`/`authMethod`。
 3. **阶段 3（`mirror-stage3`，已实现）**：[docs/intent/20261217-mirror-stage3.md](docs/intent/20261217-mirror-stage3.md)
    - 跨语言 `mirror-v1` 控制帧 `18..19`、`FlagEncrypted (0x0004)` 与 RFC 7748 X25519 + HKDF-SHA256 + AES-256-GCM 共享夹具（`protocol/mirror-v1/fixtures/stage3.json`）；
    - 远端执行策略与受限白名单（`--policy-file`/`--allow`/`--deny`/`--allow-cwd`/`--no-shell`/`--allow-env`/`--require-e2ee`、按设备策略覆盖、危险环境变量自动拦截与 `audit.jsonl` `policyReason` 审计）；
@@ -120,5 +121,5 @@ bash scripts/pack-plugins.sh --output ./artifacts/packages
 4. **阶段 4（`mirror-unified-identity`，已实现）**：[docs/intent/20261217-mirror-unified-identity.md](docs/intent/20261217-mirror-unified-identity.md)
    - 彻底移除对称 `agentSecret` 与旧版 `agents.json v1`，统一使用一机一套 Ed25519 设备身份贯穿 Agent 隧道认证、中继只读 HTTP API 签名鉴权与调用端信任；
    - 跨语言 `mirror-v1` 新增控制帧 `AUTH_CHALLENGE (6)` / `AUTH_RESPONSE (7)`、HTTP 签名头规范与 RFC 8032 Vector 2 共享夹具（`protocol/mirror-v1/fixtures/unified_identity.json`）；
-   - Go 中继升级至 `agents.json` Schema v2 纯公钥存储（`mirror-relay agent add/rotate` 改用 `--id` + `--device-id` + `--public-key`）、`/tunnel/v1` 三步挑战-签名握手与 TOFU 防顶号、`GET /v1/agents*` Bearer + Ed25519 签名双模鉴权及 `PAIR_DECISION` 核验透传 Agent 公钥三元组；
-   - `DotRack.Plugin.Mirror` 实现零配置 `mirror agent`（`-a` 可选默认取规范化 `hostname`）、`mirror pair` 持久化钉扎 Agent 公钥至 `paired-targets.json`、`mirror exec --e2ee` 强制校验 Agent Ed25519 握手签名与钉扎公钥防中继 MITM、`mirror targets`/`caps` 自动 Ed25519 签名及移除 `agent-secret`。
+   - Go 中继升级至 `agents.json` Schema v2 纯公钥存储（`dotrack-plugin-mirror-relay agent add/rotate` 改用 `--id` + `--device-id` + `--public-key`）、`/tunnel/v1` 三步挑战-签名握手与 TOFU 防顶号、`GET /v1/agents*` Bearer + Ed25519 签名双模鉴权及 `PAIR_DECISION` 核验透传 Agent 公钥三元组；
+   - `Dotrack.Plugin.Mirror` 实现零配置 `mirror agent`（`-a` 可选默认取规范化 `hostname`）、`mirror pair` 持久化钉扎 Agent 公钥至 `paired-targets.json`、`mirror exec --e2ee` 强制校验 Agent Ed25519 握手签名与钉扎公钥防中继 MITM、`mirror targets`/`caps` 自动 Ed25519 签名及移除 `agent-secret`。

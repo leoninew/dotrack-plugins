@@ -18,7 +18,7 @@ Options:
   --plugin <name>           Filter plugins to pack by project name or PackageId (repeatable)
   --version <semver>        Override NuGet package version (default: Directory.Build.props VersionPrefix)
   --output <dir>            Output directory for packed .nupkg files (default: ./artifacts/packages)
-  --dotrack-feed <dir>      Optional local DotRack NuGet feed (default: ./artifacts/dotrack-feed if present)
+  --dotrack-feed <dir>      Optional local Dotrack NuGet feed (default: ./artifacts/dotrack-feed if present)
   --skip-tests              Skip running plugin unit tests before packing
   -h, --help                Show this help message
 EOF
@@ -165,9 +165,9 @@ ABS_OUTPUT_DIR="$(cd "${OUTPUT_DIR}" && pwd)"
 rm -f "${ABS_OUTPUT_DIR}"/*.nupkg "${ABS_OUTPUT_DIR}"/*.snupkg
 OUTPUT_NATIVE="$(to_native_path "${ABS_OUTPUT_DIR}")"
 
-SLN_NATIVE="$(to_native_path "${REPO_ROOT}/DotRack.Plugins.sln")"
+SLN_NATIVE="$(to_native_path "${REPO_ROOT}/Dotrack.Plugins.sln")"
 
-echo "==> Building DotRack.Plugins.sln (Release, net8.0 + net10.0)..."
+echo "==> Building Dotrack.Plugins.sln (Release, net8.0 + net10.0)..."
 dotnet build "${SLN_NATIVE}" -c Release ${EXTRA_PROPS[@]+"${EXTRA_PROPS[@]}"}
 
 if [[ "${SKIP_TESTS}" != "true" ]]; then
@@ -207,7 +207,7 @@ if [[ "${#PACKED_FILES[@]}" -lt "${#SELECTED_PLUGIN_PROJECTS[@]}" ]]; then
   exit 1
 fi
 
-echo "==> Packed ${#PACKED_FILES[@]} DotRack plugin package(s) (SHA-256):"
+echo "==> Packed ${#PACKED_FILES[@]} Dotrack plugin package(s) (SHA-256):"
 (
   cd "${ABS_OUTPUT_DIR}"
   for pkg in *.nupkg; do

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <PackageId>dotrack-plugin-mirror</PackageId>
+    <AssemblyName>Dotrack.Plugin.Mirror</AssemblyName>
+    <DotrackPluginDisplayName>Dotrack Mirror</DotrackPluginDisplayName>
+    <DotrackHostApiVersion>0.2</DotrackHostApiVersion>
+    <DotrackMinHostVersion>0.0.2</DotrackMinHostVersion>
+    <Description>Cross-network CLI command mirroring plugin for Dotrack (mirror agent, exec, pair, trust, device, alias, run, capabilities, jobs, relay, targets, ping, auth).</Description>
+    <PackageTags>dotrack;dotrack-plugin;mirror;cli;relay</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/leoninew/dotrack-plugins</RepositoryUrl>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Dotrack.Sdk" />
+    <PackageReference Include="BouncyCastle.Cryptography" />
+  </ItemGroup>
+</Project>

@@ -1,4 +1,4 @@
-name: DotRack Plugins CI
+name: Dotrack Plugins CI
 
 on:
   push:
@@ -22,11 +22,11 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: relays/mirror-relay/go.mod
-          cache-dependency-path: relays/mirror-relay/go.sum
+          go-version-file: relays/dotrack-plugin-mirror-relay/go.mod
+          cache-dependency-path: relays/dotrack-plugin-mirror-relay/go.sum
 
       - name: Run go vet and race tests
-        working-directory: relays/mirror-relay
+        working-directory: relays/dotrack-plugin-mirror-relay
         shell: bash
         run: |
           set -euo pipefail
@@ -58,8 +58,8 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: relays/mirror-relay/go.mod
-          cache-dependency-path: relays/mirror-relay/go.sum
+          go-version-file: relays/dotrack-plugin-mirror-relay/go.mod
+          cache-dependency-path: relays/dotrack-plugin-mirror-relay/go.sum
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -74,7 +74,7 @@ jobs:
           go version
           python3 --version || python --version
 
-      - name: Build DotRack.Plugins.sln (Release, net8.0 + net10.0)
+      - name: Build Dotrack.Plugins.sln (Release, net8.0 + net10.0)
         shell: bash
         env:
           DOTRACK_SDK_FEED: ${{ vars.DOTRACK_SDK_FEED }}
@@ -84,29 +84,29 @@ jobs:
           if [[ -n "${DOTRACK_SDK_FEED}" ]]; then
             EXTRA_ARGS+=("-p:RestoreAdditionalProjectSources=${DOTRACK_SDK_FEED}")
           fi
-          dotnet build DotRack.Plugins.sln -c Release ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
+          dotnet build Dotrack.Plugins.sln -c Release ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 
-      - name: Provision DotRack.Host package for cross-process E2E
+      - name: Provision Dotrack.Host package for cross-process E2E
         shell: bash
         env:
           DOTRACK_SDK_FEED: ${{ vars.DOTRACK_SDK_FEED }}
         run: |
           set -euo pipefail
-          HOST_VER="$(sed -n 's/.*<PackageVersion Include="DotRack\.Sdk" Version="\([^"]*\)".*/\1/p' Directory.Packages.props | head -n 1 | tr -d '\r\n ')"
+          HOST_VER="$(sed -n 's/.*<PackageVersion Include="Dotrack\.Sdk" Version="\([^"]*\)".*/\1/p' Directory.Packages.props | head -n 1 | tr -d '\r\n ')"
           HOST_VER="${HOST_VER:-0.0.2}"
           mkdir -p ./artifacts/dotrack-feed
           if [[ -n "${DOTRACK_SDK_FEED}" && -d "${DOTRACK_SDK_FEED}" ]]; then
-            cp -f "${DOTRACK_SDK_FEED}"/DotRack.Host.*.nupkg ./artifacts/dotrack-feed/ 2>/dev/null || true
+            cp -f "${DOTRACK_SDK_FEED}"/Dotrack.Host.*.nupkg ./artifacts/dotrack-feed/ 2>/dev/null || true
           fi
-          if ! compgen -G "./artifacts/dotrack-feed/DotRack.Host.*.nupkg" >/dev/null; then
+          if ! compgen -G "./artifacts/dotrack-feed/Dotrack.Host.*.nupkg" >/dev/null; then
             HOST_VER_LOWER="$(printf '%s' "${HOST_VER}" | tr '[:upper:]' '[:lower:]')"
             curl -fsSL "https://api.nuget.org/v3-flatcontainer/dotrack.host/${HOST_VER_LOWER}/dotrack.host.${HOST_VER_LOWER}.nupkg" \
-              -o "./artifacts/dotrack-feed/DotRack.Host.${HOST_VER}.nupkg"
+              -o "./artifacts/dotrack-feed/Dotrack.Host.${HOST_VER}.nupkg"
           fi
 
       - name: Run dual-target unit & cross-process E2E tests
         shell: bash
-        run: dotnet test DotRack.Plugins.sln -c Release --no-build
+        run: dotnet test Dotrack.Plugins.sln -c Release --no-build
 
       - name: Pack plugins (zero-warning verification)
         shell: bash

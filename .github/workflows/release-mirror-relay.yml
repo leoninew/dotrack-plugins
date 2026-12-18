@@ -1,17 +1,17 @@
-name: Release Mirror Relay
+name: Release Dotrack Mirror Relay
 
 on:
   push:
     tags:
-      - 'mirror-relay-v*'
+      - 'dotrack-plugin-mirror-relay-v*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'SemVer mirror-relay version to build (e.g. 0.1.0)'
+        description: 'SemVer dotrack-plugin-mirror-relay version to build (e.g. 0.1.0)'
         required: true
         type: string
       create_release:
-        description: 'Create or update GitHub Release mirror-relay-v<version>'
+        description: 'Create or update GitHub Release dotrack-plugin-mirror-relay-v<version>'
         required: false
         default: false
         type: boolean
@@ -45,12 +45,12 @@ jobs:
 
           if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
             TAG_NAME="${GITHUB_REF_NAME}"
-            VERSION="${TAG_NAME#mirror-relay-v}"
+            VERSION="${TAG_NAME#dotrack-plugin-mirror-relay-v}"
             SHOULD_RELEASE="true"
           else
-            VERSION="${INPUT_VERSION#mirror-relay-v}"
+            VERSION="${INPUT_VERSION#dotrack-plugin-mirror-relay-v}"
             VERSION="${VERSION#v}"
-            TAG_NAME="mirror-relay-v${VERSION}"
+            TAG_NAME="dotrack-plugin-mirror-relay-v${VERSION}"
             SHOULD_RELEASE="${INPUT_CREATE_RELEASE}"
           fi
 
@@ -68,16 +68,16 @@ jobs:
           echo "tag_name=${TAG_NAME}" >> "${GITHUB_OUTPUT}"
           echo "should_release=${SHOULD_RELEASE}" >> "${GITHUB_OUTPUT}"
           echo "is_prerelease=${IS_PRERELEASE}" >> "${GITHUB_OUTPUT}"
-          echo "==> Resolved mirror-relay version: ${VERSION} (tag=${TAG_NAME}, prerelease=${IS_PRERELEASE}, gh_release=${SHOULD_RELEASE})"
+          echo "==> Resolved dotrack-plugin-mirror-relay version: ${VERSION} (tag=${TAG_NAME}, prerelease=${IS_PRERELEASE}, gh_release=${SHOULD_RELEASE})"
 
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: relays/mirror-relay/go.mod
-          cache-dependency-path: relays/mirror-relay/go.sum
+          go-version-file: relays/dotrack-plugin-mirror-relay/go.mod
+          cache-dependency-path: relays/dotrack-plugin-mirror-relay/go.sum
 
       - name: Run go vet and race tests
-        working-directory: relays/mirror-relay
+        working-directory: relays/dotrack-plugin-mirror-relay
         shell: bash
         run: |
           set -euo pipefail
@@ -97,11 +97,11 @@ jobs:
 
           # Verify exact 5 platform binaries + checksums.txt.
           EXPECTED_ASSETS=(
-            "mirror-relay-${RELEASE_VERSION}-linux-amd64"
-            "mirror-relay-${RELEASE_VERSION}-linux-arm64"
-            "mirror-relay-${RELEASE_VERSION}-windows-amd64.exe"
-            "mirror-relay-${RELEASE_VERSION}-darwin-arm64"
-            "mirror-relay-${RELEASE_VERSION}-darwin-amd64"
+            "dotrack-plugin-mirror-relay-${RELEASE_VERSION}-linux-amd64"
+            "dotrack-plugin-mirror-relay-${RELEASE_VERSION}-linux-arm64"
+            "dotrack-plugin-mirror-relay-${RELEASE_VERSION}-windows-amd64.exe"
+            "dotrack-plugin-mirror-relay-${RELEASE_VERSION}-darwin-arm64"
+            "dotrack-plugin-mirror-relay-${RELEASE_VERSION}-darwin-amd64"
             "checksums.txt"
           )
           for asset in "${EXPECTED_ASSETS[@]}"; do
@@ -114,9 +114,9 @@ jobs:
       - name: Upload relay build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mirror-relay-${{ steps.meta.outputs.version }}
+          name: dotrack-plugin-mirror-relay-${{ steps.meta.outputs.version }}
           path: |
-            artifacts/relay-dist/mirror-relay-${{ steps.meta.outputs.version }}-*
+            artifacts/relay-dist/dotrack-plugin-mirror-relay-${{ steps.meta.outputs.version }}-*
             artifacts/relay-dist/checksums.txt
           if-no-files-found: error
 
@@ -131,11 +131,11 @@ jobs:
         run: |
           set -euo pipefail
           ASSETS=(
-            "./artifacts/relay-dist/mirror-relay-${RELEASE_VERSION}-linux-amd64"
-            "./artifacts/relay-dist/mirror-relay-${RELEASE_VERSION}-linux-arm64"
-            "./artifacts/relay-dist/mirror-relay-${RELEASE_VERSION}-windows-amd64.exe"
-            "./artifacts/relay-dist/mirror-relay-${RELEASE_VERSION}-darwin-arm64"
-            "./artifacts/relay-dist/mirror-relay-${RELEASE_VERSION}-darwin-amd64"
+            "./artifacts/relay-dist/dotrack-plugin-mirror-relay-${RELEASE_VERSION}-linux-amd64"
+            "./artifacts/relay-dist/dotrack-plugin-mirror-relay-${RELEASE_VERSION}-linux-arm64"
+            "./artifacts/relay-dist/dotrack-plugin-mirror-relay-${RELEASE_VERSION}-windows-amd64.exe"
+            "./artifacts/relay-dist/dotrack-plugin-mirror-relay-${RELEASE_VERSION}-darwin-arm64"
+            "./artifacts/relay-dist/dotrack-plugin-mirror-relay-${RELEASE_VERSION}-darwin-amd64"
             "./artifacts/relay-dist/checksums.txt"
           )
 
@@ -149,7 +149,7 @@ jobs:
             gh release upload "${TAG_NAME}" "${ASSETS[@]}" --clobber
           else
             gh release create "${TAG_NAME}" "${ASSETS[@]}" \
-              --title "mirror-relay v${RELEASE_VERSION}" \
+              --title "dotrack-plugin-mirror-relay v${RELEASE_VERSION}" \
               --generate-notes \
               ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
           fi

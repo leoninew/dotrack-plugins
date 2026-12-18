@@ -314,13 +314,13 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
 ## 8. 中继多平台产物命名与校验契约
 
 - 默认 GitHub Releases 仓库：`leoninew/dotrack-plugins`
-- 默认下载基址：`https://github.com/<repo>/releases/download/mirror-relay-v<version>`
-- 资产文件名：`mirror-relay-<version>-<os>-<arch>`（Windows 附加 `.exe`）：
-  - `mirror-relay-<version>-linux-amd64`
-  - `mirror-relay-<version>-linux-arm64`
-  - `mirror-relay-<version>-windows-amd64.exe`
-  - `mirror-relay-<version>-darwin-arm64`
-  - `mirror-relay-<version>-darwin-amd64`
+- 默认下载基址：`https://github.com/<repo>/releases/download/dotrack-plugin-mirror-relay-v<version>`
+- 资产文件名：`dotrack-plugin-mirror-relay-<version>-<os>-<arch>`（Windows 附加 `.exe`）：
+  - `dotrack-plugin-mirror-relay-<version>-linux-amd64`
+  - `dotrack-plugin-mirror-relay-<version>-linux-arm64`
+  - `dotrack-plugin-mirror-relay-<version>-windows-amd64.exe`
+  - `dotrack-plugin-mirror-relay-<version>-darwin-arm64`
+  - `dotrack-plugin-mirror-relay-<version>-darwin-amd64`
 - 校验清单：`checksums.txt`（标准 `sha256sum` 格式，每行 `<64位小写hex>  <filename>`）。插件下载后必须先强校验 SHA-256 通过再原子落盘运行。
 
 ## 9. 阶段 3 策略、能力声明、端到端加密与后台任务协议（`mirror-stage3`）

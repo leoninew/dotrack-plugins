@@ -10,7 +10,7 @@
     <Deterministic>true</Deterministic>
 
     <VersionPrefix>0.1.0</VersionPrefix>
-    <Authors>DotRack</Authors>
+    <Authors>Dotrack</Authors>
     <Copyright>Copyright (c) 2026 leoninew</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryType>git</RepositoryType>
@@ -20,7 +20,7 @@
   <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
     <IsTestProject>true</IsTestProject>
     <IsPackable>false</IsPackable>
-    <DotRackEnablePluginPackaging>false</DotRackEnablePluginPackaging>
+    <DotrackEnablePluginPackaging>false</DotrackEnablePluginPackaging>
   </PropertyGroup>
 
   <ItemGroup Condition="!$(MSBuildProjectName.EndsWith('.Tests')) and '$(IncludeInternalsVisibleTo)' != 'false'">

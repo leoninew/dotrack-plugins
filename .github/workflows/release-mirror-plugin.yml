@@ -1,9 +1,9 @@
-name: Release DotRack Mirror Plugin
+name: Release Dotrack Mirror Plugin
 
 on:
   push:
     tags:
-      - 'dotrack-mirror-plugin-v*'
+      - 'dotrack-plugin-mirror-v*'
   workflow_dispatch:
     inputs:
       version:
@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       publish_nuget:
-        description: 'Push dotrack-mirror-plugin.<version>.nupkg to NuGet.org'
+        description: 'Push dotrack-plugin-mirror.<version>.nupkg to NuGet.org'
         required: false
         default: false
         type: boolean
@@ -47,12 +47,12 @@ jobs:
 
           if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
             TAG_NAME="${GITHUB_REF_NAME}"
-            VERSION="${TAG_NAME#dotrack-mirror-plugin-v}"
+            VERSION="${TAG_NAME#dotrack-plugin-mirror-v}"
             SHOULD_PUBLISH="true"
           else
-            VERSION="${INPUT_VERSION#dotrack-mirror-plugin-v}"
+            VERSION="${INPUT_VERSION#dotrack-plugin-mirror-v}"
             VERSION="${VERSION#v}"
-            TAG_NAME="dotrack-mirror-plugin-v${VERSION}"
+            TAG_NAME="dotrack-plugin-mirror-v${VERSION}"
             SHOULD_PUBLISH="${INPUT_PUBLISH_NUGET}"
           fi
 
@@ -79,33 +79,33 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: relays/mirror-relay/go.mod
-          cache-dependency-path: relays/mirror-relay/go.sum
+          go-version-file: relays/dotrack-plugin-mirror-relay/go.mod
+          cache-dependency-path: relays/dotrack-plugin-mirror-relay/go.sum
 
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Provision DotRack.Host package for cross-process E2E
+      - name: Provision Dotrack.Host package for cross-process E2E
         shell: bash
         env:
           DOTRACK_SDK_FEED: ${{ vars.DOTRACK_SDK_FEED }}
         run: |
           set -euo pipefail
-          HOST_VER="$(sed -n 's/.*<PackageVersion Include="DotRack\.Sdk" Version="\([^"]*\)".*/\1/p' Directory.Packages.props | head -n 1 | tr -d '\r\n ')"
+          HOST_VER="$(sed -n 's/.*<PackageVersion Include="Dotrack\.Sdk" Version="\([^"]*\)".*/\1/p' Directory.Packages.props | head -n 1 | tr -d '\r\n ')"
           HOST_VER="${HOST_VER:-0.0.2}"
           mkdir -p ./artifacts/dotrack-feed
           if [[ -n "${DOTRACK_SDK_FEED}" && -d "${DOTRACK_SDK_FEED}" ]]; then
-            cp -f "${DOTRACK_SDK_FEED}"/DotRack.Host.*.nupkg ./artifacts/dotrack-feed/ 2>/dev/null || true
+            cp -f "${DOTRACK_SDK_FEED}"/Dotrack.Host.*.nupkg ./artifacts/dotrack-feed/ 2>/dev/null || true
           fi
-          if ! compgen -G "./artifacts/dotrack-feed/DotRack.Host.*.nupkg" >/dev/null; then
+          if ! compgen -G "./artifacts/dotrack-feed/Dotrack.Host.*.nupkg" >/dev/null; then
             HOST_VER_LOWER="$(printf '%s' "${HOST_VER}" | tr '[:upper:]' '[:lower:]')"
             curl -fsSL "https://api.nuget.org/v3-flatcontainer/dotrack.host/${HOST_VER_LOWER}/dotrack.host.${HOST_VER_LOWER}.nupkg" \
-              -o "./artifacts/dotrack-feed/DotRack.Host.${HOST_VER}.nupkg"
+              -o "./artifacts/dotrack-feed/Dotrack.Host.${HOST_VER}.nupkg"
           fi
 
-      - name: Build and test DotRack.Plugins.sln
+      - name: Build and test Dotrack.Plugins.sln
         shell: bash
         env:
           DOTRACK_SDK_FEED: ${{ vars.DOTRACK_SDK_FEED }}
@@ -119,10 +119,10 @@ jobs:
           if [[ -n "${DOTRACK_SDK_FEED}" ]]; then
             EXTRA_ARGS+=("-p:RestoreAdditionalProjectSources=${DOTRACK_SDK_FEED}")
           fi
-          dotnet build DotRack.Plugins.sln -c Release "${EXTRA_ARGS[@]}"
-          dotnet test DotRack.Plugins.sln -c Release --no-build
+          dotnet build Dotrack.Plugins.sln -c Release "${EXTRA_ARGS[@]}"
+          dotnet test Dotrack.Plugins.sln -c Release --no-build
 
-      - name: Pack dotrack-mirror-plugin NuGet package
+      - name: Pack dotrack-plugin-mirror NuGet package
         shell: bash
         env:
           DOTRACK_SDK_FEED: ${{ vars.DOTRACK_SDK_FEED }}
@@ -130,7 +130,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ./artifacts/packages
-          rm -f ./artifacts/packages/*.nupkg ./artifacts/packages/*.snupkg ./artifacts/packages/SHA256SUMS.txt
+          rm -f ./artifacts/packages/*.nupkg ./artifacts/packages/*.snupkg ./artifacts/packages/checksums.txt
 
           EXTRA_ARGS=(
             "-p:Version=${RELEASE_VERSION}"
@@ -140,12 +140,12 @@ jobs:
             EXTRA_ARGS+=("-p:RestoreAdditionalProjectSources=${DOTRACK_SDK_FEED}")
           fi
 
-          dotnet pack plugins/DotRack.Plugin.Mirror/DotRack.Plugin.Mirror.csproj \
+          dotnet pack plugins/Dotrack.Plugin.Mirror/Dotrack.Plugin.Mirror.csproj \
             -c Release \
             -o ./artifacts/packages \
             "${EXTRA_ARGS[@]}"
 
-          PKG_FILE="./artifacts/packages/dotrack-mirror-plugin.${RELEASE_VERSION}.nupkg"
+          PKG_FILE="./artifacts/packages/dotrack-plugin-mirror.${RELEASE_VERSION}.nupkg"
           if [[ ! -f "${PKG_FILE}" ]]; then
             echo "Error: expected package '${PKG_FILE}' was not produced." >&2
             ls -la ./artifacts/packages >&2
@@ -154,17 +154,17 @@ jobs:
 
           (
             cd ./artifacts/packages
-            sha256sum dotrack-mirror-plugin.*.nupkg > SHA256SUMS.txt
-            cat SHA256SUMS.txt
+            sha256sum dotrack-plugin-mirror.*.nupkg > checksums.txt
+            cat checksums.txt
           )
 
       - name: Archive plugin package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: dotrack-mirror-plugin-${{ steps.meta.outputs.version }}
+          name: dotrack-plugin-mirror-${{ steps.meta.outputs.version }}
           path: |
-            artifacts/packages/dotrack-mirror-plugin.${{ steps.meta.outputs.version }}.nupkg
-            artifacts/packages/SHA256SUMS.txt
+            artifacts/packages/dotrack-plugin-mirror.${{ steps.meta.outputs.version }}.nupkg
+            artifacts/packages/checksums.txt
           if-no-files-found: error
 
       - name: NuGet Login (OIDC Trusted Publishing)
@@ -174,7 +174,7 @@ jobs:
         with:
           user: ${{ vars.NUGET_USER }}
 
-      - name: Push dotrack-mirror-plugin to NuGet.org
+      - name: Push dotrack-plugin-mirror to NuGet.org
         if: steps.meta.outputs.should_publish == 'true'
         shell: bash
         env:
@@ -190,7 +190,7 @@ jobs:
             exit 1
           fi
 
-          PKG_PATH="./artifacts/packages/dotrack-mirror-plugin.${RELEASE_VERSION}.nupkg"
+          PKG_PATH="./artifacts/packages/dotrack-plugin-mirror.${RELEASE_VERSION}.nupkg"
           echo "==> Pushing ${PKG_PATH} to NuGet.org..."
           dotnet nuget push "${PKG_PATH}" \
             --source https://api.nuget.org/v3/index.json \

@@ -1,0 +1,42 @@
+# China mainland accelerated Dockerfile for dotrack-plugin-mirror-relay
+# Build context: relays/dotrack-plugin-mirror-relay
+# Example:
+#   docker build --build-arg VERSION=0.1.0 \
+#     -f relays/dotrack-plugin-mirror-relay/Dockerfile.cn relays/dotrack-plugin-mirror-relay
+
+FROM docker.m.daocloud.io/library/golang:1.25-alpine AS builder
+WORKDIR /src/dotrack-plugin-mirror-relay
+
+ARG VERSION=0.1.0
+ARG COMMIT=none
+ARG BUILD_DATE=unknown
+
+ENV GOPROXY=https://goproxy.cn,direct
+
+COPY go.mod go.sum ./
+RUN --mount=type=cache,id=go-mod-cache,target=/go/pkg/mod \
+    go mod download
+
+COPY . ./
+RUN --mount=type=cache,id=go-mod-cache,target=/go/pkg/mod \
+    --mount=type=cache,id=go-build-cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux \
+    go build -trimpath \
+    -ldflags="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildDate=${BUILD_DATE}" \
+    -o /out/dotrack-plugin-mirror-relay ./cmd/dotrack-plugin-mirror-relay
+
+FROM docker.m.daocloud.io/library/alpine:3.21 AS runtime
+RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apk/repositories \
+  && apk add --no-cache ca-certificates tzdata \
+  && adduser -D -u 10001 -h /var/lib/dotrack-plugin-mirror-relay relay \
+  && mkdir -p /var/lib/dotrack-plugin-mirror-relay \
+  && chown -R relay:relay /var/lib/dotrack-plugin-mirror-relay
+
+WORKDIR /var/lib/dotrack-plugin-mirror-relay
+COPY --from=builder /out/dotrack-plugin-mirror-relay /usr/local/bin/dotrack-plugin-mirror-relay
+
+USER relay
+EXPOSE 8443
+
+ENTRYPOINT ["/usr/local/bin/dotrack-plugin-mirror-relay"]
+CMD ["serve", "--agents-file", "/var/lib/dotrack-plugin-mirror-relay/agents.json"]

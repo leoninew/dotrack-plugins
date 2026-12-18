@@ -1,23 +1,25 @@
-# DotRack Mirror 使用与运维指南
+# Dotrack Mirror 使用与运维指南
 
-本指南涵盖 **`dotrack-mirror-plugin`**（工程 `DotRack.Plugin.Mirror`，顶层命令 `dotrack mirror`）与轻量 Go 中继 `mirror-relay` 的本地快速上手、统一双端 Ed25519 设备身份（阶段 4）、零信任设备配对与撤销、策略白名单与能力发现、本地命令映射/垫片、防中继 MITM 的端到端加密（E2EE）、后台异步任务、生产部署、凭据管理、`mirror exec` 用法细节以及构建测试流程。
+本指南涵盖 **`dotrack-plugin-mirror`**（工程 `Dotrack.Plugin.Mirror`，顶层命令 `dotrack mirror`）与轻量 Go 中继 `dotrack-plugin-mirror-relay` 的本地快速上手、统一双端 Ed25519 设备身份（阶段 4）、零信任设备配对与撤销、策略白名单与能力发现、本地命令映射/垫片、防中继 MITM 的端到端加密（E2EE）、后台异步任务、生产部署、凭据管理、`mirror exec` 用法细节以及构建测试流程。
 
 ## 1. 一行安装与前置条件
 
-### 1.1 一行安装 `dotrack` 与 `dotrack-mirror-plugin`（免装 `.NET SDK` / `dotnet tool`）
+### 1.1 一行安装 `dotrack` 与 `dotrack-plugin-mirror`（免装 `.NET SDK` / `dotnet tool`）
 
 `leoninew/dotrack` 通过 GitHub Releases 分发 6 平台自包含单文件 `dotrack` 二进制，内置完整运行时与 `NuGet.Protocol` 客户端，空白机器只需两条命令即可就绪：
 
 ```bash
-# Linux / macOS 一行安装 dotrack（强制校验 checksums.txt SHA-256；可追加 --with dotrack-mirror-plugin 一步装完）
+# Linux / macOS 一行安装 dotrack（强制校验 checksums.txt SHA-256；可追加 --with dotrack-plugin-mirror 一步装完）
 curl -fsSL https://raw.githubusercontent.com/leoninew/dotrack/main/scripts/install.sh | sh
 
 # Windows PowerShell 一行安装：
 # irm https://raw.githubusercontent.com/leoninew/dotrack/main/scripts/install.ps1 | iex
 
 # 一行安装 mirror 插件（从 nuget.org 拉取并隔离加载）
-dotrack plugin install dotrack-mirror-plugin
+dotrack plugin install dotrack-plugin-mirror
 ```
+
+也可以直接使用仓库提供的一键引导脚本 `scripts/dotrack-plugin-mirror-{agent,client}.{bat,sh}` 自动完成安装、配置与接入。
 
 ### 1.2 一行配置被控机与控制机（`dotrack mirror setup` / `init`）
 
@@ -83,7 +85,7 @@ dotrack mirror invite --clear
 
 ```bash
 # 首次运行如未缓存对应平台二进制，会自动从 GitHub Releases 下载并校验 SHA-256；
-# 离线或本地开发可通过 --binary 指定已编译的 mirror-relay 可执行文件。
+# 离线或本地开发可通过 --binary 指定已编译的 dotrack-plugin-mirror-relay 可执行文件。
 dotrack mirror relay start \
   --listen 127.0.0.1:8080 \
   --allow-insecure-http \
@@ -141,7 +143,7 @@ dotrack mirror ping dev-box-01 -r http://127.0.0.1:8080
 dotrack mirror exec -r http://127.0.0.1:8080 -t dev-box-01 --e2ee -- git status --short
 ```
 
-可在 DotRack 配置中设置非机密默认值以省略 `-r` 与 `-t`：
+可在 Dotrack 配置中设置非机密默认值以省略 `-r` 与 `-t`：
 - `mirror:relayUrl`：默认中继基址（如 `https://relay.example.com`）
 - `mirror:defaultTarget`：默认目标 `agentId`（如 `dev-box-01`）
 
@@ -168,7 +170,7 @@ dotrack mirror device init --id dev-laptop-01 --label "Leon Laptop"
 # Headless Linux 无桌面密钥环时显式允许 0600 文件回退
 dotrack mirror device init --allow-cleartext-fallback
 
-# 查看公开设备信息（deviceId / publicKey / fingerprint，供生产预注册 mirror-relay agent add 使用）
+# 查看公开设备信息（deviceId / publicKey / fingerprint，供生产预注册 dotrack-plugin-mirror-relay agent add 使用）
 dotrack mirror device show
 dotrack mirror device show --output json
 
@@ -176,7 +178,7 @@ dotrack mirror device show --output json
 dotrack mirror device rotate --label "Leon Laptop (2026)"
 ```
 
-> 注意：执行 `mirror device rotate` 或 `mirror device init --force` 后，本地已缓存的短期设备授权令牌会自动清除；作为调用端需使用 `dotrack mirror pair` 重新配对，作为受控端需在中继执行 `mirror-relay agent rotate` 更新登记公钥并让已配对客户端重新配对更新钉扎公钥。
+> 注意：执行 `mirror device rotate` 或 `mirror device init --force` 后，本地已缓存的短期设备授权令牌会自动清除；作为调用端需使用 `dotrack mirror pair` 重新配对，作为受控端需在中继执行 `dotrack-plugin-mirror-relay agent rotate` 更新登记公钥并让已配对客户端重新配对更新钉扎公钥。
 
 ### 3.2 首次 6 位确认码配对与 Agent 公钥钉扎（`mirror pair` 与 `mirror trust`）
 
@@ -395,7 +397,7 @@ dotrack mirror jobs cancel job_a1b2c3d4e5f60708 -t build-linux-01
 
 ## 5. 生产部署三模式与节点管理
 
-`mirror-relay serve` 强制在以下三种部署模式中**互斥三选一**；未指定任何模式或同时启用多种模式会直接拒绝启动。
+`dotrack-plugin-mirror-relay serve` 强制在以下三种部署模式中**互斥三选一**；未指定任何模式或同时启用多种模式会直接拒绝启动。
 
 | 模式 | `GET /healthz` `mode` | 适用场景 | 必需参数 |
 | --- | --- | --- | --- |
@@ -406,7 +408,7 @@ dotrack mirror jobs cancel job_a1b2c3d4e5f60708 -t build-linux-01
 ### 模式 A：直连 TLS
 
 ```bash
-mirror-relay serve \
+dotrack-plugin-mirror-relay serve \
   --listen :8443 \
   --tls-cert /etc/mirror-relay/fullchain.pem \
   --tls-key /etc/mirror-relay/privkey.pem \
@@ -420,7 +422,7 @@ mirror-relay serve \
 配置 `--trusted-proxy-cidrs` 后，中继仅放行来自白名单代理且携带 `X-Forwarded-Proto: https`（或 `wss`）的流量（`/healthz` 例外，方便本机探活），并从 `X-Real-IP`/`X-Forwarded-For` 提取真实客户端 IP 用于配对、设备认证与任务控制限流。
 
 ```bash
-mirror-relay serve \
+dotrack-plugin-mirror-relay serve \
   --listen 127.0.0.1:8443 \
   --trusted-proxy \
   --public-origin https://relay.example.com \
@@ -464,20 +466,20 @@ relay.example.com {
 
 ### 模式 C：多架构 Docker 部署
 
-`relays/mirror-relay/Dockerfile` 基于 `alpine:3.21` 无根用户 `relay`（UID `10001`）运行，默认工作目录 `/var/lib/mirror-relay`，暴露端口 `8443`。
+`relays/dotrack-plugin-mirror-relay/Dockerfile` 基于 `alpine:3.21` 无根用户 `relay`（UID `10001`）运行，默认工作目录 `/var/lib/mirror-relay`，暴露端口 `8443`。
 
 ```bash
-# 构建多架构镜像（构建上下文为 relays/mirror-relay）
+# 构建多架构镜像（构建上下文为 relays/dotrack-plugin-mirror-relay）
 docker buildx build \
   --platform linux/amd64,linux/arm64 \
   --build-arg VERSION=0.1.0 \
-  -f relays/mirror-relay/Dockerfile \
-  -t ghcr.io/leoninew/mirror-relay:0.1.0 \
-  relays/mirror-relay
+  -f relays/dotrack-plugin-mirror-relay/Dockerfile \
+  -t ghcr.io/leoninew/dotrack-plugin-mirror-relay:0.1.0 \
+  relays/dotrack-plugin-mirror-relay
 
 # 在反代后以持久化卷运行
 docker run -d \
-  --name mirror-relay \
+  --name dotrack-plugin-mirror-relay \
   --restart unless-stopped \
   -p 127.0.0.1:8443:8443 \
   -v /srv/mirror-relay:/var/lib/mirror-relay \
@@ -486,12 +488,12 @@ docker run -d \
   -e MIRROR_RELAY_TRUSTED_PROXY_CIDRS=172.16.0.0/12,10.0.0.0/8 \
   -e MIRROR_RELAY_AUTO_REGISTER=false \
   -e MIRROR_RELAY_API_TOKEN="replace_with_strong_token" \
-  ghcr.io/leoninew/mirror-relay:0.1.0
+  ghcr.io/leoninew/dotrack-plugin-mirror-relay:0.1.0
 ```
 
 ### 中继配置项、环境变量与 HTTP 端点清单
 
-`mirror-relay serve` 配置优先级：命令行 flag > 环境变量 > `--config` JSON 文件。
+`dotrack-plugin-mirror-relay serve` 配置优先级：命令行 flag > 环境变量 > `--config` JSON 文件。
 
 | 命令行 flag | 环境变量 | 默认值 / 约束 | 说明 |
 | --- | --- | --- | --- |
@@ -521,7 +523,7 @@ docker run -d \
 - `POST /v1/auth/exchange`：向目标在线 Agent 透传 Ed25519 签名校验并换取短期设备令牌（中继严禁记录或落盘 `deviceToken`）。
 - `POST /v1/jobs`：向目标在线 Agent 透传 `JOB_CONTROL`（`list`/`status`/`logs`/`cancel`）控制 RPC（受 IP 限流保护，严禁记录或落盘凭据）。
 
-### 节点公钥管理（`mirror-relay agent`，Schema v2）
+### 节点公钥管理（`dotrack-plugin-mirror-relay agent`，Schema v2）
 
 `agents.json` 采用 **Schema v2**（`"version": 2`），仅存储 `agentId`、`deviceId`、`keyAlgorithm: "ed25519"`、`publicKey`（32 字节 raw base64url）、`fingerprint` 与状态时间戳，采用同目录临时文件 + `fsync` + 原子重命名写入（Unix 权限 `0600`）。中继启动加载到旧版 v1 文件时会直接报错拒绝（不做向前兼容；请删除或重建为 Schema v2）。
 
@@ -531,29 +533,29 @@ dotrack mirror device init   # 若尚未初始化
 dotrack mirror device show --output json
 
 # 2. 在中继侧预注册节点公钥（--secret 已彻底移除）
-mirror-relay agent add \
+dotrack-plugin-mirror-relay agent add \
   --agents-file /var/lib/mirror-relay/agents.json \
   --id build-linux-01 \
   --device-id dev-agent0123456789ab \
   --public-key PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw
 
 # 3. 查看全部节点及指纹、状态（支持 --json）
-mirror-relay agent list --agents-file /var/lib/mirror-relay/agents.json --json
+dotrack-plugin-mirror-relay agent list --agents-file /var/lib/mirror-relay/agents.json --json
 
 # 4. 轮换未撤销节点公钥（旧私钥与旧 API 签名立即失效）
-mirror-relay agent rotate \
+dotrack-plugin-mirror-relay agent rotate \
   --agents-file /var/lib/mirror-relay/agents.json \
   --id build-linux-01 \
   --device-id dev-agent0123456789ab \
   --public-key <new-ed25519-public-key-base64url>
 
 # 5. 撤销节点（立即失效其隧道接入与 Ed25519 API 签名；即使开启 --auto-register=true 也绝不复活）
-mirror-relay agent revoke \
+dotrack-plugin-mirror-relay agent revoke \
   --agents-file /var/lib/mirror-relay/agents.json \
   --id build-linux-01
 ```
 
-默认开启 `--auto-register=true`（TOFU 首次连接在通过 `AUTH_RESPONSE` 验签后原子绑定公钥，受 `--max-agents` 默认 `128` 上限限制，且阻止后续其他密钥顶号）；公网生产环境建议关闭 `--auto-register=false` 并使用 `mirror-relay agent add` 显式登记可信节点公钥。
+默认开启 `--auto-register=true`（TOFU 首次连接在通过 `AUTH_RESPONSE` 验签后原子绑定公钥，受 `--max-agents` 默认 `128` 上限限制，且阻止后续其他密钥顶号）；公网生产环境建议关闭 `--auto-register=false` 并使用 `dotrack-plugin-mirror-relay agent add` 显式登记可信节点公钥。
 
 ## 6. 中继二进制按需下载与离线/镜像源兜底
 
@@ -561,13 +563,13 @@ mirror-relay agent revoke \
 
 - 默认仓库：`leoninew/dotrack-plugins`（可通过 `mirror:relayRepo` 或 `--repo` 覆盖）
 - 默认版本：`0.1.0`（可通过 `mirror:relayVersion` 或 `--version` 覆盖）
-- 默认基址：`https://github.com/<repo>/releases/download/mirror-relay-v<version>`
+- 默认基址：`https://github.com/<repo>/releases/download/dotrack-plugin-mirror-relay-v<version>`
 - 支持平台资产名：
-  - `mirror-relay-<version>-linux-amd64`
-  - `mirror-relay-<version>-linux-arm64`
-  - `mirror-relay-<version>-windows-amd64.exe`
-  - `mirror-relay-<version>-darwin-arm64`
-  - `mirror-relay-<version>-darwin-amd64`
+  - `dotrack-plugin-mirror-relay-<version>-linux-amd64`
+  - `dotrack-plugin-mirror-relay-<version>-linux-arm64`
+  - `dotrack-plugin-mirror-relay-<version>-windows-amd64.exe`
+  - `dotrack-plugin-mirror-relay-<version>-darwin-arm64`
+  - `dotrack-plugin-mirror-relay-<version>-darwin-amd64`
 - 强校验流程：先下载同目录下的 `checksums.txt`（标准 `sha256sum` 格式），再将二进制下载到临时文件并执行常量时间 SHA-256 校验；校验不通过会立即删除临时文件并返回 `checksum_mismatch` 错误，通过后才赋可执行权限（Unix `0755`）并原子重命名落盘。
 
 ```bash
@@ -580,11 +582,11 @@ dotrack mirror relay path --version 0.1.0 --output json
 # 镜像源 / 内网制品库兜底（该 URL 下需同时提供 checksums.txt 与目标平台二进制）
 dotrack mirror relay download \
   --version 0.1.0 \
-  --base-url https://artifacts.internal.example.com/mirror-relay/0.1.0
+  --base-url https://artifacts.internal.example.com/dotrack-plugin-mirror-relay/0.1.0
 
 # 完全离线兜底：直接指定本地已部署好的可执行文件，跳过下载与缓存
 dotrack mirror relay start \
-  --binary /opt/mirror-relay/mirror-relay \
+  --binary /opt/dotrack-plugin-mirror-relay/dotrack-plugin-mirror-relay \
   --allow-insecure-http \
   --listen 127.0.0.1:8080
 
@@ -623,7 +625,7 @@ dotrack mirror auth clear --all
 
 ### 7.2 中继盲透传与本地审计日志（`audit.jsonl`）
 
-- `mirror-relay` **严禁**校验、打印日志或落盘 `callerToken`、`deviceToken`、`deviceAuthToken` 与 `claimSecret`，对 `FlagEncrypted` 数据帧仅盲透传字节载荷与标志位。
+- `dotrack-plugin-mirror-relay` **严禁**校验、打印日志或落盘 `callerToken`、`deviceToken`、`deviceAuthToken` 与 `claimSecret`，对 `FlagEncrypted` 数据帧仅盲透传字节载荷与标志位。
 - A 端在 `<DataDir>/mirror/audit.jsonl`（Unix 权限 `0600`）以追加 JSON Lines 格式记录每次执行请求，包含字段：
   - 基础字段：`timestamp`、`requestId`、`agentId`、`generation`、`outcome`、`argv`、`shell`、`cwd`、`envKeys`（仅记录追加环境变量的**键名**，不记录值）、`exitCode`、`durationMs`、`timedOut`、`cancelled`、`errorCode`；
   - 阶段 2 鉴权字段：`clientDeviceId`、`grantId`、`authMethod`（`device`、`token` 或 `none`）；
@@ -740,8 +742,8 @@ dotrack mirror pull /workspace/release.bin ./release.bin --output json --progres
 ### 9.1 Go 中继测试与 5 平台构建
 
 ```bash
-# 协议夹具（frames + device_auth + stage3 + unified_identity + join_code + file_transfer）、Ed25519 握手与 API 签名、配对限流、并发/背压/重连/撤销/任务/文件流全量测试
-cd relays/mirror-relay
+# 协议夹具（frames + device_auth + stage3 + unified_identity + join_code + file_transfer + file_transfer_ext）、Ed25519 握手与 API 签名、配对限流、并发/背压/重连/撤销/任务/文件流全量测试
+cd relays/dotrack-plugin-mirror-relay
 go vet ./...
 go test -race -count=1 ./...
 
@@ -750,11 +752,11 @@ cd ../..
 bash scripts/build-relay.sh --version 0.1.0 --output ./artifacts/relay-dist
 ```
 
-> 说明：在未安装 C 编译器（`gcc`）的 Windows 环境上，`-race` 可通过 Docker 运行：`docker run --rm -v "$(pwd):/src" -w /src/relays/mirror-relay golang:1.25 go test -race -count=1 ./...`。
+> 说明：在未安装 C 编译器（`gcc`）的 Windows 环境上，`-race` 可通过 Docker 运行：`docker run --rm -v "$(pwd):/src" -w /src/relays/dotrack-plugin-mirror-relay golang:1.25 go test -race -count=1 ./...`。
 
 ### 9.2 .NET 插件双目标构建、测试与打包（`net8.0` & `net10.0`）
 
-若 `DotRack.Sdk 0.0.2` 尚未推送至公有 NuGet.org，先从同级 `../dotrack` 仓库生成本地 feed：
+若 `Dotrack.Sdk 0.0.2` 尚未推送至公有 NuGet.org，先从同级 `../dotrack` 仓库生成本地 feed：
 
 ```bash
 bash ../dotrack/scripts/pack-release.sh --skip-tests --output ./artifacts/dotrack-feed
@@ -763,13 +765,13 @@ bash ../dotrack/scripts/pack-release.sh --skip-tests --output ./artifacts/dotrac
 执行双目标构建、全量测试（含跨语言夹具、单元测试与真实跨进程 E2E）：
 
 ```bash
-dotnet build DotRack.Plugins.sln -c Release \
+dotnet build Dotrack.Plugins.sln -c Release \
   -p:RestoreAdditionalProjectSources="$(pwd)/artifacts/dotrack-feed"
 
-dotnet test DotRack.Plugins.sln -c Release --no-build
+dotnet test Dotrack.Plugins.sln -c Release --no-build
 ```
 
-打包全部（或指定 `--plugin dotrack-mirror-plugin`）插件 `.nupkg`（自动识别 `./artifacts/dotrack-feed`，默认先跑单元测试并输出 SHA-256）：
+打包全部（或指定 `--plugin dotrack-plugin-mirror`）插件 `.nupkg`（自动识别 `./artifacts/dotrack-feed`，默认先跑单元测试并输出 SHA-256）：
 
 ```bash
 bash scripts/pack-plugins.sh --output ./artifacts/packages

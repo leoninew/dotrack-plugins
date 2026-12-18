@@ -57,7 +57,7 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-RELAY_DIR="${REPO_ROOT}/relays/mirror-relay"
+RELAY_DIR="${REPO_ROOT}/relays/dotrack-plugin-mirror-relay"
 
 if [[ -z "${COMMIT}" ]]; then
   if command -v git >/dev/null 2>&1 && git -C "${REPO_ROOT}" rev-parse --short HEAD >/dev/null 2>&1; then
@@ -107,13 +107,13 @@ verify_checksums() {
 
 LDFLAGS="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildDate=${BUILD_DATE}"
 
-echo "Building mirror-relay ${VERSION} (commit=${COMMIT}, date=${BUILD_DATE}) into ${ABS_OUTPUT_DIR}"
+echo "Building dotrack-plugin-mirror-relay ${VERSION} (commit=${COMMIT}, date=${BUILD_DATE}) into ${ABS_OUTPUT_DIR}"
 
 ASSETS=()
 for target in "${TARGETS[@]}"; do
   os="${target%/*}"
   arch="${target#*/}"
-  asset="mirror-relay-${VERSION}-${os}-${arch}"
+  asset="dotrack-plugin-mirror-relay-${VERSION}-${os}-${arch}"
   if [[ "${os}" == "windows" ]]; then
     asset="${asset}.exe"
   fi
@@ -122,7 +122,7 @@ for target in "${TARGETS[@]}"; do
   (
     cd "${RELAY_DIR}"
     CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" \
-      go build -trimpath -ldflags="${LDFLAGS}" -o "${out_path}" ./cmd/mirror-relay
+      go build -trimpath -ldflags="${LDFLAGS}" -o "${out_path}" ./cmd/dotrack-plugin-mirror-relay
   )
   ASSETS+=("${asset}")
 done
