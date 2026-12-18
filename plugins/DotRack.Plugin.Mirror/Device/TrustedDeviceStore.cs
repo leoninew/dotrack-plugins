@@ -239,6 +239,59 @@ public sealed class TrustedDeviceStore
     }
 
     /// <summary>
+    /// Directly approves a verified client device (for example, via a valid one-time join code proof)
+    /// without going through <c>pending-pairings.json</c> or <c>pair-decisions.json</c>,
+    /// immediately issuing a fresh <c>grt_&lt;24hex&gt;</c> and writing to <c>trusted-devices.json</c>.
+    /// </summary>
+    public TrustedDeviceRecord ApproveDirect(
+        string dataDirectory,
+        string clientDeviceId,
+        string deviceLabel,
+        string keyAlgorithm,
+        string clientPublicKey,
+        string clientFingerprint,
+        DateTimeOffset? now = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(clientDeviceId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(clientPublicKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(clientFingerprint);
+
+        var currentTime = now ?? DateTimeOffset.UtcNow;
+        var approvedAt = currentTime.ToString("O");
+        var grantId = Ed25519DeviceCrypto.GenerateGrantId();
+
+        var trustedRecord = new TrustedDeviceRecord
+        {
+            DeviceId = clientDeviceId.Trim(),
+            GrantId = grantId,
+            Label = string.IsNullOrWhiteSpace(deviceLabel) ? clientDeviceId.Trim() : deviceLabel.Trim(),
+            KeyAlgorithm = string.IsNullOrWhiteSpace(keyAlgorithm)
+                ? MirrorProtocolConstants.DeviceKeyAlgorithmEd25519
+                : keyAlgorithm.Trim(),
+            PublicKey = clientPublicKey.Trim(),
+            Fingerprint = clientFingerprint.Trim().ToLowerInvariant(),
+            ApprovedAt = approvedAt,
+            Revoked = false,
+            RevokedAt = null,
+        };
+
+        var trustedPath = GetTrustedDevicesPath(dataDirectory);
+        AtomicJsonFileStore.ExecuteWithFileLock(trustedPath, () =>
+        {
+            var doc = AtomicJsonFileStore.ReadOrDefault<TrustedDevicesDocument>(trustedPath) ?? new TrustedDevicesDocument();
+            var devices = doc.Devices
+                .Where(d => !string.Equals(d.DeviceId, trustedRecord.DeviceId, StringComparison.Ordinal))
+                .ToList();
+            devices.Add(trustedRecord);
+            AtomicJsonFileStore.WriteAtomic(trustedPath, new TrustedDevicesDocument { Devices = devices });
+            return true;
+        });
+
+        return trustedRecord;
+    }
+
+    /// <summary>
     /// Rejects a pending pairing matched by <c>confirmCode</c> or <c>requestId</c>, removing it from
     /// <c>pending-pairings.json</c> and queueing a rejection decision in <c>pair-decisions.json</c>.
     /// </summary>

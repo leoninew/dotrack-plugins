@@ -13,7 +13,7 @@ dotrack-plugins/
 │   ├── guides/mirror-usage.md          # 完整使用、零信任设备认证、策略/E2EE/后台任务与运维指南
 │   └── intent|plan|task|verification/  # 分阶段 SpecFlow 文档与验收记录
 ├── protocol/
-│   └── mirror-v1/                      # 跨语言二进制帧协议规范（SPEC.md）与共享夹具（frames.json / device_auth.json / stage3.json / unified_identity.json）
+│   └── mirror-v1/                      # 跨语言二进制帧协议规范（SPEC.md）与共享夹具（frames.json / device_auth.json / stage3.json / unified_identity.json / join_code.json）
 ├── relays/
 │   └── mirror-relay/                   # 轻量 Go 多平台中继服务（仅依赖 github.com/coder/websocket）+ 多架构 Dockerfile
 ├── plugins/
@@ -33,9 +33,9 @@ dotrack-plugins/
 
 ## 命令概览（`dotrack mirror`）
 
-- **一行配置与初始化**：`mirror setup <agent|client>`（别名 `init`）
+- **一行配置与初始化**：`mirror setup <agent|client>`（别名 `init`，`setup agent` 默认出一次性接入码）、`mirror invite`（签发/列举/清理一次性接入码）
 - **中继与凭据**：`mirror relay <download|path|start|status>`、`mirror auth <set|show|clear>`（仅 `caller-token` / `relay-api-token`）
-- **统一 Ed25519 身份与信任**：`mirror device <init|show|rotate>`、`mirror pair`（含 Agent 公钥钉扎）、`mirror trust <list|pending|approve|reject|revoke>`
+- **统一 Ed25519 身份与信任**：`mirror device <init|show|rotate>`、`mirror pair [--join-code <code|->]`（含 Agent 公钥钉扎）、`mirror trust <list|pending|approve|reject|revoke>`
 - **节点发现与探针**：`mirror agent`（零 `agent-secret`，`-a` 可选默认取规范化 `hostname`，支持 `--policy-file`/`--allow`/`--deny`/`--allow-cwd`/`--no-shell`/`--require-e2ee`/`--tag`/`--expose`）、`mirror targets [--tag]`、`mirror capabilities`（别名 `caps`）、`mirror ping`
 - **远端执行与快捷映射**：`mirror exec [--e2ee | --no-e2ee | --detach]`、`mirror alias <set|list|show|remove|export-shims>`、`mirror run <name> [-- args...]`
 - **后台异步任务**：`mirror jobs <list|status|logs|cancel>`（`list` 别名 `ls`）
@@ -49,12 +49,12 @@ curl -fsSL https://raw.githubusercontent.com/leoninew/dotrack/main/scripts/insta
 # 第 2 步：一行安装 mirror 插件（dotrack 内置 NuGet 客户端直连 nuget.org）
 dotrack plugin install dotrack-mirror-plugin
 
-# 第 3 步（被控机）：一行配置并上线（自动保存 Profile、初始化 Ed25519 身份、探测中继并上线）
+# 第 3 步（被控机）：一行配置并上线（自动保存 Profile、初始化 Ed25519 身份、默认签发 5 分钟一次性接入码并打印控制机复制命令）
 dotrack mirror setup agent -r https://your-relay.example.com --tag linux,dotnet --expose git,dotnet --start
 
-# 第 3 步（控制机）：一行配置、自动配对钉扎 Agent 公钥并校验端到端 PING（默认开启防 MITM --e2ee）
-dotrack mirror setup client -r https://your-relay.example.com -t <被控机hostname>
-# 在被控机执行 `dotrack mirror trust approve <6位确认码>` 后，控制机直接零冗余参数执行：
+# 第 3 步（控制机）：复制被控机屏幕打印的一行命令直接免审批完成配对、钉扎公钥与 PING（默认开启防 MITM --e2ee）
+dotrack mirror setup client -r https://your-relay.example.com -t <被控机hostname> --join-code <XXXX-XXXX>
+# 完成后控制机直接零冗余参数执行（后续新增控制机也可在被控机运行 `dotrack mirror invite` 签发新码，或继续使用 6 位确认码审批）：
 dotrack mirror exec -- git status --short
 ```
 
@@ -91,6 +91,7 @@ bash scripts/pack-plugins.sh --output ./artifacts/packages
 - 阶段 4（`mirror-unified-identity`）：[意图](docs/intent/20261217-mirror-unified-identity.md)、[计划](docs/plan/20261217-mirror-unified-identity.md)、[验收报告](docs/verification/20261217-mirror-unified-identity.md)
 - 多插件仓库收敛（`dotrack-plugins-restructure`）：[意图](docs/intent/20261217-dotrack-plugins-restructure.md)、[计划](docs/plan/20261217-dotrack-plugins-restructure.md)、[验收报告](docs/verification/20261217-dotrack-plugins-restructure.md)
 - 三步一行零门槛上手（`one-line-onboarding`）：[意图](docs/intent/20261217-one-line-onboarding.md)、[计划](docs/plan/20261217-one-line-onboarding.md)、[验收报告](docs/verification/20261217-one-line-onboarding.md)
+- 一次性接入码免审批配对（`mirror-join-code`）：[意图](docs/intent/20261218-mirror-join-code.md)、[计划](docs/plan/20261218-mirror-join-code.md)、[验收报告](docs/verification/20261218-mirror-join-code.md)
 
 ## 分阶段演进路线
 

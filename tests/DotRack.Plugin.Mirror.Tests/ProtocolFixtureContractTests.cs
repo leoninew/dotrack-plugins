@@ -15,6 +15,7 @@ public sealed class ProtocolFixtureContractTests
     private static readonly JsonDocument DeviceAuthFixtureDocument = LoadFixtureDocument("device_auth.json");
     private static readonly JsonDocument Stage3FixtureDocument = LoadFixtureDocument("stage3.json");
     private static readonly JsonDocument UnifiedIdentityFixtureDocument = LoadFixtureDocument("unified_identity.json");
+    private static readonly JsonDocument JoinCodeFixtureDocument = LoadFixtureDocument("join_code.json");
 
     private static JsonDocument LoadFixtureDocument(string fileName)
     {
@@ -102,7 +103,13 @@ public sealed class ProtocolFixtureContractTests
         var fixtureErrorCodes = root.GetProperty("errorCodes")
             .EnumerateArray()
             .Select(static e => e.GetString()!)
-            .ToArray();
+            .ToList();
+        var joinCodeError = JoinCodeFixtureDocument.RootElement.GetProperty("errorCode").GetString()!;
+        if (!fixtureErrorCodes.Contains(joinCodeError, StringComparer.Ordinal))
+        {
+            fixtureErrorCodes.Add(joinCodeError);
+        }
+
         Assert.Equal(fixtureErrorCodes, MirrorErrorCodes.StandardErrorCodes);
     }
 
@@ -858,6 +865,98 @@ public sealed class ProtocolFixtureContractTests
             using var actualDoc = JsonDocument.Parse(redecoded.Payload);
             AssertJsonElementEquivalent(expectedDoc.RootElement, actualDoc.RootElement, name);
         }
+    }
+
+    [Fact]
+    public void JoinCodeFixture_NormalizationDeterministicProofAndFrameSample_MatchByteForByte()
+    {
+        var root = JoinCodeFixtureDocument.RootElement;
+
+        Assert.Equal(MirrorProtocolConstants.JoinCodeDomainPrefix, root.GetProperty("domainPrefix").GetString());
+        Assert.Equal(MirrorProtocolConstants.JoinCodeAlphabet, root.GetProperty("alphabet").GetString());
+        Assert.Equal(MirrorProtocolConstants.JoinCodeLength, root.GetProperty("codeLength").GetInt32());
+        Assert.Equal(MirrorErrorCodes.JoinCodeInvalid, root.GetProperty("errorCode").GetString());
+        Assert.Contains(MirrorErrorCodes.JoinCodeInvalid, MirrorErrorCodes.StandardErrorCodes);
+
+        var policy = root.GetProperty("policy");
+        Assert.Equal(MirrorProtocolConstants.JoinCodeDefaultTtlSeconds, policy.GetProperty("defaultTtlSeconds").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.JoinCodeMinTtlSeconds, policy.GetProperty("minTtlSeconds").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.JoinCodeMaxTtlSeconds, policy.GetProperty("maxTtlSeconds").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.JoinCodeDefaultMaxUses, policy.GetProperty("defaultMaxUses").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.JoinCodeMaxUsesLimit, policy.GetProperty("maxUsesLimit").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.JoinCodeMaxFailedAttempts, policy.GetProperty("maxFailedAttempts").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.MaxJoinProofLength, policy.GetProperty("maxJoinProofLength").GetInt32());
+
+        foreach (var sample in root.GetProperty("normalizationSamples").EnumerateArray())
+        {
+            var input = sample.GetProperty("input").GetString()!;
+            var expected = sample.GetProperty("expected").GetString()!;
+            Assert.True(JoinCodeCrypto.TryNormalize(input, out var actual), $"Expected '{input}' to normalize.");
+            Assert.Equal(expected, actual);
+            Assert.Equal($"{expected[..4]}-{expected[4..]}", JoinCodeCrypto.FormatDisplay(actual));
+        }
+
+        foreach (var invalid in root.GetProperty("invalidCodes").EnumerateArray())
+        {
+            var raw = invalid.GetString();
+            Assert.False(JoinCodeCrypto.TryNormalize(raw, out _), $"Expected '{raw}' to be rejected.");
+        }
+
+        var vector = root.GetProperty("vector");
+        var displayCode = vector.GetProperty("joinCodeDisplay").GetString()!;
+        var normalizedCode = vector.GetProperty("joinCodeNormalized").GetString()!;
+        var agentId = vector.GetProperty("agentId").GetString()!;
+        var clientDeviceId = vector.GetProperty("clientDeviceId").GetString()!;
+        var clientPublicKey = vector.GetProperty("clientPublicKey").GetString()!;
+        var issuedAt = vector.GetProperty("clientProofIssuedAt").GetString()!;
+        var expectedCanonical = vector.GetProperty("canonicalMessage").GetString()!;
+        var expectedHex = vector.GetProperty("joinProofHex").GetString()!;
+        var expectedBase64Url = vector.GetProperty("joinProofBase64Url").GetString()!;
+
+        Assert.True(JoinCodeCrypto.TryNormalize(displayCode, out var norm));
+        Assert.Equal(normalizedCode, norm);
+        Assert.Equal(expectedCanonical, JoinCodeCrypto.BuildJoinProofMessage(agentId, clientDeviceId, clientPublicKey, issuedAt));
+
+        var actualProof = JoinCodeCrypto.ComputeProof(displayCode, agentId, clientDeviceId, clientPublicKey, issuedAt);
+        Assert.Equal(expectedBase64Url, actualProof);
+        Assert.True(Ed25519DeviceCrypto.TryBase64UrlDecode(actualProof, out var rawProofBytes));
+        Assert.Equal(expectedHex, Convert.ToHexString(rawProofBytes).ToLowerInvariant());
+
+        Assert.True(JoinCodeCrypto.VerifyProof(displayCode, agentId, clientDeviceId, clientPublicKey, issuedAt, expectedBase64Url));
+        Assert.True(JoinCodeCrypto.VerifyProof(normalizedCode, agentId, clientDeviceId, clientPublicKey, issuedAt, expectedBase64Url));
+        Assert.False(JoinCodeCrypto.VerifyProof(displayCode, "other-agent", clientDeviceId, clientPublicKey, issuedAt, expectedBase64Url));
+        Assert.False(JoinCodeCrypto.VerifyProof(displayCode, agentId, clientDeviceId, clientPublicKey, "2026-12-17T06:00:01Z", expectedBase64Url));
+
+        var tamperedChar = expectedBase64Url[0] == 'A' ? 'B' : 'A';
+        var tamperedProof = tamperedChar + expectedBase64Url[1..];
+        Assert.False(JoinCodeCrypto.VerifyProof(displayCode, agentId, clientDeviceId, clientPublicKey, issuedAt, tamperedProof));
+
+        // Verify PAIR_REQUEST frame with joinProof headerHex and round-trip payload
+        var frameSample = root.GetProperty("frameSample");
+        var frameType = (MirrorFrameType)frameSample.GetProperty("type").GetByte();
+        var streamId = frameSample.GetProperty("streamId").GetUInt32();
+        var flags = (MirrorFrameFlags)frameSample.GetProperty("flags").GetUInt16();
+        var expectedHeaderHex = frameSample.GetProperty("headerHex").GetString()!;
+        var payloadElement = frameSample.GetProperty("payload");
+        var payloadBytes = Encoding.UTF8.GetBytes(payloadElement.GetRawText());
+
+        var encoded = MirrorFrameCodec.Encode(MirrorFrame.Create(frameType, streamId, flags, payloadBytes));
+        Assert.Equal(expectedHeaderHex, Convert.ToHexString(encoded.AsSpan(0, MirrorProtocolConstants.HeaderSizeBytes)).ToLowerInvariant());
+
+        var decoded = MirrorFrameCodec.Decode(encoded);
+        var pairRequest = decoded.DecodeJsonPayload<PairRequestPayload>();
+        Assert.Equal(expectedBase64Url, pairRequest.JoinProof);
+        Assert.True(JoinCodeCrypto.VerifyProof(
+            displayCode,
+            pairRequest.AgentId,
+            pairRequest.ClientDeviceId,
+            pairRequest.ClientPublicKey,
+            pairRequest.ClientProofIssuedAt,
+            pairRequest.JoinProof));
+
+        var reEncoded = ReencodeTypedSample(decoded);
+        using var reEncodedDoc = JsonDocument.Parse(reEncoded.Payload);
+        AssertJsonElementEquivalent(payloadElement, reEncodedDoc.RootElement, "join_code.frameSample.payload");
     }
 
     private static string FlipFirstSignatureByte(string sigBase64Url)

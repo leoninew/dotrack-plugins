@@ -14,6 +14,9 @@ public static class MirrorSecretKeys
     /// <summary>Environment variable overriding the relay HTTP API bearer token.</summary>
     public const string EnvRelayApiToken = "DOTRACK_MIRROR_RELAY_API_TOKEN";
 
+    /// <summary>Optional environment variable providing a one-time join code for non-interactive client pairing.</summary>
+    public const string EnvJoinCode = "DOTRACK_MIRROR_JOIN_CODE";
+
     /// <summary>Default <c>ISecretStore</c> key for the caller token.</summary>
     public const string DefaultCallerTokenKey = "caller-token";
 

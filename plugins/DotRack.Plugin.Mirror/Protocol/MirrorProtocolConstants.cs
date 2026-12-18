@@ -95,6 +95,36 @@ public static class MirrorProtocolConstants
     /// <summary>Default maximum global in-flight pairing requests.</summary>
     public const int PairingMaxGlobalCount = 256;
 
+    /// <summary>Domain prefix for HMAC-SHA256 one-time join-code proofs (<c>SPEC.md</c> Section 11).</summary>
+    public const string JoinCodeDomainPrefix = "dotrack-mirror-v1:join-proof";
+
+    /// <summary>30-character Crockford Base32 subset alphabet excluding ambiguous characters (0/O/1/I/L).</summary>
+    public const string JoinCodeAlphabet = "ABCDEFGHJKMNPQRSTVWXYZ23456789";
+
+    /// <summary>Normalized character length of a one-time join code (formatted as <c>XXXX-XXXX</c>).</summary>
+    public const int JoinCodeLength = 8;
+
+    /// <summary>Default lifetime in seconds for a one-time join code (5 minutes).</summary>
+    public const int JoinCodeDefaultTtlSeconds = 300;
+
+    /// <summary>Minimum allowed lifetime in seconds for a one-time join code.</summary>
+    public const int JoinCodeMinTtlSeconds = 30;
+
+    /// <summary>Maximum allowed lifetime in seconds for a one-time join code (1 hour).</summary>
+    public const int JoinCodeMaxTtlSeconds = 3600;
+
+    /// <summary>Default maximum number of uses for a one-time join code.</summary>
+    public const int JoinCodeDefaultMaxUses = 1;
+
+    /// <summary>Upper bound on <c>--uses</c> when issuing a join code.</summary>
+    public const int JoinCodeMaxUsesLimit = 20;
+
+    /// <summary>Number of consecutive failed proof verifications before an active join code is locked and destroyed.</summary>
+    public const int JoinCodeMaxFailedAttempts = 5;
+
+    /// <summary>Maximum permitted character length of <c>joinProof</c> on the wire.</summary>
+    public const int MaxJoinProofLength = 128;
+
     /// <summary>Canonical Stage 3 E2EE algorithm identifier.</summary>
     public const string E2eeAlgorithmX25519Aes256Gcm = "x25519-aes256gcm";
 

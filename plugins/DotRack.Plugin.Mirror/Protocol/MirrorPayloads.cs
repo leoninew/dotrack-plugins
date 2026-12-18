@@ -303,6 +303,9 @@ public sealed record PairRequestPayload
 
     /// <summary>UTC RFC3339 timestamp when <see cref="ClientProof"/> was issued.</summary>
     public string ClientProofIssuedAt { get; init; } = string.Empty;
+
+    /// <summary>Optional unpadded base64url HMAC-SHA256 one-time join-code proof (<c>SPEC.md</c> Section 11).</summary>
+    public string? JoinProof { get; init; }
 }
 
 /// <summary>

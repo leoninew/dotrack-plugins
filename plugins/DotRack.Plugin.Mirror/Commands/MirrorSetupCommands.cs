@@ -33,6 +33,7 @@ public sealed class MirrorSetupAgentCommand : CommandBase<MirrorSetupCommand>
     private readonly MirrorAgentRunner _agentRunner;
     private readonly MirrorCredentialResolver _credentialResolver;
     private readonly ToolCapabilityProber _capabilityProber;
+    private readonly JoinCodeStore _joinCodeStore;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorSetupAgentCommand"/> class for DI activation.
@@ -44,7 +45,8 @@ public sealed class MirrorSetupAgentCommand : CommandBase<MirrorSetupCommand>
         MirrorProfileSettingsStore profileStore,
         MirrorAgentRunner agentRunner,
         MirrorCredentialResolver credentialResolver,
-        ToolCapabilityProber capabilityProber)
+        ToolCapabilityProber capabilityProber,
+        JoinCodeStore joinCodeStore)
     {
         _relayHttpClient = relayHttpClient ?? throw new ArgumentNullException(nameof(relayHttpClient));
         _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
@@ -52,6 +54,21 @@ public sealed class MirrorSetupAgentCommand : CommandBase<MirrorSetupCommand>
         _agentRunner = agentRunner ?? throw new ArgumentNullException(nameof(agentRunner));
         _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
         _capabilityProber = capabilityProber ?? throw new ArgumentNullException(nameof(capabilityProber));
+        _joinCodeStore = joinCodeStore ?? throw new ArgumentNullException(nameof(joinCodeStore));
+    }
+
+    /// <summary>
+    /// Compatibility constructor using a default <see cref="JoinCodeStore"/>.
+    /// </summary>
+    public MirrorSetupAgentCommand(
+        IRelayHttpClient relayHttpClient,
+        DeviceIdentityStore identityStore,
+        MirrorProfileSettingsStore profileStore,
+        MirrorAgentRunner agentRunner,
+        MirrorCredentialResolver credentialResolver,
+        ToolCapabilityProber capabilityProber)
+        : this(relayHttpClient, identityStore, profileStore, agentRunner, credentialResolver, capabilityProber, new JoinCodeStore())
+    {
     }
 
     [Option("-r|--relay", Description = "Relay base URL (persisted to the active profile; inherits existing config if omitted).")]
@@ -108,6 +125,12 @@ public sealed class MirrorSetupAgentCommand : CommandBase<MirrorSetupCommand>
     [Option("--timeout", Description = "Relay /healthz probe timeout in seconds (default: 10).")]
     public int TimeoutSeconds { get; set; } = MirrorProtocolConstants.HeartbeatTimeoutSeconds;
 
+    [Option("--no-join-code", Description = "Do not automatically issue a one-time join code for zero-approval client onboarding.")]
+    public bool NoJoinCode { get; set; }
+
+    [Option("--join-code-ttl", Description = "Lifetime in seconds for the generated one-time join code (30-3600, default: 300).")]
+    public int JoinCodeTtlSeconds { get; set; } = MirrorProtocolConstants.JoinCodeDefaultTtlSeconds;
+
     /// <inheritdoc />
     public override async Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
     {
@@ -116,6 +139,15 @@ public sealed class MirrorSetupAgentCommand : CommandBase<MirrorSetupCommand>
         if (TimeoutSeconds <= 0)
         {
             throw new CommandUsageException("--timeout must be a positive integer.", "mirror setup agent", "--timeout");
+        }
+
+        if (JoinCodeTtlSeconds < MirrorProtocolConstants.JoinCodeMinTtlSeconds ||
+            JoinCodeTtlSeconds > MirrorProtocolConstants.JoinCodeMaxTtlSeconds)
+        {
+            throw new CommandUsageException(
+                $"--join-code-ttl must be between {MirrorProtocolConstants.JoinCodeMinTtlSeconds} and {MirrorProtocolConstants.JoinCodeMaxTtlSeconds} seconds.",
+                "mirror setup agent",
+                "--join-code-ttl");
         }
 
         var existingSettings = MirrorSettings.FromContext(context, _profileStore);
@@ -258,7 +290,32 @@ public sealed class MirrorSetupAgentCommand : CommandBase<MirrorSetupCommand>
             }
         }
 
-        var nextClientCommand = $"dotrack mirror setup client -r {normalizedRelayUrl} -t {validatedAgentId}";
+        JoinCodeCreateResult? joinCodeResult = null;
+        if (!NoJoinCode)
+        {
+            joinCodeResult = _joinCodeStore.Create(
+                context.Paths.DataDirectory,
+                validatedAgentId,
+                JoinCodeTtlSeconds,
+                MirrorProtocolConstants.JoinCodeDefaultMaxUses,
+                label: "setup-agent");
+        }
+
+        var nextClientCommand = joinCodeResult is not null
+            ? $"dotrack mirror setup client -r {normalizedRelayUrl} -t {validatedAgentId} --join-code {joinCodeResult.DisplayCode}"
+            : $"dotrack mirror setup client -r {normalizedRelayUrl} -t {validatedAgentId}";
+
+        var configWarnings = MirrorSetupConfigShadowDetector.DetectOverrides(
+            context.Configuration,
+            profileName,
+            savedRelayUrl: normalizedRelayUrl,
+            savedDefaultTarget: null,
+            savedAgentId: validatedAgentId);
+
+        foreach (var warning in configWarnings)
+        {
+            context.Output.WriteDiagnostic($"[mirror:config_shadowed] {warning}");
+        }
 
         if (Start)
         {
@@ -297,6 +354,11 @@ public sealed class MirrorSetupAgentCommand : CommandBase<MirrorSetupCommand>
             var capabilities = _capabilityProber.BuildCapabilities(mergedPolicy);
 
             context.Output.WriteDiagnostic($"Configured mirror agent '{validatedAgentId}' (profile '{profileName}', device '{identity.DeviceId}', fingerprint '{identity.Fingerprint}').");
+            if (joinCodeResult is not null)
+            {
+                context.Output.WriteDiagnostic($"One-time join code: {joinCodeResult.DisplayCode} (expires {joinCodeResult.Record.ExpiresAt}, single-use)");
+            }
+
             context.Output.WriteDiagnostic($"Run on client host: {nextClientCommand}");
             context.Output.Flush();
 
@@ -348,6 +410,9 @@ public sealed class MirrorSetupAgentCommand : CommandBase<MirrorSetupCommand>
                 ProbeSkipped = SkipProbe,
                 RelayStatus = health?.Status,
                 RelayVersion = health?.Version,
+                JoinCode = joinCodeResult?.DisplayCode,
+                JoinCodeExpiresAt = joinCodeResult?.Record.ExpiresAt,
+                Warnings = configWarnings,
                 NextClientCommand = nextClientCommand,
                 NextStartCommand = "dotrack mirror agent",
             });
@@ -366,7 +431,21 @@ public sealed class MirrorSetupAgentCommand : CommandBase<MirrorSetupCommand>
                 SkipProbe
                     ? "  Relay Health: skipped (--skip-probe)"
                     : $"  Relay Health: {health?.Status ?? "ok"} (version={health?.Version ?? "unknown"}, mode={health?.Mode ?? "unknown"})");
+            if (joinCodeResult is not null)
+            {
+                context.Output.WriteResultLine($"  Join Code   : {joinCodeResult.DisplayCode} (expires {joinCodeResult.Record.ExpiresAt}, single-use)");
+            }
+
             context.Output.WriteResultLine($"  Profile File: {profilePath}");
+            if (configWarnings.Count > 0)
+            {
+                context.Output.WriteResultLine("Warnings:");
+                foreach (var warning in configWarnings)
+                {
+                    context.Output.WriteResultLine($"  - {warning}");
+                }
+            }
+
             context.Output.WriteResultLine("Next steps:");
             context.Output.WriteResultLine("  1. Start agent on this host : dotrack mirror agent");
             context.Output.WriteResultLine($"  2. Setup client on B host   : {nextClientCommand}");
@@ -432,6 +511,7 @@ public sealed class MirrorSetupClientCommand : CommandBase<MirrorSetupCommand>
     private readonly MirrorProfileSettingsStore _profileStore;
     private readonly MirrorPairingService _pairingService;
     private readonly MirrorPingService _pingService;
+    private readonly IEnvironmentVariableProvider _envProvider;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorSetupClientCommand"/> class for DI activation.
@@ -443,7 +523,8 @@ public sealed class MirrorSetupClientCommand : CommandBase<MirrorSetupCommand>
         TrustedDeviceStore trustStore,
         MirrorProfileSettingsStore profileStore,
         MirrorPairingService pairingService,
-        MirrorPingService pingService)
+        MirrorPingService pingService,
+        IEnvironmentVariableProvider envProvider)
     {
         _relayHttpClient = relayHttpClient ?? throw new ArgumentNullException(nameof(relayHttpClient));
         _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
@@ -451,6 +532,21 @@ public sealed class MirrorSetupClientCommand : CommandBase<MirrorSetupCommand>
         _profileStore = profileStore ?? throw new ArgumentNullException(nameof(profileStore));
         _pairingService = pairingService ?? throw new ArgumentNullException(nameof(pairingService));
         _pingService = pingService ?? throw new ArgumentNullException(nameof(pingService));
+        _envProvider = envProvider ?? throw new ArgumentNullException(nameof(envProvider));
+    }
+
+    /// <summary>
+    /// Compatibility constructor using the system environment variable provider.
+    /// </summary>
+    public MirrorSetupClientCommand(
+        IRelayHttpClient relayHttpClient,
+        DeviceIdentityStore identityStore,
+        TrustedDeviceStore trustStore,
+        MirrorProfileSettingsStore profileStore,
+        MirrorPairingService pairingService,
+        MirrorPingService pingService)
+        : this(relayHttpClient, identityStore, trustStore, profileStore, pairingService, pingService, new SystemEnvironmentVariableProvider())
+    {
     }
 
     [Option("-r|--relay", Description = "Relay base URL (persisted to the active profile; inherits existing config if omitted).")]
@@ -480,8 +576,11 @@ public sealed class MirrorSetupClientCommand : CommandBase<MirrorSetupCommand>
     [Option("--no-pair", Description = "Skip automatic device pairing even when a target agent is specified.")]
     public bool NoPair { get; set; }
 
-    [Option("--force-pair", Description = "Re-run 6-digit confirmation pairing even when the target is already paired.")]
+    [Option("--force-pair", Description = "Re-run pairing even when the target is already paired.")]
     public bool ForcePair { get; set; }
+
+    [Option("--join-code", Description = "One-time join code issued by the target agent (XXXX-XXXX, or '-' to read from stdin; also reads DOTRACK_MIRROR_JOIN_CODE).")]
+    public string? JoinCode { get; set; }
 
     [Option("--timeout", Description = "Maximum seconds for pairing and probe operations (default: 120).")]
     public int TimeoutSeconds { get; set; } = MirrorProtocolConstants.PairingDefaultTtlSeconds;
@@ -513,6 +612,28 @@ public sealed class MirrorSetupClientCommand : CommandBase<MirrorSetupCommand>
                 "mirror setup client",
                 "--force-pair");
         }
+
+        if (NoPair && JoinCode is not null)
+        {
+            throw new CommandUsageException(
+                "--join-code and --no-pair cannot be used together.",
+                "mirror setup client",
+                "--join-code");
+        }
+
+        if (ApiTokenStdin && string.Equals(JoinCode?.Trim(), "-", StringComparison.Ordinal))
+        {
+            throw new CommandUsageException(
+                "--api-token-stdin and '--join-code -' cannot both read from standard input.",
+                "mirror setup client",
+                "--join-code");
+        }
+
+        var normalizedJoinCode = NoPair
+            ? null
+            : await MirrorPairingService
+                .ResolveJoinCodeAsync(JoinCode, _envProvider, context, "mirror setup client", cancellationToken)
+                .ConfigureAwait(false);
 
         var existingSettings = MirrorSettings.FromContext(context, _profileStore);
         var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, existingSettings, "mirror setup client");
@@ -717,6 +838,7 @@ public sealed class MirrorSetupClientCommand : CommandBase<MirrorSetupCommand>
                             AllowCleartextFallback = allowFallback,
                             PollInterval = PollInterval,
                             ExistingIdentity = identity,
+                            NormalizedJoinCode = normalizedJoinCode,
                         },
                         context,
                         cancellationToken)
@@ -785,6 +907,18 @@ public sealed class MirrorSetupClientCommand : CommandBase<MirrorSetupCommand>
 
         const string nextExecCommand = "dotrack mirror exec -- <cmd>";
 
+        var configWarnings = MirrorSetupConfigShadowDetector.DetectOverrides(
+            context.Configuration,
+            profileName,
+            savedRelayUrl: normalizedRelayUrl,
+            savedDefaultTarget: targetAgentId,
+            savedAgentId: null);
+
+        foreach (var warning in configWarnings)
+        {
+            context.Output.WriteDiagnostic($"[mirror:config_shadowed] {warning}");
+        }
+
         if (context.Format == OutputFormat.Json)
         {
             context.Output.WriteJson(new
@@ -816,6 +950,7 @@ public sealed class MirrorSetupClientCommand : CommandBase<MirrorSetupCommand>
                 PingSkipped = pingSkipped,
                 EndToEndRttMs = pingOutcome?.EndToEndRttMs,
                 RelayRttMs = pingOutcome?.RelayRttMs,
+                Warnings = configWarnings,
                 NextExecCommand = nextExecCommand,
             });
         }
@@ -847,6 +982,15 @@ public sealed class MirrorSetupClientCommand : CommandBase<MirrorSetupCommand>
             }
 
             context.Output.WriteResultLine($"  Profile File: {profilePath}");
+            if (configWarnings.Count > 0)
+            {
+                context.Output.WriteResultLine("Warnings:");
+                foreach (var warning in configWarnings)
+                {
+                    context.Output.WriteResultLine($"  - {warning}");
+                }
+            }
+
             context.Output.WriteResultLine($"Next step: {nextExecCommand}");
         }
 
@@ -889,5 +1033,72 @@ public sealed class MirrorSetupClientCommand : CommandBase<MirrorSetupCommand>
         }
 
         return exitCode;
+    }
+}
+
+internal static class MirrorSetupConfigShadowDetector
+{
+    public static IReadOnlyList<string> DetectOverrides(
+        Microsoft.Extensions.Configuration.IConfiguration configuration,
+        string profileName,
+        string? savedRelayUrl,
+        string? savedDefaultTarget,
+        string? savedAgentId)
+    {
+        var warnings = new List<string>();
+
+        CheckKey(
+            configuration,
+            MirrorConfigurationKeys.RelayUrl,
+            savedRelayUrl,
+            profileName,
+            normalizeUrl: true,
+            warnings);
+        CheckKey(
+            configuration,
+            MirrorConfigurationKeys.DefaultTarget,
+            savedDefaultTarget,
+            profileName,
+            normalizeUrl: false,
+            warnings);
+        CheckKey(
+            configuration,
+            MirrorConfigurationKeys.AgentId,
+            savedAgentId,
+            profileName,
+            normalizeUrl: false,
+            warnings);
+
+        return warnings;
+    }
+
+    private static void CheckKey(
+        Microsoft.Extensions.Configuration.IConfiguration configuration,
+        string key,
+        string? savedValue,
+        string profileName,
+        bool normalizeUrl,
+        List<string> warnings)
+    {
+        if (string.IsNullOrWhiteSpace(savedValue))
+        {
+            return;
+        }
+
+        var hostRaw = configuration[key];
+        if (string.IsNullOrWhiteSpace(hostRaw))
+        {
+            return;
+        }
+
+        var hostTrimmed = normalizeUrl ? hostRaw.Trim().TrimEnd('/') : hostRaw.Trim();
+        var savedTrimmed = normalizeUrl ? savedValue.Trim().TrimEnd('/') : savedValue.Trim();
+        var comparison = normalizeUrl ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        if (!string.Equals(hostTrimmed, savedTrimmed, comparison))
+        {
+            warnings.Add(
+                $"Host configuration '{key}' ('{hostTrimmed}') overrides profile '{profileName}' value ('{savedTrimmed}'). Run 'dotrack config unset {key}' (or remove the overriding environment variable) so zero-argument commands use '{savedTrimmed}'.");
+        }
     }
 }

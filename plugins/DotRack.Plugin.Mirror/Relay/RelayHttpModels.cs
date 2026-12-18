@@ -150,6 +150,9 @@ public sealed record CreatePairingRequest
 
     /// <summary>UTC RFC3339 timestamp when <see cref="ClientProof"/> was generated.</summary>
     public string ClientProofIssuedAt { get; init; } = string.Empty;
+
+    /// <summary>Optional unpadded base64url HMAC-SHA256 one-time join-code proof (<c>SPEC.md</c> Section 11).</summary>
+    public string? JoinProof { get; init; }
 }
 
 /// <summary>
@@ -171,6 +174,9 @@ public sealed record CreatePairingResponse
 
     /// <summary>Current pairing status (<c>pending</c>).</summary>
     public string Status { get; init; } = string.Empty;
+
+    /// <summary>Optional machine-readable rejection reason (for example, <c>join_code_invalid</c>).</summary>
+    public string? Reason { get; init; }
 
     /// <summary>UTC RFC3339 expiration timestamp.</summary>
     public string ExpiresAt { get; init; } = string.Empty;
@@ -204,6 +210,9 @@ public sealed record PairingStatusResponse
 
     /// <summary>16-character lowercase hex SHA-256 fingerprint of <see cref="AgentPublicKey"/> (Stage 4).</summary>
     public string? AgentFingerprint { get; init; }
+
+    /// <summary>Optional machine-readable rejection reason (for example, <c>join_code_invalid</c>).</summary>
+    public string? Reason { get; init; }
 
     /// <summary>UTC RFC3339 expiration timestamp.</summary>
     public string ExpiresAt { get; init; } = string.Empty;

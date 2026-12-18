@@ -44,6 +44,7 @@ type CreatePairingRequest struct {
 	ClientPublicKey     string `json:"clientPublicKey"`
 	ClientProof         string `json:"clientProof"`
 	ClientProofIssuedAt string `json:"clientProofIssuedAt"`
+	JoinProof           string `json:"joinProof,omitempty"`
 }
 
 type CreatePairingResponse struct {
@@ -64,6 +65,7 @@ type PairingStatusResponse struct {
 	AgentDeviceID    string        `json:"agentDeviceId,omitempty"`
 	AgentPublicKey   string        `json:"agentPublicKey,omitempty"`
 	AgentFingerprint string        `json:"agentFingerprint,omitempty"`
+	Reason           string        `json:"reason,omitempty"`
 	ExpiresAt        string        `json:"expiresAt"`
 }
 

@@ -24,7 +24,7 @@ dotrack plugin install dotrack-mirror-plugin
 `dotrack mirror setup`（别名 `init`）会将非机密默认项原子写入插件级多 Profile 设置 `<DataDir>/mirror/profiles/<profile>.json`（绝不写入任何密钥/令牌，且优先级严格低于显式 CLI 选项与 `dotrack config set`）：
 
 ```bash
-# 被控机（环境 A）：一行写入中继、目录、标签、强制 E2EE，初始化 Ed25519 身份、探测 /healthz 并立即上线
+# 被控机（环境 A）：一行写入中继、目录、标签、强制 E2EE，初始化 Ed25519 身份、默认签发 5 分钟一次性接入码并立即上线
 dotrack mirror setup agent \
   -r https://your-relay.example.com \
   --workdir /workspace \
@@ -32,16 +32,40 @@ dotrack mirror setup agent \
   --expose git,dotnet \
   --require-e2ee \
   --start
+# 屏幕会打印形如 `dotrack mirror setup client -r ... -t <hostname> --join-code K7M9-P2XQ` 的一键复制命令；
+# 若不需要自动生成接入码可加 --no-join-code（自定义有效期用 --join-code-ttl <30..3600>）。
 # 仅配置不立即启动时去掉 --start，之后直接无参运行 `dotrack mirror agent` 即可。
 
-# 控制机（环境 B）：一行写入中继与默认目标（默认 defaultE2ee=true）、初始化身份、自动发起 6 位码配对钉扎公钥并执行 PING
+# 控制机（环境 B）：携带一次性接入码直接免审批配对、钉扎公钥并执行 PING（默认 defaultE2ee=true）
 dotrack mirror setup client \
   -r https://your-relay.example.com \
-  -t <被控机hostname>
-# 在被控机运行 `dotrack mirror trust approve <6位确认码>` 后，控制机直接零参数执行：
+  -t <被控机hostname> \
+  --join-code K7M9-P2XQ
+# 完成后控制机直接零参数执行：
 dotrack mirror exec -- git status --short
+# 若不传 --join-code，则自动走原有 6 位确认码 + `dotrack mirror trust approve <6位确认码>` 人工审批；
 # 若单次需要明文执行可传 --no-e2ee；重新运行 `dotrack mirror setup client` 会幂等跳过已配对目标（加 --force-pair 强制重配）。
 ```
+
+#### 随时签发一次性接入码（`dotrack mirror invite`）
+
+被控机运行在后台或首次接入码过期/用毕后，可在被控机随时签发新的一次性接入码（默认 5 分钟有效期、单次消费即删、累计 5 次失败自动锁定销毁；中继仅透传基于 `HMAC-SHA256` 绑定客户端公钥的 `joinProof`，全程看不到明文码）：
+
+```bash
+# 签发 1 个默认 5 分钟、单次有效的接入码并打印可复制的客户端接入命令
+dotrack mirror invite
+
+# 自定义有效期、可用次数与备注
+dotrack mirror invite --ttl 600 --uses 2 --label "team-laptop"
+
+# 查看当前活跃接入码元数据（严禁打印明文码）
+dotrack mirror invite --list
+
+# 立即清空当前活跃接入码（可加 -a <agentId> 仅清空指定节点）
+dotrack mirror invite --clear
+```
+
+控制机除通过 `--join-code <XXXX-XXXX>` 传参外，也支持 `--join-code -` 从标准输入读取，或通过环境变量 `DOTRACK_MIRROR_JOIN_CODE` 传入（CLI 优先）；无效、已用完或过期的接入码会立即返回 `[mirror:join_code_invalid]`（退出码 `255`）。
 
 ### 1.3 网络与标识符约束
 

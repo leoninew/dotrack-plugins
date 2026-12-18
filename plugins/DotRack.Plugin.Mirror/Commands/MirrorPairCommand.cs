@@ -4,26 +4,39 @@ using DotRack.Plugin.Mirror.Configuration;
 using DotRack.Plugin.Mirror.Device;
 using DotRack.Plugin.Mirror.Protocol;
 using DotRack.Plugin.Mirror.Relay;
+using DotRack.Plugin.Mirror.Security;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DotRack.Plugin.Mirror.Commands;
 
 /// <summary>
 /// Initiates a Stage 2 zero-trust Ed25519 device pairing request with a remote mirror agent
-/// using a 6-digit out-of-band confirmation code.
+/// using a 6-digit out-of-band confirmation code or a one-time join code (<c>--join-code</c>).
 /// </summary>
-[Command("pair", Description = "Pair this device with a remote mirror agent using a 6-digit confirmation code.")]
+[Command("pair", Description = "Pair this device with a remote mirror agent using a 6-digit confirmation code or one-time join code.")]
 public sealed class MirrorPairCommand : CommandBase<MirrorRootCommand>
 {
     private readonly MirrorPairingService _pairingService;
+    private readonly IEnvironmentVariableProvider _envProvider;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorPairCommand"/> class using the shared pairing service.
     /// </summary>
     [ActivatorUtilitiesConstructor]
-    public MirrorPairCommand(MirrorPairingService pairingService)
+    public MirrorPairCommand(
+        MirrorPairingService pairingService,
+        IEnvironmentVariableProvider envProvider)
     {
         _pairingService = pairingService ?? throw new ArgumentNullException(nameof(pairingService));
+        _envProvider = envProvider ?? throw new ArgumentNullException(nameof(envProvider));
+    }
+
+    /// <summary>
+    /// Compatibility constructor using the system environment variable provider.
+    /// </summary>
+    public MirrorPairCommand(MirrorPairingService pairingService)
+        : this(pairingService, new SystemEnvironmentVariableProvider())
+    {
     }
 
     /// <summary>
@@ -32,8 +45,9 @@ public sealed class MirrorPairCommand : CommandBase<MirrorRootCommand>
     internal MirrorPairCommand(
         IRelayHttpClient relayHttpClient,
         DeviceIdentityStore identityStore,
-        TrustedDeviceStore trustStore)
-        : this(new MirrorPairingService(relayHttpClient, identityStore, trustStore))
+        TrustedDeviceStore trustStore,
+        IEnvironmentVariableProvider? envProvider = null)
+        : this(new MirrorPairingService(relayHttpClient, identityStore, trustStore), envProvider ?? new SystemEnvironmentVariableProvider())
     {
     }
 
@@ -52,6 +66,9 @@ public sealed class MirrorPairCommand : CommandBase<MirrorRootCommand>
     [Option("--allow-cleartext-fallback", Description = "Allow 0600 file fallback on headless Unix environments without a keyring.")]
     public bool AllowCleartextFallback { get; set; }
 
+    [Option("--join-code", Description = "One-time join code issued by the target agent (XXXX-XXXX, or '-' to read from stdin; also reads DOTRACK_MIRROR_JOIN_CODE).")]
+    public string? JoinCode { get; set; }
+
     internal TimeSpan PollInterval { get; set; } = TimeSpan.FromMilliseconds(250);
 
     /// <inheritdoc />
@@ -63,6 +80,10 @@ public sealed class MirrorPairCommand : CommandBase<MirrorRootCommand>
         {
             throw new CommandUsageException("--timeout must be a positive integer.", "mirror pair", "--timeout");
         }
+
+        var normalizedJoinCode = await MirrorPairingService
+            .ResolveJoinCodeAsync(JoinCode, _envProvider, context, "mirror pair", cancellationToken)
+            .ConfigureAwait(false);
 
         var settings = MirrorSettings.FromContext(context);
         var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror pair");
@@ -80,6 +101,7 @@ public sealed class MirrorPairCommand : CommandBase<MirrorRootCommand>
                     TimeoutSeconds = TimeoutSeconds,
                     AllowCleartextFallback = allowFallback,
                     PollInterval = PollInterval,
+                    NormalizedJoinCode = normalizedJoinCode,
                 },
                 context,
                 cancellationToken)

@@ -1163,7 +1163,8 @@ public sealed class MirrorExecRunner
         byte[] stdoutBytes,
         byte[] stderrBytes)
     {
-        context.Output.WriteError($"[mirror:{errorCode}] {errorMessage}");
+        var formattedMessage = MirrorErrorCodes.FormatTargetErrorMessage(errorCode, errorMessage, agentId);
+        context.Output.WriteError($"[mirror:{errorCode}] {formattedMessage}");
         if (jsonMode)
         {
             context.Output.WriteJson(new MirrorExecJsonResult
@@ -1178,7 +1179,7 @@ public sealed class MirrorExecRunner
                 Stdout = Encoding.UTF8.GetString(stdoutBytes),
                 Stderr = Encoding.UTF8.GetString(stderrBytes),
                 ErrorCode = errorCode,
-                ErrorMessage = errorMessage,
+                ErrorMessage = formattedMessage,
             });
         }
 

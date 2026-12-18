@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -61,7 +62,7 @@ func (s *RelayServer) handleJobControl(w http.ResponseWriter, r *http.Request) {
 
 	tunnel := s.registry.Get(req.AgentID)
 	if tunnel == nil {
-		v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, "Target agent is not connected")
+		v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, fmt.Sprintf("Target agent '%s' is not connected", req.AgentID))
 		return
 	}
 
@@ -78,7 +79,7 @@ func (s *RelayServer) handleJobControl(w http.ResponseWriter, r *http.Request) {
 	cancel()
 	if err != nil {
 		if errors.Is(err, registry.ErrAgentOffline) {
-			v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, "Target agent disconnected")
+			v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, fmt.Sprintf("Target agent '%s' disconnected", req.AgentID))
 			return
 		}
 		v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeTunnelDisconnected, "Agent job control request timed out")

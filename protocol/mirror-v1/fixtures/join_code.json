@@ -1,0 +1,78 @@
+{
+  "domainPrefix": "dotrack-mirror-v1:join-proof",
+  "alphabet": "ABCDEFGHJKMNPQRSTVWXYZ23456789",
+  "codeLength": 8,
+  "displayFormat": "XXXX-XXXX",
+  "policy": {
+    "defaultTtlSeconds": 300,
+    "minTtlSeconds": 30,
+    "maxTtlSeconds": 3600,
+    "defaultMaxUses": 1,
+    "maxUsesLimit": 20,
+    "maxFailedAttempts": 5,
+    "maxJoinProofLength": 128
+  },
+  "errorCode": "join_code_invalid",
+  "normalizationSamples": [
+    {
+      "input": "K7M9-P2XQ",
+      "expected": "K7M9P2XQ"
+    },
+    {
+      "input": "k7m9-p2xq",
+      "expected": "K7M9P2XQ"
+    },
+    {
+      "input": "  k7m9 p2xq \n",
+      "expected": "K7M9P2XQ"
+    },
+    {
+      "input": "K7M9P2XQ",
+      "expected": "K7M9P2XQ"
+    }
+  ],
+  "invalidCodes": [
+    "",
+    "SHORT",
+    "K7M9-P2X0",
+    "K7M9-P2XO",
+    "K7M9-P2X1",
+    "K7M9-P2XI",
+    "K7M9-P2XL",
+    "K7M9-P2XQ-EXTRA"
+  ],
+  "vector": {
+    "description": "Deterministic HMAC-SHA256 join-proof vector bound to RFC 8032 Vector 1 client public key",
+    "joinCodeDisplay": "K7M9-P2XQ",
+    "joinCodeNormalized": "K7M9P2XQ",
+    "agentId": "build-linux-01",
+    "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+    "clientPublicKey": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+    "clientProofIssuedAt": "2026-12-17T06:00:00Z",
+    "canonicalMessage": "dotrack-mirror-v1:join-proof\nbuild-linux-01\ndev-9f8e7d6c5b4a3210\n11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\n2026-12-17T06:00:00Z",
+    "joinProofHex": "874e6213b5c6249f69f9decfef815451dce69336e03cf0c8da11bb195122b0ae",
+    "joinProofBase64Url": "h05iE7XGJJ9p-d7P74FUUdzmkzbgPPDI2hG7GVEisK4"
+  },
+  "frameSample": {
+    "name": "pair_request_with_join_proof",
+    "version": 1,
+    "type": 10,
+    "streamId": 0,
+    "flags": 1,
+    "headerHex": "010a000000000001",
+    "payload": {
+      "requestId": "pair_0123456789abcdef0123456789abcdef",
+      "agentId": "build-linux-01",
+      "deviceLabel": "laptop-leon",
+      "confirmCode": "482913",
+      "expiresAt": "2026-12-17T06:02:00Z",
+      "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+      "clientKeyAlgorithm": "ed25519",
+      "clientPublicKey": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+      "clientFingerprint": "21fe31dfa154a261",
+      "clientProof": "-7uD0WLQP9eTjKH3DEeqOwm7mUDDT0CpyFJzgHTVvJeqBjVak3_X6iAE0HBBkKagIhwuvPaS_opkqT3MpYZ9Bg",
+      "clientProofIssuedAt": "2026-12-17T06:00:00Z",
+      "joinProof": "h05iE7XGJJ9p-d7P74FUUdzmkzbgPPDI2hG7GVEisK4"
+    }
+  }
+}

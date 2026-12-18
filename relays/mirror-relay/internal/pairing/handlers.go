@@ -34,6 +34,7 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 	req.ClientPublicKey = strings.TrimSpace(req.ClientPublicKey)
 	req.ClientProof = strings.TrimSpace(req.ClientProof)
 	req.ClientProofIssuedAt = strings.TrimSpace(req.ClientProofIssuedAt)
+	req.JoinProof = strings.TrimSpace(req.JoinProof)
 
 	if !v1.IsValidAgentID(req.AgentID) {
 		v1.WriteJSONError(w, http.StatusBadRequest, v1.CodeInvalidAgentID, "Invalid agentId format")
@@ -60,6 +61,10 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 		v1.WriteJSONError(w, http.StatusBadRequest, v1.CodeInvalidDeviceAuth, "Invalid clientProofIssuedAt timestamp")
 		return
 	}
+	if len(req.JoinProof) > v1.MaxJoinProofLength {
+		v1.WriteJSONError(w, http.StatusBadRequest, v1.CodeInvalidRequest, "joinProof exceeds maximum allowed length")
+		return
+	}
 
 	label := strings.TrimSpace(req.DeviceLabel)
 	if label == "" {
@@ -70,7 +75,7 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 
 	tunnel := b.registry.Get(req.AgentID)
 	if tunnel == nil {
-		v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, "Target agent is not connected")
+		v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, fmt.Sprintf("Target agent '%s' is not connected", req.AgentID))
 		return
 	}
 
@@ -139,6 +144,7 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 		ClientFingerprint:   fingerprint,
 		ClientProof:         req.ClientProof,
 		ClientProofIssuedAt: req.ClientProofIssuedAt,
+		JoinProof:           req.JoinProof,
 	})
 	cancel()
 	if err != nil {
@@ -149,7 +155,7 @@ func (b *Broker) HandleCreatePairing(w http.ResponseWriter, r *http.Request) {
 		}
 		b.mu.Unlock()
 		slog.Warn("pairing dispatch failed", "agentId", req.AgentID, "requestId", reqID, "err", err)
-		v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, "Target agent disconnected")
+		v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, fmt.Sprintf("Target agent '%s' disconnected", req.AgentID))
 		return
 	}
 
@@ -197,6 +203,7 @@ func (b *Broker) HandleGetPairing(w http.ResponseWriter, r *http.Request, reques
 		AgentDeviceID:    rec.AgentDeviceID,
 		AgentPublicKey:   rec.AgentPublicKey,
 		AgentFingerprint: rec.AgentFingerprint,
+		Reason:           rec.Reason,
 		ExpiresAt:        rec.ExpiresAt.UTC().Format(time.RFC3339),
 	}
 	b.mu.Unlock()
@@ -231,7 +238,7 @@ func (b *Broker) HandleDeviceAuthChallenge(w http.ResponseWriter, r *http.Reques
 
 	tunnel := b.registry.Get(req.AgentID)
 	if tunnel == nil {
-		v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, "Target agent is not connected")
+		v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, fmt.Sprintf("Target agent '%s' is not connected", req.AgentID))
 		return
 	}
 
@@ -240,7 +247,7 @@ func (b *Broker) HandleDeviceAuthChallenge(w http.ResponseWriter, r *http.Reques
 	cancel()
 	if err != nil {
 		if errors.Is(err, registry.ErrAgentOffline) {
-			v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, "Target agent disconnected")
+			v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, fmt.Sprintf("Target agent '%s' disconnected", req.AgentID))
 			return
 		}
 		v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeTunnelDisconnected, "Agent challenge request timed out")
@@ -302,7 +309,7 @@ func (b *Broker) HandleDeviceAuthExchange(w http.ResponseWriter, r *http.Request
 
 	tunnel := b.registry.Get(req.AgentID)
 	if tunnel == nil {
-		v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, "Target agent is not connected")
+		v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, fmt.Sprintf("Target agent '%s' is not connected", req.AgentID))
 		return
 	}
 
@@ -311,7 +318,7 @@ func (b *Broker) HandleDeviceAuthExchange(w http.ResponseWriter, r *http.Request
 	cancel()
 	if err != nil {
 		if errors.Is(err, registry.ErrAgentOffline) {
-			v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, "Target agent disconnected")
+			v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, fmt.Sprintf("Target agent '%s' disconnected", req.AgentID))
 			return
 		}
 		v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeTunnelDisconnected, "Agent exchange request timed out")

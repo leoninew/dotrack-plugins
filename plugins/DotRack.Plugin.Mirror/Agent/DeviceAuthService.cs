@@ -28,8 +28,12 @@ public sealed record DeviceAuthValidationResult(
 public sealed class DeviceAuthService
 {
     private readonly TrustedDeviceStore _trustStore;
+    private readonly JoinCodeStore _joinCodeStore;
     private readonly string _dataDirectory;
     private readonly string _agentId;
+    private readonly string? _agentDeviceId;
+    private readonly string? _agentPublicKey;
+    private readonly string? _agentFingerprint;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly TimeSpan _challengeTtl;
     private readonly TimeSpan _tokenTtl;
@@ -46,15 +50,23 @@ public sealed class DeviceAuthService
         string agentId,
         Func<DateTimeOffset>? utcNow = null,
         TimeSpan? challengeTtl = null,
-        TimeSpan? tokenTtl = null)
+        TimeSpan? tokenTtl = null,
+        JoinCodeStore? joinCodeStore = null,
+        string? agentDeviceId = null,
+        string? agentPublicKey = null,
+        string? agentFingerprint = null)
     {
         ArgumentNullException.ThrowIfNull(trustStore);
         ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
 
         _trustStore = trustStore;
+        _joinCodeStore = joinCodeStore ?? new JoinCodeStore();
         _dataDirectory = dataDirectory;
         _agentId = agentId;
+        _agentDeviceId = string.IsNullOrWhiteSpace(agentDeviceId) ? null : agentDeviceId.Trim();
+        _agentPublicKey = string.IsNullOrWhiteSpace(agentPublicKey) ? null : agentPublicKey.Trim();
+        _agentFingerprint = string.IsNullOrWhiteSpace(agentFingerprint) ? null : agentFingerprint.Trim().ToLowerInvariant();
         _utcNow = utcNow ?? (static () => DateTimeOffset.UtcNow);
         _challengeTtl = challengeTtl ?? TimeSpan.FromSeconds(MirrorProtocolConstants.DeviceChallengeTtlSeconds);
         _tokenTtl = tokenTtl ?? TimeSpan.FromSeconds(MirrorProtocolConstants.DeviceTokenTtlSeconds);
@@ -84,11 +96,67 @@ public sealed class DeviceAuthService
             };
         }
 
+        var deviceLabel = string.IsNullOrWhiteSpace(request.DeviceLabel)
+            ? request.ClientDeviceId
+            : request.DeviceLabel.Trim();
+
+        // Stage join-code: when joinProof is supplied, atomically verify/consume against join-codes.json
+        // and immediately approve or reject (never entering pending-pairings.json or logging plaintext secrets).
+        if (!string.IsNullOrEmpty(request.JoinProof))
+        {
+            var consumeResult = _joinCodeStore.TryConsumeMatchingProof(
+                _dataDirectory,
+                _agentId,
+                request.ClientDeviceId,
+                request.ClientPublicKey,
+                request.ClientProofIssuedAt,
+                request.JoinProof,
+                now);
+
+            if (!consumeResult.Matched)
+            {
+                stderrWriter.WriteLine(
+                    $"[mirror:pair_auto_rejected] agentId={_agentId} deviceId={request.ClientDeviceId} reason={MirrorErrorCodes.JoinCodeInvalid}");
+                stderrWriter.Flush();
+                return new PairDecisionPayload
+                {
+                    RequestId = request.RequestId,
+                    Approved = false,
+                    ClientDeviceId = request.ClientDeviceId,
+                    Reason = MirrorErrorCodes.JoinCodeInvalid,
+                };
+            }
+
+            var trustedRecord = _trustStore.ApproveDirect(
+                _dataDirectory,
+                request.ClientDeviceId,
+                deviceLabel,
+                request.ClientKeyAlgorithm,
+                request.ClientPublicKey,
+                computedFingerprint!,
+                now);
+
+            stderrWriter.WriteLine(
+                $"[mirror:pair_auto_approved] agentId={_agentId} deviceId={trustedRecord.DeviceId} label={trustedRecord.Label} fingerprint={trustedRecord.Fingerprint} grantId={trustedRecord.GrantId} codeId={consumeResult.CodeId} remainingUses={consumeResult.RemainingUses}");
+            stderrWriter.Flush();
+
+            return new PairDecisionPayload
+            {
+                RequestId = request.RequestId,
+                Approved = true,
+                GrantId = trustedRecord.GrantId,
+                ClientDeviceId = trustedRecord.DeviceId,
+                AgentDeviceId = _agentDeviceId,
+                AgentPublicKey = _agentPublicKey,
+                AgentFingerprint = _agentFingerprint,
+            };
+        }
+
         var pending = new PendingPairingRecord
         {
             RequestId = request.RequestId,
             AgentId = request.AgentId,
-            DeviceLabel = string.IsNullOrWhiteSpace(request.DeviceLabel) ? request.ClientDeviceId : request.DeviceLabel.Trim(),
+            DeviceLabel = deviceLabel,
             ConfirmCode = request.ConfirmCode,
             ExpiresAt = request.ExpiresAt,
             ClientDeviceId = request.ClientDeviceId,

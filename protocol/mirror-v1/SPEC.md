@@ -417,3 +417,36 @@ dotrack-mirror-v1:relay-api
   <agentEphemeralPublicKey>
   ```
   Agent 使用本机 Ed25519 私钥签名；客户端必检签名有效，且当 `paired-targets.json` 中存在该 `agentId` 的钉扎公钥时，强制校验 `agentPublicKey` 与 `agentDeviceId` 完全一致，任何不匹配或缺失立即以 `STREAM_RESET("e2ee_handshake_failed")` 拒绝执行。
+
+## 11. 一次性接入码免审批配对（`mirror-join-code`）
+
+跨语言确定性 HMAC-SHA256 向量、规范化样本与 `PAIR_REQUEST` 载荷样本固化于 [fixtures/join_code.json](fixtures/join_code.json)。本扩展在完全保留现有 6 位确认码人工审批流程的前提下，新增被控机签发短时效、一次性接入码（`--join-code`）的免人工审批通道，且**中继全程看不到明文接入码**。
+
+### 11.1 接入码格式与策略
+
+- **字符表**：30 字符 Crockford Base32 子集 `ABCDEFGHJKMNPQRSTVWXYZ23456789`（排除易混淆字符 `0`/`O`/`1`/`I`/`L`）。
+- **长度与展示格式**：8 位随机字符（40 bit 密码学熵），展示为 `XXXX-XXXX`（如 `K7M9-P2XQ`）。
+- **规范化规则**：去除连字符 `-` 与空白字符，转换为全大写，并严格校验长度为 8 且每位均属于上述字符表。
+- **默认策略**：默认 TTL `300s`（5 分钟，允许范围 `30..3600s`）、默认 `maxUses = 1`（上限 `20`，默认单次即废）、单码累计失败达 `5` 次即锁定销毁；持久化于 `<DataDir>/mirror/join-codes.json`（原子写 + 跨进程锁 + Unix `0600`，用毕/过期/锁定时立即清理）。
+
+### 11.2 零暴露 `joinProof` 证明与透传
+
+客户端在发起 `POST /v1/pairings` 时，可附加可选字段 `joinProof`（最大长度 `128` 字符，无填充 `base64url`）：
+
+- **域隔离规范原文**（UTF-8，LF `\n` 分隔，复用 `POST /v1/pairings` 的 `clientProofIssuedAt` 时间戳）：
+  ```text
+  dotrack-mirror-v1:join-proof
+  <agentId>
+  <clientDeviceId>
+  <clientPublicKey>
+  <clientProofIssuedAt>
+  ```
+- **证明计算**：`joinProof = base64url_nopad(HMAC-SHA256(key=UTF8(normalizedJoinCode), msg=UTF8(canonicalMessage)))`（32 字节摘要 → 43 字符）。
+- **中继盲透传**：中继仅做长度上限校验（`<= 128`），将 `joinProof` 原样写入 `PAIR_REQUEST (10)` 下发至目标 Agent，**严禁在日志或内存中持久化明文 `joinProof`**。
+- **Agent 本地核验**：
+  1. 先完成 `clientProof`（Ed25519 签名、`±300s` 时间窗、指纹）校验；
+  2. 当 `PAIR_REQUEST.joinProof` 非空时，以常量时间比对本地活跃接入码的期望 `HMAC-SHA256`：
+     - **匹配**：扣减可用次数（归零立即删除）、直接批准并写入 `trusted-devices.json`，立即经控制队列回发 `PAIR_DECISION(approved=true, grantId, agentDeviceId, agentPublicKey, agentFingerprint)`（客户端完成公钥钉扎，全程 0 次人工审批）；
+     - **不匹配 / 无有效码 / 已过期**：累计失败计数（达 5 次立即销毁该码），立即回发 `PAIR_DECISION(approved=false, reason="join_code_invalid")`，客户端以 `[mirror:join_code_invalid]`（退出码 `255`）快速失败。
+  3. 当 `PAIR_REQUEST.joinProof` 为空时，沿用原有 6 位确认码与 `dotrack mirror trust approve` 流程。
+- **新增错误码**：`join_code_invalid`。

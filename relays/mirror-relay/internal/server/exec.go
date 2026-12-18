@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -113,7 +114,7 @@ func (s *RelayServer) handleExecPing(
 
 	sess := s.registry.Get(agentID)
 	if sess == nil {
-		sendResetAndClose(0, v1.CodeAgentOffline, "Target agent is not connected")
+		sendResetAndClose(0, v1.CodeAgentOffline, fmt.Sprintf("Target agent '%s' is not connected", agentID))
 		return
 	}
 
@@ -122,7 +123,7 @@ func (s *RelayServer) handleExecPing(
 	cancel()
 	if err != nil {
 		if errors.Is(err, registry.ErrAgentOffline) {
-			sendResetAndClose(0, v1.CodeAgentOffline, "Target agent disconnected")
+			sendResetAndClose(0, v1.CodeAgentOffline, fmt.Sprintf("Target agent '%s' disconnected", agentID))
 			return
 		}
 		sendResetAndClose(0, v1.CodeTunnelDisconnected, "Agent probe timed out")
@@ -183,7 +184,7 @@ func (s *RelayServer) handleExecOpen(
 
 	sess := s.registry.Get(agentID)
 	if sess == nil {
-		sendResetAndClose(callerStreamID, v1.CodeAgentOffline, "Target agent is not connected")
+		sendResetAndClose(callerStreamID, v1.CodeAgentOffline, fmt.Sprintf("Target agent '%s' is not connected", agentID))
 		return
 	}
 
@@ -193,7 +194,7 @@ func (s *RelayServer) handleExecOpen(
 		case errors.Is(err, registry.ErrMaxStreamsReached):
 			sendResetAndClose(callerStreamID, v1.CodeMaxStreamsReached, "Maximum concurrent streams reached")
 		case errors.Is(err, registry.ErrAgentOffline):
-			sendResetAndClose(callerStreamID, v1.CodeAgentOffline, "Target agent is not connected")
+			sendResetAndClose(callerStreamID, v1.CodeAgentOffline, fmt.Sprintf("Target agent '%s' is not connected", agentID))
 		default:
 			sendResetAndClose(callerStreamID, v1.CodeInternalError, "Failed to open tunnel stream")
 		}
@@ -223,7 +224,7 @@ func (s *RelayServer) handleExecOpen(
 		return
 	}
 	if err := stream.SendData(ctx, openFrameBytes); err != nil {
-		sendResetAndClose(callerStreamID, v1.CodeAgentOffline, "Target agent disconnected")
+		sendResetAndClose(callerStreamID, v1.CodeAgentOffline, fmt.Sprintf("Target agent '%s' disconnected", agentID))
 		return
 	}
 

@@ -781,4 +781,69 @@ public sealed class SetupAndProfileSettingsTests : IDisposable
         var execConflictNoE2ee = new MirrorExecCommand(execRunner, credResolver, identityStore, trustStore) { E2ee = true, NoE2ee = true };
         await Assert.ThrowsAsync<CommandUsageException>(() => execConflictNoE2ee.ExecuteAsync(ctxNoE2ee));
     }
+
+    [Fact]
+    public async Task SetupClient_WhenHostConfigShadowsProfileValues_EmitsConfigShadowedWarnings()
+    {
+        var profileStore = new MirrorProfileSettingsStore();
+        var identityStore = new DeviceIdentityStore();
+        var trustStore = new TrustedDeviceStore();
+        using var httpClient = new HttpClient();
+        var relayHttp = new RelayHttpClient(httpClient);
+        var pairingService = new MirrorPairingService(relayHttp, identityStore, trustStore);
+        var pingService = new MirrorPingService(new FakeWebSocketConnector((_, _) => throw new InvalidOperationException("Not called")));
+
+        var ctx = new FakeCommandContext(
+            OutputFormat.Json,
+            configValues: new Dictionary<string, string?>
+            {
+                [MirrorConfigurationKeys.DefaultTarget] = "OLD-HOST-01",
+                [MirrorConfigurationKeys.RelayUrl] = "https://old-relay.example.com",
+            },
+            tempRoot: _tempRoot)
+        {
+            ActiveProfile = "shadow-test",
+        };
+
+        var cmd = new MirrorSetupClientCommand(relayHttp, identityStore, trustStore, profileStore, pairingService, pingService)
+        {
+            Relay = "https://new-relay.example.com",
+            Target = "NEW-HOST-02",
+            NoPair = true,
+            SkipProbe = true,
+        };
+
+        Assert.Equal(ExitCodes.Success, await cmd.ExecuteAsync(ctx));
+        Assert.Contains("[mirror:config_shadowed]", ctx.OutputWriter.StderrText, StringComparison.Ordinal);
+        Assert.Contains("dotrack config unset mirror:defaultTarget", ctx.OutputWriter.StderrText, StringComparison.Ordinal);
+        Assert.Contains("dotrack config unset mirror:relayUrl", ctx.OutputWriter.StderrText, StringComparison.Ordinal);
+
+        using var doc = JsonDocument.Parse(ctx.OutputWriter.StdoutText);
+        var warnings = doc.RootElement.GetProperty("warnings").EnumerateArray().Select(static e => e.GetString()).ToArray();
+        Assert.Equal(2, warnings.Length);
+        Assert.Contains(warnings, static w => w is not null && w.Contains("OLD-HOST-01", StringComparison.Ordinal) && w.Contains("NEW-HOST-02", StringComparison.Ordinal));
+        Assert.Contains(warnings, static w => w is not null && w.Contains("https://old-relay.example.com", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FormatTargetErrorMessage_IncludesAgentIdForGenericOfflineMessage()
+    {
+        var formatted = MirrorErrorCodes.FormatTargetErrorMessage(
+            MirrorErrorCodes.AgentOffline,
+            "Target agent is not connected",
+            "workstation-01");
+        Assert.Equal("Target agent 'workstation-01' is not connected.", formatted);
+
+        var alreadyNamed = MirrorErrorCodes.FormatTargetErrorMessage(
+            MirrorErrorCodes.AgentOffline,
+            "Target agent 'workstation-01' disconnected",
+            "workstation-01");
+        Assert.Equal("Target agent 'workstation-01' disconnected", alreadyNamed);
+
+        var customReason = MirrorErrorCodes.FormatTargetErrorMessage(
+            MirrorErrorCodes.AgentOffline,
+            "Target agent is offline",
+            "build-01");
+        Assert.Equal("Target agent is offline (target: 'build-01').", customReason);
+    }
 }

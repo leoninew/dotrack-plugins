@@ -51,6 +51,7 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Contains(typeof(MirrorDeviceShowCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorDeviceRotateCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorPairCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorInviteCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorTrustCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorTrustListCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorTrustPendingCommand), builder.RegisteredCommands);
@@ -86,6 +87,7 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorExecRunner));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(DeviceIdentityStore));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(TrustedDeviceStore));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(JoinCodeStore));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorProfileSettingsStore));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorPairingService));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorPingService));

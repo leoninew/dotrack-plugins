@@ -41,6 +41,7 @@ public sealed class MirrorPlugin : IDotRackPlugin
         builder.Services.TryAddSingleton<IMirrorWebSocketConnector, ClientWebSocketConnector>();
         builder.Services.TryAddSingleton<DeviceIdentityStore>();
         builder.Services.TryAddSingleton<TrustedDeviceStore>();
+        builder.Services.TryAddSingleton<JoinCodeStore>();
         builder.Services.TryAddSingleton<MirrorProfileSettingsStore>();
         builder.Services.TryAddSingleton<MirrorPairingService>();
         builder.Services.TryAddSingleton<MirrorPingService>();
@@ -50,7 +51,8 @@ public sealed class MirrorPlugin : IDotRackPlugin
             new MirrorAgentRunner(
                 sp.GetRequiredService<IMirrorWebSocketConnector>(),
                 trustStore: sp.GetRequiredService<TrustedDeviceStore>(),
-                capabilityProber: sp.GetRequiredService<ToolCapabilityProber>()));
+                capabilityProber: sp.GetRequiredService<ToolCapabilityProber>(),
+                joinCodeStore: sp.GetRequiredService<JoinCodeStore>()));
         builder.Services.TryAddSingleton<MirrorExecRunner>(static sp =>
             new MirrorExecRunner(
                 sp.GetRequiredService<IMirrorWebSocketConnector>(),
@@ -79,6 +81,7 @@ public sealed class MirrorPlugin : IDotRackPlugin
         builder.AddCommand<MirrorDeviceRotateCommand>();
 
         builder.AddCommand<MirrorPairCommand>();
+        builder.AddCommand<MirrorInviteCommand>();
 
         builder.AddCommand<MirrorTrustCommand>();
         builder.AddCommand<MirrorTrustListCommand>();

@@ -60,6 +60,8 @@ const (
 	CodeE2EERequired           ErrorCode = "e2ee_required"
 	CodeE2EEHandshakeFailed    ErrorCode = "e2ee_handshake_failed"
 	CodeJobNotFound            ErrorCode = "job_not_found"
+	CodeJoinCodeInvalid        ErrorCode = "join_code_invalid"
+	ErrCodeJoinCodeInvalid     ErrorCode = CodeJoinCodeInvalid
 )
 
 func AllErrorCodes() []ErrorCode {

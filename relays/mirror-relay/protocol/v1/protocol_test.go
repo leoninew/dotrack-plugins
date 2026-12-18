@@ -1347,3 +1347,177 @@ func TestSharedUnifiedIdentityFixtureContract(t *testing.T) {
 		})
 	}
 }
+
+func TestSharedJoinCodeFixtureContract(t *testing.T) {
+	fixturePath := filepath.Join("..", "..", "..", "..", "protocol", "mirror-v1", "fixtures", "join_code.json")
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("read shared join_code fixture %s: %v", fixturePath, err)
+	}
+
+	var fx struct {
+		DomainPrefix  string         `json:"domainPrefix"`
+		Alphabet      string         `json:"alphabet"`
+		CodeLength    int            `json:"codeLength"`
+		Policy        map[string]int `json:"policy"`
+		ErrorCode     string         `json:"errorCode"`
+		NormSamples   []struct {
+			Input    string `json:"input"`
+			Expected string `json:"expected"`
+		} `json:"normalizationSamples"`
+		InvalidCodes []string `json:"invalidCodes"`
+		Vector       struct {
+			JoinCodeDisplay     string `json:"joinCodeDisplay"`
+			JoinCodeNormalized  string `json:"joinCodeNormalized"`
+			AgentID             string `json:"agentId"`
+			ClientDeviceID      string `json:"clientDeviceId"`
+			ClientPublicKey     string `json:"clientPublicKey"`
+			ClientProofIssuedAt string `json:"clientProofIssuedAt"`
+			CanonicalMessage    string `json:"canonicalMessage"`
+			JoinProofHex        string `json:"joinProofHex"`
+			JoinProofBase64Url  string `json:"joinProofBase64Url"`
+		} `json:"vector"`
+		FrameSample struct {
+			Name      string          `json:"name"`
+			Version   uint8           `json:"version"`
+			Type      uint8           `json:"type"`
+			StreamID  uint32          `json:"streamId"`
+			Flags     uint16          `json:"flags"`
+			HeaderHex string          `json:"headerHex"`
+			Payload   json.RawMessage `json:"payload"`
+		} `json:"frameSample"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("unmarshal join_code.json: %v", err)
+	}
+
+	if fx.DomainPrefix != v1.JoinCodeDomainPrefix {
+		t.Fatalf("domainPrefix mismatch: go=%q fixture=%q", v1.JoinCodeDomainPrefix, fx.DomainPrefix)
+	}
+	if fx.Alphabet != v1.JoinCodeAlphabet {
+		t.Fatalf("alphabet mismatch: go=%q fixture=%q", v1.JoinCodeAlphabet, fx.Alphabet)
+	}
+	if fx.CodeLength != v1.JoinCodeLength {
+		t.Fatalf("codeLength mismatch: go=%d fixture=%d", v1.JoinCodeLength, fx.CodeLength)
+	}
+	if fx.ErrorCode != string(v1.ErrCodeJoinCodeInvalid) {
+		t.Fatalf("errorCode mismatch: go=%q fixture=%q", v1.ErrCodeJoinCodeInvalid, fx.ErrorCode)
+	}
+	if string(v1.CodeJoinCodeInvalid) != fx.ErrorCode {
+		t.Fatalf("CodeJoinCodeInvalid mismatch: go=%q fixture=%q", v1.CodeJoinCodeInvalid, fx.ErrorCode)
+	}
+
+	expectedPolicy := map[string]int{
+		"defaultTtlSeconds":  v1.JoinCodeDefaultTTLSeconds,
+		"minTtlSeconds":      v1.JoinCodeMinTTLSeconds,
+		"maxTtlSeconds":      v1.JoinCodeMaxTTLSeconds,
+		"defaultMaxUses":     v1.JoinCodeDefaultMaxUses,
+		"maxUsesLimit":       v1.JoinCodeMaxUsesLimit,
+		"maxFailedAttempts":  v1.JoinCodeMaxFailedAttempts,
+		"maxJoinProofLength": v1.MaxJoinProofLength,
+	}
+	if len(fx.Policy) != len(expectedPolicy) {
+		t.Fatalf("policy count mismatch: fixture=%d go=%d", len(fx.Policy), len(expectedPolicy))
+	}
+	for k, want := range expectedPolicy {
+		if got, ok := fx.Policy[k]; !ok || got != want {
+			t.Fatalf("policy[%s] mismatch: fixture=%d (%v) go=%d", k, got, ok, want)
+		}
+	}
+
+	for _, sample := range fx.NormSamples {
+		got, err := v1.NormalizeJoinCode(sample.Input)
+		if err != nil {
+			t.Fatalf("NormalizeJoinCode(%q) unexpected error: %v", sample.Input, err)
+		}
+		if got != sample.Expected {
+			t.Fatalf("NormalizeJoinCode(%q) = %q, want %q", sample.Input, got, sample.Expected)
+		}
+	}
+	for _, invalid := range fx.InvalidCodes {
+		if got, err := v1.NormalizeJoinCode(invalid); err == nil {
+			t.Fatalf("NormalizeJoinCode(%q) expected error, got %q", invalid, got)
+		}
+	}
+
+	vec := fx.Vector
+	norm, err := v1.NormalizeJoinCode(vec.JoinCodeDisplay)
+	if err != nil || norm != vec.JoinCodeNormalized {
+		t.Fatalf("NormalizeJoinCode(%q) = %q err=%v, want %q", vec.JoinCodeDisplay, norm, err, vec.JoinCodeNormalized)
+	}
+
+	canonical := v1.BuildJoinProofMessage(vec.AgentID, vec.ClientDeviceID, vec.ClientPublicKey, vec.ClientProofIssuedAt)
+	if canonical != vec.CanonicalMessage {
+		t.Fatalf("canonicalMessage mismatch:\nwant=%q\ngot =%q", vec.CanonicalMessage, canonical)
+	}
+
+	proofB64, err := v1.ComputeJoinProof(vec.JoinCodeDisplay, vec.AgentID, vec.ClientDeviceID, vec.ClientPublicKey, vec.ClientProofIssuedAt)
+	if err != nil {
+		t.Fatalf("ComputeJoinProof: %v", err)
+	}
+	if proofB64 != vec.JoinProofBase64Url {
+		t.Fatalf("joinProofBase64Url mismatch:\nwant=%s\ngot =%s", vec.JoinProofBase64Url, proofB64)
+	}
+	proofRaw, err := base64.RawURLEncoding.DecodeString(proofB64)
+	if err != nil {
+		t.Fatalf("decode proofB64: %v", err)
+	}
+	if hex.EncodeToString(proofRaw) != vec.JoinProofHex {
+		t.Fatalf("joinProofHex mismatch:\nwant=%s\ngot =%x", vec.JoinProofHex, proofRaw)
+	}
+
+	if !v1.VerifyJoinProof(vec.JoinCodeDisplay, vec.AgentID, vec.ClientDeviceID, vec.ClientPublicKey, vec.ClientProofIssuedAt, proofB64) {
+		t.Fatal("VerifyJoinProof rejected valid proof")
+	}
+	if !v1.VerifyJoinProof(vec.JoinCodeNormalized, vec.AgentID, vec.ClientDeviceID, vec.ClientPublicKey, vec.ClientProofIssuedAt, proofB64) {
+		t.Fatal("VerifyJoinProof rejected valid proof with normalized code")
+	}
+	// Tampering any field or join code must fail.
+	if v1.VerifyJoinProof("AAAA-BBBB", vec.AgentID, vec.ClientDeviceID, vec.ClientPublicKey, vec.ClientProofIssuedAt, proofB64) {
+		t.Fatal("VerifyJoinProof accepted wrong join code")
+	}
+	if v1.VerifyJoinProof(vec.JoinCodeDisplay, vec.AgentID+"x", vec.ClientDeviceID, vec.ClientPublicKey, vec.ClientProofIssuedAt, proofB64) {
+		t.Fatal("VerifyJoinProof accepted tampered agentId")
+	}
+	if v1.VerifyJoinProof(vec.JoinCodeDisplay, vec.AgentID, vec.ClientDeviceID, vec.ClientPublicKey, vec.ClientProofIssuedAt, proofB64+"x") {
+		t.Fatal("VerifyJoinProof accepted tampered proof")
+	}
+
+	// Verify pair_request_with_join_proof frame bidirectional round-trip.
+	sample := fx.FrameSample
+	wire, err := v1.EncodeFrame(v1.FrameType(sample.Type), sample.StreamID, sample.Flags, sample.Payload)
+	if err != nil {
+		t.Fatalf("EncodeFrame(%s): %v", sample.Name, err)
+	}
+	if got := hex.EncodeToString(wire[:v1.HeaderSizeBytes]); got != sample.HeaderHex {
+		t.Fatalf("headerHex mismatch: want=%s got=%s", sample.HeaderHex, got)
+	}
+	decoded, err := v1.DecodeFrame(wire)
+	if err != nil {
+		t.Fatalf("DecodeFrame(%s): %v", sample.Name, err)
+	}
+	if decoded.Type != v1.FramePairRequest || decoded.StreamID != 0 {
+		t.Fatalf("unexpected decoded frame: %+v", decoded)
+	}
+	p, err := v1.DecodeJSONPayload[v1.PairRequestPayload](decoded)
+	if err != nil {
+		t.Fatalf("DecodeJSONPayload PairRequestPayload: %v", err)
+	}
+	if p.JoinProof != vec.JoinProofBase64Url {
+		t.Fatalf("JoinProof mismatch: want=%s got=%s", vec.JoinProofBase64Url, p.JoinProof)
+	}
+	reencoded, err := v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+	if err != nil {
+		t.Fatalf("EncodeJSONFrame PairRequestPayload: %v", err)
+	}
+	var wantObj, gotObj any
+	if err := json.Unmarshal(sample.Payload, &wantObj); err != nil {
+		t.Fatalf("unmarshal sample: %v", err)
+	}
+	if err := json.Unmarshal(reencoded[v1.HeaderSizeBytes:], &gotObj); err != nil {
+		t.Fatalf("unmarshal reencoded: %v", err)
+	}
+	if !reflect.DeepEqual(wantObj, gotObj) {
+		t.Fatalf("join_code PairRequestPayload JSON round-trip mismatch:\nwant=%#v\ngot =%#v", wantObj, gotObj)
+	}
+}

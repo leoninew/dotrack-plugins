@@ -32,6 +32,9 @@ public sealed record MirrorPairingRequest
 
     /// <summary>Optional pre-initialized device identity; if omitted, <see cref="DeviceIdentityStore.EnsureInitialized"/> is called.</summary>
     public DeviceIdentity? ExistingIdentity { get; init; }
+
+    /// <summary>Optional normalized 8-character one-time join code for zero-approval pairing (<c>SPEC.md</c> Section 11).</summary>
+    public string? NormalizedJoinCode { get; init; }
 }
 
 /// <summary>
@@ -103,6 +106,44 @@ public sealed class MirrorPairingService(
     private readonly IRelayHttpClient _relayHttpClient = relayHttpClient ?? throw new ArgumentNullException(nameof(relayHttpClient));
     private readonly DeviceIdentityStore _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
     private readonly TrustedDeviceStore _trustStore = trustStore ?? throw new ArgumentNullException(nameof(trustStore));
+
+    /// <summary>
+    /// Resolves and validates an optional join code from CLI <c>--join-code &lt;code|-&gt;</c>
+    /// (reading a single line from <see cref="ICommandContext.Streams"/> when <c>"-"</c> is passed)
+    /// or falls back to environment variable <see cref="MirrorSecretKeys.EnvJoinCode"/>.
+    /// Throws <see cref="CommandUsageException"/> (exit code 2) if a value is present but invalid.
+    /// </summary>
+    public static async Task<string?> ResolveJoinCodeAsync(
+        string? cliJoinCode,
+        IEnvironmentVariableProvider? envProvider,
+        ICommandContext context,
+        string commandName,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (cliJoinCode is not null)
+        {
+            var trimmed = cliJoinCode.Trim();
+            if (string.Equals(trimmed, "-", StringComparison.Ordinal))
+            {
+                var line = await context.Streams.StandardInput
+                    .ReadLineAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                return JoinCodeCrypto.NormalizeOrThrow(line, commandName, "--join-code");
+            }
+
+            return JoinCodeCrypto.NormalizeOrThrow(trimmed, commandName, "--join-code");
+        }
+
+        var envValue = envProvider?.GetEnvironmentVariable(MirrorSecretKeys.EnvJoinCode);
+        if (!string.IsNullOrWhiteSpace(envValue))
+        {
+            return JoinCodeCrypto.NormalizeOrThrow(envValue, commandName, MirrorSecretKeys.EnvJoinCode);
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// Executes the pairing workflow, emitting confirmation instructions to <c>stderr</c>
@@ -179,6 +220,14 @@ public sealed class MirrorPairingService(
             identity.PublicKey,
             issuedAt);
         var proofSignature = Ed25519DeviceCrypto.SignBase64Url(seed, canonicalProofMessage);
+        var joinProof = !string.IsNullOrWhiteSpace(request.NormalizedJoinCode)
+            ? JoinCodeCrypto.ComputeProof(
+                request.NormalizedJoinCode,
+                request.TargetAgentId,
+                identity.DeviceId,
+                identity.PublicKey,
+                issuedAt)
+            : null;
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(request.TimeoutSeconds));
@@ -198,6 +247,7 @@ public sealed class MirrorPairingService(
                         ClientPublicKey = identity.PublicKey,
                         ClientProof = proofSignature,
                         ClientProofIssuedAt = issuedAt,
+                        JoinProof = joinProof,
                     },
                     timeoutCts.Token)
                 .ConfigureAwait(false);
@@ -242,13 +292,24 @@ public sealed class MirrorPairingService(
                 MirrorProtocolConstants.ExitCodeTransportError);
         }
 
-        // Write confirmation instructions to stderr so stdout remains 100% pure for --output json.
-        context.Output.WriteDiagnostic($"Pairing request created for agent '{request.TargetAgentId}'.");
-        context.Output.WriteDiagnostic($"  Confirm Code : {created.ConfirmCode}");
-        context.Output.WriteDiagnostic($"  Device ID    : {identity.DeviceId}");
-        context.Output.WriteDiagnostic($"  Fingerprint  : {identity.Fingerprint}");
-        context.Output.WriteDiagnostic($"  Expires At   : {created.ExpiresAt}");
-        context.Output.WriteDiagnostic($"Run on the target agent host: dotrack mirror trust approve {created.ConfirmCode}");
+        // Write diagnostics to stderr so stdout remains 100% pure for --output json.
+        // Never print plaintext joinCode or joinProof.
+        if (joinProof is not null)
+        {
+            context.Output.WriteDiagnostic($"Pairing request created for agent '{request.TargetAgentId}' using one-time join code (awaiting automatic verification).");
+            context.Output.WriteDiagnostic($"  Device ID    : {identity.DeviceId}");
+            context.Output.WriteDiagnostic($"  Fingerprint  : {identity.Fingerprint}");
+        }
+        else
+        {
+            context.Output.WriteDiagnostic($"Pairing request created for agent '{request.TargetAgentId}'.");
+            context.Output.WriteDiagnostic($"  Confirm Code : {created.ConfirmCode}");
+            context.Output.WriteDiagnostic($"  Device ID    : {identity.DeviceId}");
+            context.Output.WriteDiagnostic($"  Fingerprint  : {identity.Fingerprint}");
+            context.Output.WriteDiagnostic($"  Expires At   : {created.ExpiresAt}");
+            context.Output.WriteDiagnostic($"Run on the target agent host: dotrack mirror trust approve {created.ConfirmCode}");
+        }
+
         context.Output.Flush();
 
         var pollDelay = request.PollInterval > TimeSpan.Zero ? request.PollInterval : TimeSpan.FromMilliseconds(250);
@@ -385,6 +446,8 @@ public sealed class MirrorPairingService(
                     };
 
                 case "rejected":
+                    var rejectReason = string.IsNullOrWhiteSpace(statusResp.Reason) ? null : statusResp.Reason.Trim();
+                    var isJoinCodeInvalid = string.Equals(rejectReason, MirrorErrorCodes.JoinCodeInvalid, StringComparison.OrdinalIgnoreCase);
                     return Failure(
                         relayUrl,
                         request.TargetAgentId,
@@ -392,8 +455,10 @@ public sealed class MirrorPairingService(
                         created.RequestId,
                         created.ConfirmCode,
                         "rejected",
-                        MirrorErrorCodes.PairingRejected,
-                        $"Pairing request '{created.RequestId}' was rejected by '{request.TargetAgentId}'.",
+                        isJoinCodeInvalid ? MirrorErrorCodes.JoinCodeInvalid : MirrorErrorCodes.PairingRejected,
+                        isJoinCodeInvalid
+                            ? $"One-time join code was rejected by '{request.TargetAgentId}' (invalid, expired, or already used)."
+                            : $"Pairing request '{created.RequestId}' was rejected by '{request.TargetAgentId}'.",
                         MirrorProtocolConstants.ExitCodeTransportError);
 
                 case "expired":

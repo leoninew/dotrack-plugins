@@ -77,6 +77,9 @@ public static class MirrorErrorCodes
     /// <summary>Requested detached background job was not found on the target agent.</summary>
     public const string JobNotFound = "job_not_found";
 
+    /// <summary>One-time join code proof was invalid, expired, exhausted, or locked out.</summary>
+    public const string JoinCodeInvalid = "join_code_invalid";
+
     /// <summary>Wire frame is shorter than the 8-byte fixed header.</summary>
     public const string FrameTooShort = "frame_too_short";
 
@@ -121,5 +124,35 @@ public static class MirrorErrorCodes
         E2eeRequired,
         E2eeHandshakeFailed,
         JobNotFound,
+        JoinCodeInvalid,
     ];
+
+    /// <summary>
+    /// Ensures <see cref="AgentOffline"/> diagnostics explicitly name <paramref name="targetAgentId"/>
+    /// even when a relay returns a generic offline message.
+    /// </summary>
+    public static string FormatTargetErrorMessage(string errorCode, string? message, string? targetAgentId)
+    {
+        var trimmedMessage = string.IsNullOrWhiteSpace(message) ? string.Empty : message.Trim();
+        if (!string.Equals(errorCode, AgentOffline, StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(targetAgentId))
+        {
+            return trimmedMessage;
+        }
+
+        var trimmedAgent = targetAgentId.Trim();
+        if (trimmedMessage.Contains(trimmedAgent, StringComparison.Ordinal))
+        {
+            return trimmedMessage;
+        }
+
+        if (trimmedMessage.Length == 0 ||
+            string.Equals(trimmedMessage, "Target agent is not connected", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmedMessage, "Target agent is not connected.", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"Target agent '{trimmedAgent}' is not connected.";
+        }
+
+        return $"{trimmedMessage.TrimEnd('.')} (target: '{trimmedAgent}').";
+    }
 }

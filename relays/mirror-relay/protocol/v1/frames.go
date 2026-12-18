@@ -282,6 +282,7 @@ type PairRequestPayload struct {
 	ClientFingerprint   string `json:"clientFingerprint"`
 	ClientProof         string `json:"clientProof"`
 	ClientProofIssuedAt string `json:"clientProofIssuedAt"`
+	JoinProof           string `json:"joinProof,omitempty"`
 }
 
 type PairDecisionPayload struct {

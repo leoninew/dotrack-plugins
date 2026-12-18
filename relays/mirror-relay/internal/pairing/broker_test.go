@@ -618,3 +618,167 @@ func TestDeviceAuthChallengeExchangeErrorsAndZeroTokenLog(t *testing.T) {
 		t.Fatalf("deviceToken leaked into relay logs: %s", logBuf.String())
 	}
 }
+
+func TestPairingJoinProofBlindPassthroughApprovalRejectionAndZeroLog(t *testing.T) {
+	var logBuf syncBuffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(prevLogger)
+
+	const (
+		agentID    = "build-join-01"
+		validProof = "h05iE7XGJJ9p-d7P74FUUdzmkzbgPPDI2hG7GVEisK4"
+		badProof   = "zzzzzz_wrong_join_proof_never_log_012345678"
+	)
+	agentIdent := makeAgentIdentity(agentID, "dev-joinagent0001", 0x77)
+	store, err := config.NewMemoryAgentStore(agentIdent.record())
+	if err != nil {
+		t.Fatalf("NewMemoryAgentStore: %v", err)
+	}
+	cfg := config.Default()
+	cfg.AllowInsecureHTTP = true
+	cfg.HeartbeatInterval = 10 * time.Second
+	cfg.HeartbeatTimeout = 2 * time.Second
+
+	srv, err := server.New(cfg, store, "0.5.0-test")
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer func() {
+		srv.Close()
+		ts.Close()
+	}()
+
+	agentConn := dialAgent(t, ts, agentIdent)
+	defer agentConn.CloseNow()
+
+	pollStatus := func(reqID, secret string) (int, v1.PairingStatusResponse) {
+		r, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/pairings/"+reqID, nil)
+		r.Header.Set(v1.ClaimSecretHeader, secret)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatalf("GET pairing status: %v", err)
+		}
+		defer resp.Body.Close()
+		var out v1.PairingStatusResponse
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. Oversized joinProof (> 128 chars) must be rejected with 400 invalid_request.
+	oversizedReq, _, _ := makeEd25519PairingReq(t, agentID, "dev-joinclient001")
+	oversizedReq.JoinProof = strings.Repeat("a", v1.MaxJoinProofLength+1)
+	overResp := postJSON(t, ts.URL+"/v1/pairings", oversizedReq)
+	var overErr v1.ErrorResponse
+	_ = json.NewDecoder(overResp.Body).Decode(&overErr)
+	overResp.Body.Close()
+	if overResp.StatusCode != http.StatusBadRequest || overErr.Code != v1.CodeInvalidRequest {
+		t.Fatalf("expected 400 invalid_request for oversized joinProof, got %d %+v", overResp.StatusCode, overErr)
+	}
+
+	// 2. Valid joinProof is forwarded verbatim in PAIR_REQUEST; Agent auto-approves immediately.
+	okReq, _, _ := makeEd25519PairingReq(t, agentID, "dev-joinclient001")
+	okReq.JoinProof = validProof
+	createResp := postJSON(t, ts.URL+"/v1/pairings", okReq)
+	var created v1.CreatePairingResponse
+	_ = json.NewDecoder(createResp.Body).Decode(&created)
+	createResp.Body.Close()
+	if createResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for joinProof pairing, got %d", createResp.StatusCode)
+	}
+
+	readCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, rawPairReq, err := agentConn.Read(readCtx)
+	if err != nil {
+		t.Fatalf("agent read PAIR_REQUEST: %v", err)
+	}
+	f, err := v1.DecodeFrame(rawPairReq)
+	if err != nil || f.Type != v1.FramePairRequest {
+		t.Fatalf("expected PAIR_REQUEST, got %+v err=%v", f, err)
+	}
+	pairPayload, err := v1.DecodeJSONPayload[v1.PairRequestPayload](f)
+	if err != nil {
+		t.Fatalf("decode PAIR_REQUEST: %v", err)
+	}
+	if pairPayload.JoinProof != validProof {
+		t.Fatalf("joinProof was not passed through verbatim: want=%q got=%q", validProof, pairPayload.JoinProof)
+	}
+
+	approveBytes, _ := v1.EncodeJSONFrame(v1.FramePairDecision, 0, v1.FlagFin, v1.PairDecisionPayload{
+		RequestID:        created.RequestID,
+		Approved:         true,
+		GrantID:          "grt_joincode_auto_01",
+		ClientDeviceID:   "dev-joinclient001",
+		AgentDeviceID:    agentIdent.DeviceID,
+		AgentPublicKey:   agentIdent.PublicKey,
+		AgentFingerprint: agentIdent.Fingerprint,
+	})
+	if err := agentConn.Write(readCtx, websocket.MessageBinary, approveBytes); err != nil {
+		t.Fatalf("write PAIR_DECISION approve: %v", err)
+	}
+
+	var code int
+	var st v1.PairingStatusResponse
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		code, st = pollStatus(created.RequestID, created.ClaimSecret)
+		if code == http.StatusOK && st.Status == v1.PairingApproved {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if st.Status != v1.PairingApproved || st.GrantID != "grt_joincode_auto_01" ||
+		st.AgentDeviceID != agentIdent.DeviceID || st.AgentPublicKey != agentIdent.PublicKey || st.AgentFingerprint != agentIdent.Fingerprint {
+		t.Fatalf("expected auto-approved pairing with agent pinning, got code=%d body=%+v", code, st)
+	}
+
+	// 3. Invalid joinProof -> Agent rejects with reason="join_code_invalid" -> GET returns rejected + reason.
+	badReq, _, _ := makeEd25519PairingReq(t, agentID, "dev-joinclient002")
+	badReq.JoinProof = badProof
+	badCreateResp := postJSON(t, ts.URL+"/v1/pairings", badReq)
+	var badCreated v1.CreatePairingResponse
+	_ = json.NewDecoder(badCreateResp.Body).Decode(&badCreated)
+	badCreateResp.Body.Close()
+	if badCreateResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 creating bad-proof pairing, got %d", badCreateResp.StatusCode)
+	}
+
+	_, rawBadPairReq, err := agentConn.Read(readCtx)
+	if err != nil {
+		t.Fatalf("agent read bad PAIR_REQUEST: %v", err)
+	}
+	bf, _ := v1.DecodeFrame(rawBadPairReq)
+	badPayload, _ := v1.DecodeJSONPayload[v1.PairRequestPayload](bf)
+	if badPayload.JoinProof != badProof {
+		t.Fatalf("bad joinProof mismatch: want=%q got=%q", badProof, badPayload.JoinProof)
+	}
+
+	rejectBytes, _ := v1.EncodeJSONFrame(v1.FramePairDecision, 0, v1.FlagFin, v1.PairDecisionPayload{
+		RequestID: badCreated.RequestID,
+		Approved:  false,
+		Reason:    string(v1.ErrCodeJoinCodeInvalid),
+	})
+	if err := agentConn.Write(readCtx, websocket.MessageBinary, rejectBytes); err != nil {
+		t.Fatalf("write PAIR_DECISION reject: %v", err)
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		code, st = pollStatus(badCreated.RequestID, badCreated.ClaimSecret)
+		if code == http.StatusOK && st.Status == v1.PairingRejected {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if st.Status != v1.PairingRejected || st.Reason != string(v1.ErrCodeJoinCodeInvalid) {
+		t.Fatalf("expected rejected with reason=%q, got code=%d body=%+v", v1.ErrCodeJoinCodeInvalid, code, st)
+	}
+
+	// 4. Verify joinProof values NEVER appear in relay logs.
+	logs := logBuf.String()
+	if strings.Contains(logs, validProof) || strings.Contains(logs, badProof) {
+		t.Fatalf("joinProof leaked into relay logs: %s", logs)
+	}
+}

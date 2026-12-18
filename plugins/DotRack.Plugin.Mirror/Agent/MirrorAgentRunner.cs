@@ -86,6 +86,7 @@ public sealed class MirrorAgentRunner
 {
     private readonly IMirrorWebSocketConnector _connector;
     private readonly TrustedDeviceStore _trustStore;
+    private readonly JoinCodeStore _joinCodeStore;
     private readonly ToolCapabilityProber _capabilityProber;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly Func<double> _nextJitterSample;
@@ -98,11 +99,13 @@ public sealed class MirrorAgentRunner
         Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
         Func<double>? nextJitterSample = null,
         TrustedDeviceStore? trustStore = null,
-        ToolCapabilityProber? capabilityProber = null)
+        ToolCapabilityProber? capabilityProber = null,
+        JoinCodeStore? joinCodeStore = null)
     {
         ArgumentNullException.ThrowIfNull(connector);
         _connector = connector;
         _trustStore = trustStore ?? new TrustedDeviceStore();
+        _joinCodeStore = joinCodeStore ?? new JoinCodeStore();
         _capabilityProber = capabilityProber ?? new ToolCapabilityProber();
         _delayAsync = delayAsync ?? (static (delay, ct) => Task.Delay(delay, ct));
         _nextJitterSample = nextJitterSample ?? (static () => Random.Shared.NextDouble());
@@ -140,7 +143,14 @@ public sealed class MirrorAgentRunner
         var tunnelUri = MirrorRelayEndpoint.BuildWebSocketUri(options.RelayBaseUri, "/tunnel/v1");
         var (os, arch) = DetectAgentPlatform();
         using var auditWriter = new AuditLogWriter(AuditLogWriter.GetDefaultPath(options.DataDirectory));
-        var deviceAuthService = new DeviceAuthService(_trustStore, options.DataDirectory, options.AgentId);
+        var deviceAuthService = new DeviceAuthService(
+            _trustStore,
+            options.DataDirectory,
+            options.AgentId,
+            joinCodeStore: _joinCodeStore,
+            agentDeviceId: options.AgentDeviceId,
+            agentPublicKey: options.AgentPublicKey,
+            agentFingerprint: options.AgentFingerprint);
         var effectivePolicy = options.Policy ?? AgentPolicyConfig.Unrestricted;
         var policyEvaluator = new AgentPolicyEvaluator(effectivePolicy);
         var capabilities = options.Capabilities ?? _capabilityProber.BuildCapabilities(effectivePolicy);
@@ -557,14 +567,14 @@ public sealed class MirrorAgentRunner
 
                 case MirrorFrameType.PairRequest:
                     var pairReq = frame.DecodeJsonPayload<PairRequestPayload>();
-                    var immediateReject = deviceAuthService.HandlePairRequest(pairReq, stderrWriter);
-                    if (immediateReject is not null)
+                    var immediateDecision = deviceAuthService.HandlePairRequest(pairReq, stderrWriter);
+                    if (immediateDecision is not null)
                     {
                         sender.TryEnqueueControl(MirrorFrame.CreateJson(
                             MirrorFrameType.PairDecision,
                             streamId: 0,
                             MirrorFrameFlags.Fin,
-                            immediateReject));
+                            immediateDecision));
                     }
 
                     break;

@@ -212,7 +212,7 @@ public sealed class MirrorPingService(IMirrorWebSocketConnector webSocketConnect
             RelayUrl = relayUrl,
             AgentId = targetAgentId,
             ErrorCode = errorCode,
-            Message = message,
+            Message = MirrorErrorCodes.FormatTargetErrorMessage(errorCode, message, targetAgentId),
             ExitCode = MirrorProtocolConstants.ExitCodeTransportError,
         };
     }

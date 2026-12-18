@@ -24,6 +24,7 @@ type pairRecord struct {
 	AgentDeviceID    string
 	AgentPublicKey   string
 	AgentFingerprint string
+	Reason           string
 }
 
 func (p *pairRecord) wipe() {
@@ -36,6 +37,7 @@ func (p *pairRecord) wipe() {
 	p.AgentDeviceID = ""
 	p.AgentPublicKey = ""
 	p.AgentFingerprint = ""
+	p.Reason = ""
 }
 
 func (p *pairRecord) isExpired(now time.Time) bool {
@@ -239,11 +241,13 @@ func (b *Broker) HandlePairDecision(agentID string, decision v1.PairDecisionPayl
 		)
 	} else if !decision.Approved {
 		rec.Status = v1.PairingRejected
+		rec.Reason = strings.TrimSpace(decision.Reason)
 		rec.ClaimExpiresAt = claimExp
 		slog.Info("pairing decision received",
 			"agentId", agentID,
 			"requestId", decision.RequestID,
 			"approved", false,
+			"reason", rec.Reason,
 		)
 	}
 }

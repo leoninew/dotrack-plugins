@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -306,7 +307,7 @@ func (s *RelayServer) handleGetAgent(w http.ResponseWriter, r *http.Request, age
 	}
 	sess := s.registry.Get(agentID)
 	if sess == nil {
-		v1.WriteJSONError(w, http.StatusNotFound, v1.CodeAgentOffline, "Target agent is not connected")
+		v1.WriteJSONError(w, http.StatusNotFound, v1.CodeAgentOffline, fmt.Sprintf("Target agent '%s' is not connected", agentID))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
