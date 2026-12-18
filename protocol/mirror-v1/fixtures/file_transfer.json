@@ -1,0 +1,224 @@
+{
+  "binarySamples": [
+    {
+      "flags": 2,
+      "headerHex": "0120000000010002",
+      "name": "file_chunk_plain_0",
+      "payloadHex": "000102ff6d6972726f722d66696c650a",
+      "streamId": 1,
+      "type": 32,
+      "version": 1,
+      "wireHex": "0120000000010002000102ff6d6972726f722d66696c650a"
+    },
+    {
+      "flags": 3,
+      "headerHex": "0120000000010003",
+      "name": "file_chunk_plain_1_fin",
+      "payloadHex": "6368756e6b2d74776f210a",
+      "streamId": 1,
+      "type": 32,
+      "version": 1,
+      "wireHex": "01200000000100036368756e6b2d74776f210a"
+    }
+  ],
+  "constants": {
+    "defaultFileChunkBytes": 262144,
+    "defaultFileIdleTimeoutSeconds": 60,
+    "defaultFileWindowBytes": 2097152,
+    "defaultMaxTransferStreams": 8,
+    "maxFileChunkBytes": 524288,
+    "maxFileWindowBytes": 4194304,
+    "minFileChunkBytes": 65536,
+    "minFileWindowBytes": 524288
+  },
+  "description": "Stage 5 Phase 1 (mirror-file-transfer) cross-language contract fixtures: FILE_OPEN(30)/FILE_READY(31)/FILE_CHUNK(32)/FILE_DONE(33), constants, error codes, plaintext \u0026 E2EE chunk vectors.",
+  "e2eeVector": {
+    "a2cBaseIvHex": "5d50e39007f7b85908a9b3e1",
+    "a2cKeyHex": "9029ff65e7278203341e852789c10321c07d62760f7ace73735f68de02675c92",
+    "agentDeviceId": "dev-agent0123456789ab",
+    "agentEd25519PublicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+    "agentId": "build-linux-01",
+    "agentPrivateKeyBase64Url": "XasIfmJKikt54X-Lg4AO5m87sSkmGLb9HC-LJ_-I4Os",
+    "agentPublicKeyBase64Url": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+    "c2aBaseIvHex": "efa708bfae9090c07e429d7b",
+    "c2aKeyHex": "c3f66ce4a30b7704cda8208a95a9ce51e178be653818809e0060b9c45ed124c0",
+    "clientPrivateKeyBase64Url": "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo",
+    "clientPublicKeyBase64Url": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+    "encryptedFrames": [
+      {
+        "aadHex": "646f747261636b2d6d6972726f722d76313a6672616d65012000060000000000000000",
+        "direction": "c2a",
+        "encryptedPayloadHex": "00000000000000001391ee3cc3e0e2acdb802e9546caa4a9973d7296c25ce528136e36264bcd623a",
+        "flags": 6,
+        "headerHex": "0120000000010006",
+        "name": "file_chunk_upload_encrypted_0",
+        "nonceHex": "cfa708bfae9090c07e429d7b",
+        "plaintextHex": "000102ff6d6972726f722d66696c650a",
+        "seq": 0,
+        "streamId": 1,
+        "type": 32,
+        "version": 1,
+        "wireHex": "012000000001000600000000000000001391ee3cc3e0e2acdb802e9546caa4a9973d7296c25ce528136e36264bcd623a"
+      },
+      {
+        "aadHex": "646f747261636b2d6d6972726f722d76313a6672616d65012000070000000000000001",
+        "direction": "c2a",
+        "encryptedPayloadHex": "00000000000000011fa5d28d51967bf67c26f469d6f539f3ee4020c22d1714eeb2a672",
+        "flags": 7,
+        "headerHex": "0120000000010007",
+        "name": "file_chunk_upload_encrypted_1_fin",
+        "nonceHex": "cfa708bfae9090c07e429d7a",
+        "plaintextHex": "6368756e6b2d74776f210a",
+        "seq": 1,
+        "streamId": 1,
+        "type": 32,
+        "version": 1,
+        "wireHex": "012000000001000700000000000000011fa5d28d51967bf67c26f469d6f539f3ee4020c22d1714eeb2a672"
+      },
+      {
+        "aadHex": "646f747261636b2d6d6972726f722d76313a6672616d65012000060000000000000000",
+        "direction": "a2c",
+        "encryptedPayloadHex": "00000000000000000aee74f9f1e501db9f96051d52846229c128dbdd76c92db75c2581db6f8c4b10",
+        "flags": 6,
+        "headerHex": "0120000000040006",
+        "name": "file_chunk_download_encrypted_0",
+        "nonceHex": "7d50e39007f7b85908a9b3e1",
+        "plaintextHex": "000102ff6d6972726f722d66696c650a",
+        "seq": 0,
+        "streamId": 4,
+        "type": 32,
+        "version": 1,
+        "wireHex": "012000000004000600000000000000000aee74f9f1e501db9f96051d52846229c128dbdd76c92db75c2581db6f8c4b10"
+      },
+      {
+        "aadHex": "646f747261636b2d6d6972726f722d76313a6672616d65012000070000000000000001",
+        "direction": "a2c",
+        "encryptedPayloadHex": "00000000000000011361eacaf8e9fca57f812a578e06cd4c",
+        "flags": 7,
+        "headerHex": "0120000000040007",
+        "name": "file_chunk_download_encrypted_empty_fin_1",
+        "nonceHex": "7d50e39007f7b85908a9b3e0",
+        "plaintextHex": "",
+        "seq": 1,
+        "streamId": 4,
+        "type": 32,
+        "version": 1,
+        "wireHex": "012000000004000700000000000000011361eacaf8e9fca57f812a578e06cd4c"
+      }
+    ],
+    "handshakeSignature": "p4UfGtPDQ-zn684Q2yJiPj14InPGvnMt9DAAo0_HxJo7RWxeYY0Ly-7cVIt-iCrCP2x8fM5b12Vu3IOKCkzGAg",
+    "requestId": "req_file_transfer_01",
+    "saltHex": "e213fb557fad62c2e1d368624069aa8b85532664c86a2b6ed2eb2817573d2904",
+    "sharedSecretHex": "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+  },
+  "errorCodes": [
+    "file_not_found",
+    "file_exists",
+    "is_directory",
+    "path_denied",
+    "file_too_large",
+    "insufficient_space",
+    "checksum_mismatch",
+    "transfer_aborted",
+    "transfer_timeout"
+  ],
+  "frameTypes": {
+    "fileChunk": 32,
+    "fileDone": 33,
+    "fileOpen": 30,
+    "fileReady": 31
+  },
+  "jsonSamples": [
+    {
+      "flags": 0,
+      "headerHex": "011e000000010000",
+      "name": "file_open_upload_e2ee",
+      "payload": {
+        "agentId": "build-linux-01",
+        "chunkSize": 262144,
+        "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+        "deviceAuthToken": "mdt_sample_file_transfer_token",
+        "direction": "upload",
+        "e2ee": {
+          "algorithm": "x25519-aes256gcm",
+          "ephemeralPublicKey": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo"
+        },
+        "fileSize": 27,
+        "mtimeUnixMs": 1766040000000,
+        "overwrite": false,
+        "remotePath": "/workspace/release.bin",
+        "requestId": "req_file_transfer_01",
+        "resume": true,
+        "windowBytes": 2097152
+      },
+      "streamId": 1,
+      "type": 30,
+      "version": 1
+    },
+    {
+      "flags": 0,
+      "headerHex": "011f000000010000",
+      "name": "file_ready_upload_resume_e2ee",
+      "payload": {
+        "chunkSize": 262144,
+        "direction": "upload",
+        "e2ee": {
+          "agentDeviceId": "dev-agent0123456789ab",
+          "agentPublicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+          "algorithm": "x25519-aes256gcm",
+          "ephemeralPublicKey": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+          "signature": "p4UfGtPDQ-zn684Q2yJiPj14InPGvnMt9DAAo0_HxJo7RWxeYY0Ly-7cVIt-iCrCP2x8fM5b12Vu3IOKCkzGAg"
+        },
+        "fileSize": 27,
+        "grantId": "grt_0123456789abcdef",
+        "remotePath": "/workspace/release.bin",
+        "requestId": "req_file_transfer_01",
+        "resumeOffset": 16,
+        "resumePrefixSha256": "156448a2797e412cbf7584f26aba17ea22e375b92599273dcc47282083d060ec",
+        "windowBytes": 2097152
+      },
+      "streamId": 1,
+      "type": 31,
+      "version": 1
+    },
+    {
+      "flags": 0,
+      "headerHex": "0121000000010000",
+      "name": "file_done_client_summary",
+      "payload": {
+        "bytesTransferred": 11,
+        "mtimeUnixMs": 1766040000000,
+        "requestId": "req_file_transfer_01",
+        "sha256": "26d51054174ec678091c002aebeda173493a95a2953c9c9010ae5139582a2f26",
+        "totalBytes": 27
+      },
+      "streamId": 1,
+      "type": 33,
+      "version": 1
+    },
+    {
+      "flags": 1,
+      "headerHex": "0121000000010001",
+      "name": "file_done_agent_commit_fin",
+      "payload": {
+        "bytesTransferred": 11,
+        "mtimeUnixMs": 1766040000000,
+        "remotePath": "/workspace/release.bin",
+        "requestId": "req_file_transfer_01",
+        "sha256": "26d51054174ec678091c002aebeda173493a95a2953c9c9010ae5139582a2f26",
+        "totalBytes": 27
+      },
+      "streamId": 1,
+      "type": 33,
+      "version": 1
+    }
+  ],
+  "sampleFile": {
+    "chunk0Hex": "000102ff6d6972726f722d66696c650a",
+    "chunk1Hex": "6368756e6b2d74776f210a",
+    "fullSha256": "26d51054174ec678091c002aebeda173493a95a2953c9c9010ae5139582a2f26",
+    "prefixBytes": 16,
+    "prefixSha256": "156448a2797e412cbf7584f26aba17ea22e375b92599273dcc47282083d060ec",
+    "totalBytes": 27
+  }
+}

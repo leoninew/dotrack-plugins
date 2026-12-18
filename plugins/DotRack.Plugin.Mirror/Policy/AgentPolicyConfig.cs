@@ -23,6 +23,18 @@ public sealed record DevicePolicyOverride
 
     /// <summary>Optional override requiring E2EE for this device.</summary>
     public bool? RequireE2ee { get; init; }
+
+    /// <summary>Optional override permitting or denying file uploads (<c>mirror push</c>).</summary>
+    public bool? AllowFileUpload { get; init; }
+
+    /// <summary>Optional override permitting or denying file downloads (<c>mirror pull</c>).</summary>
+    public bool? AllowFileDownload { get; init; }
+
+    /// <summary>Optional override restricting permitted file transfer root directories.</summary>
+    public IReadOnlyList<string>? AllowedTransferRoots { get; init; }
+
+    /// <summary>Optional override restricting maximum transferable file size in bytes.</summary>
+    public long? MaxFileSizeBytes { get; init; }
 }
 
 /// <summary>
@@ -52,8 +64,20 @@ public sealed record AgentPolicyConfig
     /// <summary>Optional explicit list of tool names to probe and advertise in <c>AUTH_HELLO.capabilities</c>.</summary>
     public IReadOnlyList<string>? ExposeTools { get; init; }
 
-    /// <summary>When <see langword="true"/>, rejects any <c>EXEC_OPEN</c> without a valid Stage 3 E2EE handshake.</summary>
+    /// <summary>When <see langword="true"/>, rejects any <c>EXEC_OPEN</c> or <c>FILE_OPEN</c> without a valid Stage 3/4 E2EE handshake.</summary>
     public bool RequireE2ee { get; init; }
+
+    /// <summary>Optional file upload (<c>push</c>) permission; defaults to <see langword="true"/> when omitted.</summary>
+    public bool? AllowFileUpload { get; init; }
+
+    /// <summary>Optional file download (<c>pull</c>) permission; defaults to <see langword="true"/> when omitted.</summary>
+    public bool? AllowFileDownload { get; init; }
+
+    /// <summary>Optional directory roots constraining file transfer paths (falls back to <see cref="AllowedCwds"/> when omitted).</summary>
+    public IReadOnlyList<string>? AllowedTransferRoots { get; init; }
+
+    /// <summary>Optional maximum single-file transfer size in bytes (<c>&gt; 0</c> enforces <c>file_too_large</c>).</summary>
+    public long? MaxFileSizeBytes { get; init; }
 
     /// <summary>Optional per-<c>clientDeviceId</c> policy overrides.</summary>
     public IReadOnlyDictionary<string, DevicePolicyOverride>? DevicePolicies { get; init; }
@@ -69,6 +93,19 @@ public sealed record AgentPolicyConfig
 
     /// <summary>Gets the effective shell execution permission.</summary>
     public bool EffectiveAllowShell => AllowShell ?? !IsAllowlistMode;
+
+    /// <summary>Gets the effective file upload (<c>push</c>) permission (defaults to <see langword="true"/>).</summary>
+    public bool EffectiveAllowFileUpload => AllowFileUpload ?? true;
+
+    /// <summary>Gets the effective file download (<c>pull</c>) permission (defaults to <see langword="true"/>).</summary>
+    public bool EffectiveAllowFileDownload => AllowFileDownload ?? true;
+
+    /// <summary>
+    /// Gets the effective allowed root directories for file transfers
+    /// (<see cref="AllowedTransferRoots"/> when configured, otherwise falling back to <see cref="AllowedCwds"/>).
+    /// </summary>
+    public IReadOnlyList<string>? EffectiveAllowedTransferRoots =>
+        AllowedTransferRoots is { Count: > 0 } ? AllowedTransferRoots : AllowedCwds;
 
     /// <summary>
     /// Resolves the effective policy for <paramref name="clientDeviceId"/> by applying any matching
@@ -92,6 +129,10 @@ public sealed record AgentPolicyConfig
             AllowedEnvKeys = deviceOverride.AllowedEnvKeys ?? AllowedEnvKeys,
             ExposeTools = ExposeTools,
             RequireE2ee = deviceOverride.RequireE2ee ?? RequireE2ee,
+            AllowFileUpload = deviceOverride.AllowFileUpload ?? AllowFileUpload,
+            AllowFileDownload = deviceOverride.AllowFileDownload ?? AllowFileDownload,
+            AllowedTransferRoots = deviceOverride.AllowedTransferRoots ?? AllowedTransferRoots,
+            MaxFileSizeBytes = deviceOverride.MaxFileSizeBytes ?? MaxFileSizeBytes,
             DevicePolicies = null,
         };
     }

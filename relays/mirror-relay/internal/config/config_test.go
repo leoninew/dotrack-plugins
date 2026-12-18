@@ -147,6 +147,28 @@ func TestConfigModeValidation(t *testing.T) {
 			t.Fatalf("expected 180s pairingTtl to be valid, got %v", err)
 		}
 	})
+
+	t.Run("max transfer streams bounds enforced", func(t *testing.T) {
+		cfg := Default()
+		cfg.AllowInsecureHTTP = true
+		cfg.MaxTransferStreams = -1
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("expected error when maxTransferStreams < 1")
+		}
+
+		cfg = Default()
+		cfg.AllowInsecureHTTP = true
+		cfg.MaxConcurrentStreams = 4
+		cfg.MaxTransferStreams = 5
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("expected error when maxTransferStreams exceeds maxConcurrentStreams")
+		}
+
+		cfg.MaxTransferStreams = 4
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("expected maxTransferStreams == maxConcurrentStreams to be valid, got %v", err)
+		}
+	})
 }
 
 func TestConfigTrustedPeerAndClientIP(t *testing.T) {
@@ -197,6 +219,7 @@ func TestConfigApplyEnv(t *testing.T) {
 	t.Setenv("MIRROR_RELAY_AUTO_REGISTER", "false")
 	t.Setenv("MIRROR_RELAY_MAX_AGENTS", "32")
 	t.Setenv("MIRROR_RELAY_MAX_CONCURRENT_STREAMS", "16")
+	t.Setenv("MIRROR_RELAY_MAX_TRANSFER_STREAMS", "6")
 	t.Setenv("MIRROR_RELAY_PAIRING_TTL", "90s")
 	t.Setenv("MIRROR_RELAY_CLAIM_MEMORY_TTL", "45")
 	t.Setenv("MIRROR_RELAY_PAIR_RATE_LIMIT_PER_MINUTE", "20")
@@ -218,6 +241,7 @@ func TestConfigApplyEnv(t *testing.T) {
 		cfg.AutoRegister ||
 		cfg.MaxAgents != 32 ||
 		cfg.MaxConcurrentStreams != 16 ||
+		cfg.MaxTransferStreams != 6 ||
 		cfg.PairingTTL != 90*time.Second ||
 		cfg.ClaimMemoryTTL != 45*time.Second ||
 		cfg.PairRateLimitPerMinute != 20 ||

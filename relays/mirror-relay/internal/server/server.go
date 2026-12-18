@@ -18,12 +18,13 @@ import (
 )
 
 type RelayServer struct {
-	cfg      config.Config
-	store    *config.AgentStore
-	registry *registry.Registry
-	broker   *pairing.Broker
-	version  string
-	handler  http.Handler
+	cfg         config.Config
+	store       *config.AgentStore
+	registry    *registry.Registry
+	broker      *pairing.Broker
+	transferSem chan struct{}
+	version     string
+	handler     http.Handler
 }
 
 func New(cfg config.Config, store *config.AgentStore, version string) (*RelayServer, error) {
@@ -38,9 +39,10 @@ func New(cfg config.Config, store *config.AgentStore, version string) (*RelaySer
 	}
 
 	s := &RelayServer{
-		cfg:     cfg,
-		store:   store,
-		version: version,
+		cfg:         cfg,
+		store:       store,
+		transferSem: make(chan struct{}, cfg.MaxTransferStreams),
+		version:     version,
 	}
 	s.registry = registry.NewRegistry(
 		store,
@@ -69,6 +71,26 @@ func (s *RelayServer) Registry() *registry.Registry {
 
 func (s *RelayServer) Broker() *pairing.Broker {
 	return s.broker
+}
+
+func (s *RelayServer) ActiveTransferStreams() int {
+	return len(s.transferSem)
+}
+
+func (s *RelayServer) tryAcquireTransferSlot() bool {
+	select {
+	case s.transferSem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *RelayServer) releaseTransferSlot() {
+	select {
+	case <-s.transferSem:
+	default:
+	}
 }
 
 func (s *RelayServer) Close() {

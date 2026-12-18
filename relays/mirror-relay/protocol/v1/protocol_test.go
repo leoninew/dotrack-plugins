@@ -1521,3 +1521,411 @@ func TestSharedJoinCodeFixtureContract(t *testing.T) {
 		t.Fatalf("join_code PairRequestPayload JSON round-trip mismatch:\nwant=%#v\ngot =%#v", wantObj, gotObj)
 	}
 }
+
+func TestSharedFileTransferFixtureContract(t *testing.T) {
+	fixturePath := filepath.Join("..", "..", "..", "..", "protocol", "mirror-v1", "fixtures", "file_transfer.json")
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("read shared file_transfer fixture %s: %v", fixturePath, err)
+	}
+
+	var fx struct {
+		Constants  map[string]int   `json:"constants"`
+		FrameTypes map[string]uint8 `json:"frameTypes"`
+		ErrorCodes []string         `json:"errorCodes"`
+		SampleFile struct {
+			Chunk0Hex    string `json:"chunk0Hex"`
+			Chunk1Hex    string `json:"chunk1Hex"`
+			PrefixBytes  int    `json:"prefixBytes"`
+			PrefixSha256 string `json:"prefixSha256"`
+			TotalBytes   int    `json:"totalBytes"`
+			FullSha256   string `json:"fullSha256"`
+		} `json:"sampleFile"`
+		JSONSamples []struct {
+			Name      string          `json:"name"`
+			Version   uint8           `json:"version"`
+			Type      uint8           `json:"type"`
+			StreamID  uint32          `json:"streamId"`
+			Flags     uint16          `json:"flags"`
+			HeaderHex string          `json:"headerHex"`
+			Payload   json.RawMessage `json:"payload"`
+		} `json:"jsonSamples"`
+		BinarySamples []struct {
+			Name       string `json:"name"`
+			Version    uint8  `json:"version"`
+			Type       uint8  `json:"type"`
+			StreamID   uint32 `json:"streamId"`
+			Flags      uint16 `json:"flags"`
+			HeaderHex  string `json:"headerHex"`
+			PayloadHex string `json:"payloadHex"`
+			WireHex    string `json:"wireHex"`
+		} `json:"binarySamples"`
+		E2EEVector struct {
+			RequestID                 string `json:"requestId"`
+			AgentID                   string `json:"agentId"`
+			AgentDeviceID             string `json:"agentDeviceId"`
+			AgentEd25519PublicKey     string `json:"agentEd25519PublicKey"`
+			ClientPrivateKeyBase64Url string `json:"clientPrivateKeyBase64Url"`
+			ClientPublicKeyBase64Url  string `json:"clientPublicKeyBase64Url"`
+			AgentPrivateKeyBase64Url  string `json:"agentPrivateKeyBase64Url"`
+			AgentPublicKeyBase64Url   string `json:"agentPublicKeyBase64Url"`
+			HandshakeSignature        string `json:"handshakeSignature"`
+			SharedSecretHex           string `json:"sharedSecretHex"`
+			SaltHex                   string `json:"saltHex"`
+			C2AKeyHex                 string `json:"c2aKeyHex"`
+			C2ABaseIvHex              string `json:"c2aBaseIvHex"`
+			A2CKeyHex                 string `json:"a2cKeyHex"`
+			A2CBaseIvHex              string `json:"a2cBaseIvHex"`
+			EncryptedFrames           []struct {
+				Name                string `json:"name"`
+				Version             uint8  `json:"version"`
+				Type                uint8  `json:"type"`
+				StreamID            uint32 `json:"streamId"`
+				Flags               uint16 `json:"flags"`
+				Direction           string `json:"direction"`
+				Seq                 uint64 `json:"seq"`
+				HeaderHex           string `json:"headerHex"`
+				NonceHex            string `json:"nonceHex"`
+				AadHex              string `json:"aadHex"`
+				PlaintextHex        string `json:"plaintextHex"`
+				EncryptedPayloadHex string `json:"encryptedPayloadHex"`
+				WireHex             string `json:"wireHex"`
+			} `json:"encryptedFrames"`
+		} `json:"e2eeVector"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("unmarshal file_transfer.json: %v", err)
+	}
+
+	// 1. Constants
+	expectedConstants := map[string]int{
+		"defaultFileChunkBytes":         v1.DefaultFileChunkBytes,
+		"minFileChunkBytes":             v1.MinFileChunkBytes,
+		"maxFileChunkBytes":             v1.MaxFileChunkBytes,
+		"defaultFileWindowBytes":        v1.DefaultFileWindowBytes,
+		"minFileWindowBytes":            v1.MinFileWindowBytes,
+		"maxFileWindowBytes":            v1.MaxFileWindowBytes,
+		"defaultFileIdleTimeoutSeconds": v1.DefaultFileIdleTimeoutSeconds,
+		"defaultMaxTransferStreams":     v1.DefaultMaxTransferStreams,
+	}
+	if len(fx.Constants) != len(expectedConstants) {
+		t.Fatalf("file_transfer constants count mismatch: fixture=%d go=%d", len(fx.Constants), len(expectedConstants))
+	}
+	for k, want := range expectedConstants {
+		if got, ok := fx.Constants[k]; !ok || got != want {
+			t.Fatalf("constant %s mismatch: fixture=%d (%v) go=%d", k, got, ok, want)
+		}
+	}
+
+	// 2. Frame types (30..33) are valid and use Data priority queue.
+	expectedFrameTypes := map[string]v1.FrameType{
+		"fileOpen":  v1.FrameFileOpen,
+		"fileReady": v1.FrameFileReady,
+		"fileChunk": v1.FrameFileChunk,
+		"fileDone":  v1.FrameFileDone,
+	}
+	if len(fx.FrameTypes) != len(expectedFrameTypes) {
+		t.Fatalf("file_transfer frameTypes count mismatch: fixture=%d go=%d", len(fx.FrameTypes), len(expectedFrameTypes))
+	}
+	for k, want := range expectedFrameTypes {
+		if got, ok := fx.FrameTypes[k]; !ok || got != uint8(want) {
+			t.Fatalf("frameType %s mismatch: fixture=%d (%v) go=%d", k, got, ok, want)
+		}
+		if !v1.IsValidFrameType(want) {
+			t.Fatalf("expected frameType %s (%d) to be valid", k, want)
+		}
+		if v1.IsControlPriority(want, 1) {
+			t.Fatalf("expected frameType %s (%d) on stream 1 to be data priority", k, want)
+		}
+	}
+
+	// 3. Error codes (9 codes)
+	goFileCodes := v1.FileTransferErrorCodes()
+	if len(fx.ErrorCodes) != len(goFileCodes) {
+		t.Fatalf("file_transfer errorCodes count mismatch: fixture=%d go=%d", len(fx.ErrorCodes), len(goFileCodes))
+	}
+	for i, want := range fx.ErrorCodes {
+		if string(goFileCodes[i]) != want {
+			t.Fatalf("file_transfer errorCode[%d] mismatch: fixture=%q go=%q", i, want, goFileCodes[i])
+		}
+	}
+
+	// 4. Sample file integrity (prefix & full SHA-256)
+	c0, err := hex.DecodeString(fx.SampleFile.Chunk0Hex)
+	if err != nil {
+		t.Fatalf("decode chunk0Hex: %v", err)
+	}
+	c1, err := hex.DecodeString(fx.SampleFile.Chunk1Hex)
+	if err != nil {
+		t.Fatalf("decode chunk1Hex: %v", err)
+	}
+	full := append(append([]byte(nil), c0...), c1...)
+	if len(c0) != fx.SampleFile.PrefixBytes || len(full) != fx.SampleFile.TotalBytes {
+		t.Fatalf("sampleFile lengths mismatch: c0=%d full=%d", len(c0), len(full))
+	}
+	pHash := sha256.Sum256(c0)
+	fHash := sha256.Sum256(full)
+	if hex.EncodeToString(pHash[:]) != fx.SampleFile.PrefixSha256 || hex.EncodeToString(fHash[:]) != fx.SampleFile.FullSha256 {
+		t.Fatalf("sampleFile hashes mismatch: prefix=%x full=%x", pHash, fHash)
+	}
+
+	// 5. All 4 JSON samples round-trip
+	if len(fx.JSONSamples) != 4 {
+		t.Fatalf("expected 4 file_transfer jsonSamples, got %d", len(fx.JSONSamples))
+	}
+	for _, sample := range fx.JSONSamples {
+		t.Run(sample.Name, func(t *testing.T) {
+			ft := v1.FrameType(sample.Type)
+			wire, err := v1.EncodeFrame(ft, sample.StreamID, sample.Flags, sample.Payload)
+			if err != nil {
+				t.Fatalf("EncodeFrame: %v", err)
+			}
+			if got := hex.EncodeToString(wire[:v1.HeaderSizeBytes]); got != sample.HeaderHex {
+				t.Fatalf("headerHex mismatch: want=%s got=%s", sample.HeaderHex, got)
+			}
+			decoded, err := v1.DecodeFrame(wire)
+			if err != nil {
+				t.Fatalf("DecodeFrame: %v", err)
+			}
+			var reencoded []byte
+			switch decoded.Type {
+			case v1.FrameFileOpen:
+				p, err := v1.DecodeJSONPayload[v1.FileOpenPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode FileOpenPayload: %v", err)
+				}
+				reencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode FileOpenPayload: %v", err)
+				}
+			case v1.FrameFileReady:
+				p, err := v1.DecodeJSONPayload[v1.FileReadyPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode FileReadyPayload: %v", err)
+				}
+				reencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode FileReadyPayload: %v", err)
+				}
+			case v1.FrameFileDone:
+				p, err := v1.DecodeJSONPayload[v1.FileDonePayload](decoded)
+				if err != nil {
+					t.Fatalf("decode FileDonePayload: %v", err)
+				}
+				reencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode FileDonePayload: %v", err)
+				}
+			default:
+				t.Fatalf("unexpected file_transfer json sample type %d", decoded.Type)
+			}
+
+			var wantObj, gotObj any
+			if err := json.Unmarshal(sample.Payload, &wantObj); err != nil {
+				t.Fatalf("unmarshal sample: %v", err)
+			}
+			if err := json.Unmarshal(reencoded[v1.HeaderSizeBytes:], &gotObj); err != nil {
+				t.Fatalf("unmarshal reencoded: %v", err)
+			}
+			if !reflect.DeepEqual(wantObj, gotObj) {
+				t.Fatalf("file_transfer JSON round-trip mismatch:\nwant=%#v\ngot =%#v", wantObj, gotObj)
+			}
+		})
+	}
+
+	// 6. All 2 binary samples
+	if len(fx.BinarySamples) != 2 {
+		t.Fatalf("expected 2 file_transfer binarySamples, got %d", len(fx.BinarySamples))
+	}
+	for _, sample := range fx.BinarySamples {
+		t.Run(sample.Name, func(t *testing.T) {
+			wire, err := hex.DecodeString(sample.WireHex)
+			if err != nil {
+				t.Fatalf("decode wireHex: %v", err)
+			}
+			wantPayload, err := hex.DecodeString(sample.PayloadHex)
+			if err != nil {
+				t.Fatalf("decode payloadHex: %v", err)
+			}
+			decoded, err := v1.DecodeFrame(wire)
+			if err != nil {
+				t.Fatalf("DecodeFrame: %v", err)
+			}
+			if decoded.Version != sample.Version || decoded.Type != v1.FrameType(sample.Type) ||
+				decoded.StreamID != sample.StreamID || decoded.Flags != sample.Flags ||
+				!bytes.Equal(decoded.Payload, wantPayload) {
+				t.Fatalf("decoded binary sample mismatch: got=%+v", decoded)
+			}
+			reencoded, err := v1.EncodeFrame(decoded.Type, decoded.StreamID, decoded.Flags, decoded.Payload)
+			if err != nil {
+				t.Fatalf("EncodeFrame: %v", err)
+			}
+			if hex.EncodeToString(reencoded[:v1.HeaderSizeBytes]) != sample.HeaderHex {
+				t.Fatalf("headerHex mismatch: want=%s got=%x", sample.HeaderHex, reencoded[:v1.HeaderSizeBytes])
+			}
+			if hex.EncodeToString(reencoded) != sample.WireHex {
+				t.Fatalf("wireHex mismatch: want=%s got=%x", sample.WireHex, reencoded)
+			}
+		})
+	}
+
+	// 7. E2EE handshake Ed25519 signature + X25519/HKDF-SHA256/AES-256-GCM 4 encrypted FILE_CHUNK frames.
+	vec := fx.E2EEVector
+	agentEdPub, err := v1.DecodeEd25519PublicKey(vec.AgentEd25519PublicKey)
+	if err != nil {
+		t.Fatalf("DecodeEd25519PublicKey: %v", err)
+	}
+	hsMsg := v1.BuildE2EEHandshakeMessage(
+		vec.RequestID, vec.AgentID, vec.AgentDeviceID,
+		vec.ClientPublicKeyBase64Url, vec.AgentPublicKeyBase64Url,
+	)
+	if !v1.VerifyEd25519Signature(agentEdPub, hsMsg, vec.HandshakeSignature) {
+		t.Fatal("VerifyEd25519Signature failed for file_transfer E2EE handshake")
+	}
+	if v1.VerifyEd25519Signature(agentEdPub, hsMsg+"x", vec.HandshakeSignature) {
+		t.Fatal("VerifyEd25519Signature accepted tampered file_transfer E2EE handshake")
+	}
+
+	curve := ecdh.X25519()
+	clientPrivRaw, err := base64.RawURLEncoding.DecodeString(vec.ClientPrivateKeyBase64Url)
+	if err != nil {
+		t.Fatalf("decode clientPrivateKey: %v", err)
+	}
+	agentPrivRaw, err := base64.RawURLEncoding.DecodeString(vec.AgentPrivateKeyBase64Url)
+	if err != nil {
+		t.Fatalf("decode agentPrivateKey: %v", err)
+	}
+	clientPriv, err := curve.NewPrivateKey(clientPrivRaw)
+	if err != nil {
+		t.Fatalf("client NewPrivateKey: %v", err)
+	}
+	agentPriv, err := curve.NewPrivateKey(agentPrivRaw)
+	if err != nil {
+		t.Fatalf("agent NewPrivateKey: %v", err)
+	}
+	sharedSecret, err := clientPriv.ECDH(agentPriv.PublicKey())
+	if err != nil || hex.EncodeToString(sharedSecret) != vec.SharedSecretHex {
+		t.Fatalf("sharedSecret mismatch: got=%x err=%v", sharedSecret, err)
+	}
+
+	saltInput := fmt.Sprintf("%s\n%s\n%s\n%s",
+		v1.E2EESaltPrefix, vec.RequestID, vec.ClientPublicKeyBase64Url, vec.AgentPublicKeyBase64Url)
+	salt := sha256.Sum256([]byte(saltInput))
+	if hex.EncodeToString(salt[:]) != vec.SaltHex {
+		t.Fatalf("saltHex mismatch: want=%s got=%x", vec.SaltHex, salt)
+	}
+
+	c2aMat, err := hkdf.Key(sha256.New, sharedSecret, salt[:], v1.E2EEInfoC2A, 44)
+	if err != nil {
+		t.Fatalf("hkdf c2a: %v", err)
+	}
+	a2cMat, err := hkdf.Key(sha256.New, sharedSecret, salt[:], v1.E2EEInfoA2C, 44)
+	if err != nil {
+		t.Fatalf("hkdf a2c: %v", err)
+	}
+	c2aKey, c2aBaseIv := c2aMat[:32], c2aMat[32:44]
+	a2cKey, a2cBaseIv := a2cMat[:32], a2cMat[32:44]
+	if hex.EncodeToString(c2aKey) != vec.C2AKeyHex || hex.EncodeToString(c2aBaseIv) != vec.C2ABaseIvHex {
+		t.Fatalf("c2a key/iv mismatch: key=%x iv=%x", c2aKey, c2aBaseIv)
+	}
+	if hex.EncodeToString(a2cKey) != vec.A2CKeyHex || hex.EncodeToString(a2cBaseIv) != vec.A2CBaseIvHex {
+		t.Fatalf("a2c key/iv mismatch: key=%x iv=%x", a2cKey, a2cBaseIv)
+	}
+
+	newGCM := func(key []byte) cipher.AEAD {
+		blk, err := aes.NewCipher(key)
+		if err != nil {
+			t.Fatalf("aes.NewCipher: %v", err)
+		}
+		gcm, err := cipher.NewGCM(blk)
+		if err != nil {
+			t.Fatalf("cipher.NewGCM: %v", err)
+		}
+		return gcm
+	}
+	c2aGCM := newGCM(c2aKey)
+	a2cGCM := newGCM(a2cKey)
+
+	if len(vec.EncryptedFrames) != 4 {
+		t.Fatalf("expected 4 file_transfer encryptedFrames, got %d", len(vec.EncryptedFrames))
+	}
+	for _, ef := range vec.EncryptedFrames {
+		t.Run("e2ee_"+ef.Name, func(t *testing.T) {
+			var (
+				gcm    cipher.AEAD
+				baseIv []byte
+			)
+			if ef.Direction == "c2a" {
+				gcm, baseIv = c2aGCM, c2aBaseIv
+			} else {
+				gcm, baseIv = a2cGCM, a2cBaseIv
+			}
+
+			nonce := append([]byte(nil), baseIv...)
+			nonce[0] ^= ef.Type
+			var seqBE [8]byte
+			binary.BigEndian.PutUint64(seqBE[:], ef.Seq)
+			for i := 0; i < 8; i++ {
+				nonce[4+i] ^= seqBE[i]
+			}
+			if hex.EncodeToString(nonce) != ef.NonceHex {
+				t.Fatalf("nonceHex mismatch: want=%s got=%x", ef.NonceHex, nonce)
+			}
+
+			aad := make([]byte, 0, len(v1.E2EEAadPrefix)+12)
+			aad = append(aad, v1.E2EEAadPrefix...)
+			aad = append(aad, ef.Version, ef.Type)
+			aad = binary.BigEndian.AppendUint16(aad, ef.Flags)
+			aad = binary.BigEndian.AppendUint64(aad, ef.Seq)
+			if hex.EncodeToString(aad) != ef.AadHex {
+				t.Fatalf("aadHex mismatch: want=%s got=%x", ef.AadHex, aad)
+			}
+
+			plaintext, err := hex.DecodeString(ef.PlaintextHex)
+			if err != nil {
+				t.Fatalf("decode plaintextHex: %v", err)
+			}
+			sealed := gcm.Seal(nil, nonce, plaintext, aad)
+			encPayload := make([]byte, 8+len(sealed))
+			copy(encPayload[:8], seqBE[:])
+			copy(encPayload[8:], sealed)
+
+			if hex.EncodeToString(encPayload) != ef.EncryptedPayloadHex {
+				t.Fatalf("encryptedPayloadHex mismatch:\nwant=%s\ngot =%x", ef.EncryptedPayloadHex, encPayload)
+			}
+
+			wire, err := v1.EncodeFrame(v1.FrameType(ef.Type), ef.StreamID, ef.Flags, encPayload)
+			if err != nil {
+				t.Fatalf("EncodeFrame: %v", err)
+			}
+			if hex.EncodeToString(wire[:v1.HeaderSizeBytes]) != ef.HeaderHex {
+				t.Fatalf("headerHex mismatch: want=%s got=%x", ef.HeaderHex, wire[:v1.HeaderSizeBytes])
+			}
+			if hex.EncodeToString(wire) != ef.WireHex {
+				t.Fatalf("wireHex mismatch:\nwant=%s\ngot =%x", ef.WireHex, wire)
+			}
+
+			decoded, err := v1.DecodeFrame(wire)
+			if err != nil {
+				t.Fatalf("DecodeFrame: %v", err)
+			}
+			if !decoded.IsEncrypted() || !decoded.IsBinary() {
+				t.Fatal("expected decoded encrypted FILE_CHUNK to have FlagEncrypted and FlagBinary")
+			}
+			opened, err := gcm.Open(nil, nonce, decoded.Payload[8:], aad)
+			if err != nil {
+				t.Fatalf("gcm.Open: %v", err)
+			}
+			if !bytes.Equal(opened, plaintext) {
+				t.Fatalf("decrypted plaintext mismatch: want=%x got=%x", plaintext, opened)
+			}
+
+			// Tampered ciphertext must fail authentication.
+			tampered := append([]byte(nil), decoded.Payload[8:]...)
+			tampered[len(tampered)-1] ^= 0x01
+			if _, err := gcm.Open(nil, nonce, tampered, aad); err == nil {
+				t.Fatal("expected tampered GCM ciphertext to fail authentication")
+			}
+		})
+	}
+}

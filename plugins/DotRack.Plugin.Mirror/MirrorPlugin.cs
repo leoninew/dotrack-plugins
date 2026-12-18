@@ -11,6 +11,7 @@ using DotRack.Plugin.Mirror.Policy;
 using DotRack.Plugin.Mirror.Protocol;
 using DotRack.Plugin.Mirror.Relay;
 using DotRack.Plugin.Mirror.Security;
+using DotRack.Plugin.Mirror.Transfer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -55,6 +56,10 @@ public sealed class MirrorPlugin : IDotRackPlugin
                 joinCodeStore: sp.GetRequiredService<JoinCodeStore>()));
         builder.Services.TryAddSingleton<MirrorExecRunner>(static sp =>
             new MirrorExecRunner(
+                sp.GetRequiredService<IMirrorWebSocketConnector>(),
+                sp.GetRequiredService<IRelayHttpClient>()));
+        builder.Services.TryAddSingleton<MirrorFileTransferRunner>(static sp =>
+            new MirrorFileTransferRunner(
                 sp.GetRequiredService<IMirrorWebSocketConnector>(),
                 sp.GetRequiredService<IRelayHttpClient>()));
 
@@ -108,6 +113,8 @@ public sealed class MirrorPlugin : IDotRackPlugin
         builder.AddCommand<MirrorPingCommand>();
         builder.AddCommand<MirrorAgentCommand>();
         builder.AddCommand<MirrorExecCommand>();
+        builder.AddCommand<MirrorPushCommand>();
+        builder.AddCommand<MirrorPullCommand>();
     }
 
     private static HttpClient CreateDefaultHttpClient()

@@ -80,6 +80,33 @@ public static class MirrorErrorCodes
     /// <summary>One-time join code proof was invalid, expired, exhausted, or locked out.</summary>
     public const string JoinCodeInvalid = "join_code_invalid";
 
+    /// <summary>Requested remote or local source file does not exist.</summary>
+    public const string FileNotFound = "file_not_found";
+
+    /// <summary>Target file already exists and <c>overwrite</c> was not enabled.</summary>
+    public const string FileExists = "file_exists";
+
+    /// <summary>Source or destination path refers to a directory (unsupported in Phase 1 single-file transfer).</summary>
+    public const string IsDirectory = "is_directory";
+
+    /// <summary>Transfer path is outside agent <c>allowedTransferRoots</c>/<c>allowedCwds</c> or attempts symlink traversal.</summary>
+    public const string PathDenied = "path_denied";
+
+    /// <summary>File size exceeds agent <c>maxFileSizeBytes</c> policy limit.</summary>
+    public const string FileTooLarge = "file_too_large";
+
+    /// <summary>Target filesystem lacks sufficient free disk space to complete the transfer.</summary>
+    public const string InsufficientSpace = "insufficient_space";
+
+    /// <summary>SHA-256 resume prefix or final full-file checksum verification failed.</summary>
+    public const string ChecksumMismatch = "checksum_mismatch";
+
+    /// <summary>File transfer was aborted by cancellation, peer reset, or revocation.</summary>
+    public const string TransferAborted = "transfer_aborted";
+
+    /// <summary>File transfer exceeded the configured idle timeout without data progress.</summary>
+    public const string TransferTimeout = "transfer_timeout";
+
     /// <summary>Wire frame is shorter than the 8-byte fixed header.</summary>
     public const string FrameTooShort = "frame_too_short";
 
@@ -125,6 +152,15 @@ public static class MirrorErrorCodes
         E2eeHandshakeFailed,
         JobNotFound,
         JoinCodeInvalid,
+        FileNotFound,
+        FileExists,
+        IsDirectory,
+        PathDenied,
+        FileTooLarge,
+        InsufficientSpace,
+        ChecksumMismatch,
+        TransferAborted,
+        TransferTimeout,
     ];
 
     /// <summary>

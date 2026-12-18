@@ -64,10 +64,14 @@ public sealed class MirrorE2eeSession : IDisposable
     private readonly object _stdinLock = new();
     private readonly object _stdoutLock = new();
     private readonly object _stderrLock = new();
+    private readonly object _fileChunkC2ALock = new();
+    private readonly object _fileChunkA2CLock = new();
 
     private ulong _stdinSeq;
     private ulong _stdoutSeq;
     private ulong _stderrSeq;
+    private ulong _fileChunkC2ASeq;
+    private ulong _fileChunkA2CSeq;
     private int _disposed;
 
     private MirrorE2eeSession(
@@ -311,7 +315,7 @@ public sealed class MirrorE2eeSession : IDisposable
     }
 
     /// <summary>
-    /// Encrypts a single <c>STDIN_DATA</c>, <c>STDOUT_DATA</c>, or <c>STDERR_DATA</c> frame
+    /// Encrypts a single <c>STDIN_DATA</c>, <c>STDOUT_DATA</c>, <c>STDERR_DATA</c>, or <c>FILE_CHUNK</c> frame
     /// (including empty FIN frames) using the channel's strictly monotonic sequence number.
     /// </summary>
     public MirrorFrame EncryptFrame(
@@ -323,24 +327,29 @@ public sealed class MirrorE2eeSession : IDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ValidateDirectionForEncrypt(frameType);
 
-        if (plaintext.Length > MirrorProtocolConstants.E2eeMaxPlaintextChunkBytes)
+        var maxPlaintext = frameType == MirrorFrameType.FileChunk
+            ? MirrorProtocolConstants.MaxFileChunkBytes - MirrorProtocolConstants.E2eeFrameOverheadBytes
+            : MirrorProtocolConstants.E2eeMaxPlaintextChunkBytes;
+
+        if (plaintext.Length > maxPlaintext)
         {
             throw new MirrorProtocolException(
                 MirrorErrorCodes.E2eeHandshakeFailed,
-                $"E2EE plaintext chunk length {plaintext.Length} exceeds maximum {MirrorProtocolConstants.E2eeMaxPlaintextChunkBytes} bytes.");
+                $"E2EE plaintext chunk length {plaintext.Length} exceeds maximum {maxPlaintext} bytes.");
         }
 
         var flags = MirrorFrameFlags.Binary | MirrorFrameFlags.Encrypted |
                     (fin ? MirrorFrameFlags.Fin : MirrorFrameFlags.None);
 
-        var channelLock = GetChannelLock(frameType);
-        var (key, baseIv) = GetChannelKeyAndIv(frameType);
+        var useC2A = IsC2AChannel(frameType, isEncrypt: true);
+        var channelLock = GetChannelLock(frameType, useC2A);
+        var (key, baseIv) = GetChannelKeyAndIv(useC2A);
 
         lock (channelLock)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-            var seq = GetChannelSeq(frameType);
+            var seq = GetChannelSeq(frameType, useC2A);
             if (seq == ulong.MaxValue)
             {
                 throw new MirrorProtocolException(
@@ -363,13 +372,13 @@ public sealed class MirrorE2eeSession : IDisposable
             using var aes = new AesGcm(key, TagSizeBytes);
             aes.Encrypt(nonce, plaintext, ciphertextSpan, tagSpan, aad);
 
-            SetChannelSeq(frameType, seq + 1);
+            SetChannelSeq(frameType, useC2A, seq + 1);
             return new MirrorFrame(MirrorProtocolConstants.Version, frameType, streamId, flags, wirePayload);
         }
     }
 
     /// <summary>
-    /// Authenticates and decrypts an incoming <c>STDIN_DATA</c>, <c>STDOUT_DATA</c>, or <c>STDERR_DATA</c> frame,
+    /// Authenticates and decrypts an incoming <c>STDIN_DATA</c>, <c>STDOUT_DATA</c>, <c>STDERR_DATA</c>, or <c>FILE_CHUNK</c> frame,
     /// enforcing <see cref="MirrorFrameFlags.Encrypted"/>, exact monotonic sequence order, and AES-256-GCM integrity.
     /// </summary>
     public byte[] DecryptFrame(MirrorFrame frame)
@@ -392,14 +401,15 @@ public sealed class MirrorE2eeSession : IDisposable
                 $"Encrypted {frame.Type} payload length {payloadSpan.Length} is shorter than minimum {MirrorProtocolConstants.E2eeFrameOverheadBytes}-byte overhead.");
         }
 
-        var channelLock = GetChannelLock(frame.Type);
-        var (key, baseIv) = GetChannelKeyAndIv(frame.Type);
+        var useC2A = IsC2AChannel(frame.Type, isEncrypt: false);
+        var channelLock = GetChannelLock(frame.Type, useC2A);
+        var (key, baseIv) = GetChannelKeyAndIv(useC2A);
 
         lock (channelLock)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-            var expectedSeq = GetChannelSeq(frame.Type);
+            var expectedSeq = GetChannelSeq(frame.Type, useC2A);
             var wireSeq = BinaryPrimitives.ReadUInt64BigEndian(payloadSpan[..SeqSizeBytes]);
             if (wireSeq != expectedSeq)
             {
@@ -432,7 +442,7 @@ public sealed class MirrorE2eeSession : IDisposable
                     ex);
             }
 
-            SetChannelSeq(frame.Type, expectedSeq + 1);
+            SetChannelSeq(frame.Type, useC2A, expectedSeq + 1);
             return plaintext;
         }
     }
@@ -605,18 +615,18 @@ public sealed class MirrorE2eeSession : IDisposable
     {
         if (_isClient)
         {
-            if (frameType != MirrorFrameType.StdinData)
+            if (frameType is not (MirrorFrameType.StdinData or MirrorFrameType.FileChunk))
             {
                 throw new MirrorProtocolException(
                     MirrorErrorCodes.E2eeHandshakeFailed,
-                    $"Client E2EE session can only encrypt STDIN_DATA, not {frameType}.");
+                    $"Client E2EE session can only encrypt STDIN_DATA or FILE_CHUNK, not {frameType}.");
             }
         }
-        else if (frameType is not (MirrorFrameType.StdoutData or MirrorFrameType.StderrData))
+        else if (frameType is not (MirrorFrameType.StdoutData or MirrorFrameType.StderrData or MirrorFrameType.FileChunk))
         {
             throw new MirrorProtocolException(
                 MirrorErrorCodes.E2eeHandshakeFailed,
-                $"Agent E2EE session can only encrypt STDOUT_DATA or STDERR_DATA, not {frameType}.");
+                $"Agent E2EE session can only encrypt STDOUT_DATA, STDERR_DATA, or FILE_CHUNK, not {frameType}.");
         }
     }
 
@@ -624,45 +634,51 @@ public sealed class MirrorE2eeSession : IDisposable
     {
         if (_isClient)
         {
-            if (frameType is not (MirrorFrameType.StdoutData or MirrorFrameType.StderrData))
+            if (frameType is not (MirrorFrameType.StdoutData or MirrorFrameType.StderrData or MirrorFrameType.FileChunk))
             {
                 throw new MirrorProtocolException(
                     MirrorErrorCodes.E2eeHandshakeFailed,
-                    $"Client E2EE session can only decrypt STDOUT_DATA or STDERR_DATA, not {frameType}.");
+                    $"Client E2EE session can only decrypt STDOUT_DATA, STDERR_DATA, or FILE_CHUNK, not {frameType}.");
             }
         }
-        else if (frameType != MirrorFrameType.StdinData)
+        else if (frameType is not (MirrorFrameType.StdinData or MirrorFrameType.FileChunk))
         {
             throw new MirrorProtocolException(
                 MirrorErrorCodes.E2eeHandshakeFailed,
-                $"Agent E2EE session can only decrypt STDIN_DATA, not {frameType}.");
+                $"Agent E2EE session can only decrypt STDIN_DATA or FILE_CHUNK, not {frameType}.");
         }
     }
 
-    private object GetChannelLock(MirrorFrameType frameType) => frameType switch
+    private bool IsC2AChannel(MirrorFrameType frameType, bool isEncrypt) => frameType switch
+    {
+        MirrorFrameType.StdinData => true,
+        MirrorFrameType.StdoutData or MirrorFrameType.StderrData => false,
+        MirrorFrameType.FileChunk => _isClient ? isEncrypt : !isEncrypt,
+        _ => throw new MirrorProtocolException(MirrorErrorCodes.E2eeHandshakeFailed, $"Unsupported E2EE frame type {frameType}."),
+    };
+
+    private object GetChannelLock(MirrorFrameType frameType, bool useC2A) => frameType switch
     {
         MirrorFrameType.StdinData => _stdinLock,
         MirrorFrameType.StdoutData => _stdoutLock,
         MirrorFrameType.StderrData => _stderrLock,
+        MirrorFrameType.FileChunk => useC2A ? _fileChunkC2ALock : _fileChunkA2CLock,
         _ => throw new MirrorProtocolException(MirrorErrorCodes.E2eeHandshakeFailed, $"Unsupported E2EE frame type {frameType}."),
     };
 
-    private (byte[] Key, byte[] BaseIv) GetChannelKeyAndIv(MirrorFrameType frameType) => frameType switch
-    {
-        MirrorFrameType.StdinData => (_c2aKey, _c2aBaseIv),
-        MirrorFrameType.StdoutData or MirrorFrameType.StderrData => (_a2cKey, _a2cBaseIv),
-        _ => throw new MirrorProtocolException(MirrorErrorCodes.E2eeHandshakeFailed, $"Unsupported E2EE frame type {frameType}."),
-    };
+    private (byte[] Key, byte[] BaseIv) GetChannelKeyAndIv(bool useC2A) =>
+        useC2A ? (_c2aKey, _c2aBaseIv) : (_a2cKey, _a2cBaseIv);
 
-    private ulong GetChannelSeq(MirrorFrameType frameType) => frameType switch
+    private ulong GetChannelSeq(MirrorFrameType frameType, bool useC2A) => frameType switch
     {
         MirrorFrameType.StdinData => _stdinSeq,
         MirrorFrameType.StdoutData => _stdoutSeq,
         MirrorFrameType.StderrData => _stderrSeq,
+        MirrorFrameType.FileChunk => useC2A ? _fileChunkC2ASeq : _fileChunkA2CSeq,
         _ => throw new MirrorProtocolException(MirrorErrorCodes.E2eeHandshakeFailed, $"Unsupported E2EE frame type {frameType}."),
     };
 
-    private void SetChannelSeq(MirrorFrameType frameType, ulong nextSeq)
+    private void SetChannelSeq(MirrorFrameType frameType, bool useC2A, ulong nextSeq)
     {
         switch (frameType)
         {
@@ -674,6 +690,17 @@ public sealed class MirrorE2eeSession : IDisposable
                 break;
             case MirrorFrameType.StderrData:
                 _stderrSeq = nextSeq;
+                break;
+            case MirrorFrameType.FileChunk:
+                if (useC2A)
+                {
+                    _fileChunkC2ASeq = nextSeq;
+                }
+                else
+                {
+                    _fileChunkA2CSeq = nextSeq;
+                }
+
                 break;
         }
     }

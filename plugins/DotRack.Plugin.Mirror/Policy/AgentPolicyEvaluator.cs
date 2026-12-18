@@ -157,6 +157,253 @@ public sealed class AgentPolicyEvaluator
         return PolicyEvaluationResult.Allow;
     }
 
+    /// <summary>
+    /// Evaluates a Stage 5 <see cref="FileOpenPayload"/> against the effective device policy,
+    /// checking E2EE, direction permissions, upload size limit, canonical path normalization,
+    /// symlink target resolution, and <c>allowedTransferRoots</c> (falling back to <c>allowedCwds</c>).
+    /// </summary>
+    public PolicyEvaluationResult EvaluateFileTransfer(
+        FileOpenPayload open,
+        string defaultWorkDir,
+        out string? resolvedFullPath,
+        string? authenticatedClientDeviceId = null)
+    {
+        ArgumentNullException.ThrowIfNull(open);
+        resolvedFullPath = null;
+
+        var policy = _basePolicy.ResolveForDevice(authenticatedClientDeviceId);
+        var direction = open.Direction?.Trim().ToLowerInvariant();
+        if (direction is not (MirrorProtocolConstants.FileDirectionUpload or MirrorProtocolConstants.FileDirectionDownload))
+        {
+            return PolicyEvaluationResult.Deny(
+                MirrorErrorCodes.InvalidRequest,
+                $"Invalid file transfer direction '{open.Direction}'. Expected 'upload' or 'download'.");
+        }
+
+        // 1. E2EE requirement check
+        if (policy.RequireE2ee)
+        {
+            if (open.E2ee is null)
+            {
+                return PolicyEvaluationResult.Deny(
+                    MirrorErrorCodes.E2eeRequired,
+                    "Target agent requires end-to-end encryption (--e2ee) for file transfers.");
+            }
+
+            if (!string.Equals(open.E2ee.Algorithm, MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm, StringComparison.Ordinal))
+            {
+                return PolicyEvaluationResult.Deny(
+                    MirrorErrorCodes.E2eeHandshakeFailed,
+                    $"Unsupported E2EE algorithm '{open.E2ee.Algorithm}'.");
+            }
+        }
+
+        // 2. Direction permission check
+        if (direction == MirrorProtocolConstants.FileDirectionUpload && !policy.EffectiveAllowFileUpload)
+        {
+            return PolicyEvaluationResult.Deny(
+                MirrorErrorCodes.PolicyDenied,
+                "File upload is disabled by agent policy.");
+        }
+
+        if (direction == MirrorProtocolConstants.FileDirectionDownload && !policy.EffectiveAllowFileDownload)
+        {
+            return PolicyEvaluationResult.Deny(
+                MirrorErrorCodes.PolicyDenied,
+                "File download is disabled by agent policy.");
+        }
+
+        // 3. Upload size validation
+        if (direction == MirrorProtocolConstants.FileDirectionUpload)
+        {
+            if (open.FileSize < 0)
+            {
+                return PolicyEvaluationResult.Deny(
+                    MirrorErrorCodes.InvalidRequest,
+                    $"Invalid negative fileSize ({open.FileSize}).");
+            }
+
+            if (policy.MaxFileSizeBytes is > 0 && open.FileSize > policy.MaxFileSizeBytes.Value)
+            {
+                return PolicyEvaluationResult.Deny(
+                    MirrorErrorCodes.FileTooLarge,
+                    $"File size {open.FileSize} bytes exceeds agent maxFileSizeBytes ({policy.MaxFileSizeBytes.Value} bytes).");
+            }
+        }
+
+        // 4. Path normalization + symlink escape protection
+        if (string.IsNullOrWhiteSpace(open.RemotePath) || open.RemotePath.Contains('\0', StringComparison.Ordinal))
+        {
+            return PolicyEvaluationResult.Deny(
+                MirrorErrorCodes.PathDenied,
+                "Remote file path is empty or contains invalid characters.");
+        }
+
+        string candidateFullPath;
+        try
+        {
+            var trimmed = open.RemotePath.Trim();
+            var combined = Path.IsPathRooted(trimmed)
+                ? trimmed
+                : Path.Combine(defaultWorkDir, trimmed);
+            candidateFullPath = Path.GetFullPath(combined);
+        }
+        catch (Exception ex)
+        {
+            return PolicyEvaluationResult.Deny(
+                MirrorErrorCodes.PathDenied,
+                $"Invalid remote path '{open.RemotePath}': {ex.Message}");
+        }
+
+        string realFullPath;
+        try
+        {
+            realFullPath = ResolvePathWithSymlinks(candidateFullPath);
+        }
+        catch (Exception ex)
+        {
+            return PolicyEvaluationResult.Deny(
+                MirrorErrorCodes.PathDenied,
+                $"Unable to resolve remote path '{open.RemotePath}': {ex.Message}");
+        }
+
+        var allowedRoots = policy.EffectiveAllowedTransferRoots;
+        if (allowedRoots is { Count: > 0 } && !IsWithinAllowedTransferRoots(realFullPath, allowedRoots))
+        {
+            return PolicyEvaluationResult.Deny(
+                MirrorErrorCodes.PathDenied,
+                $"Remote path '{open.RemotePath}' resolves outside permitted transfer roots.");
+        }
+
+        resolvedFullPath = realFullPath;
+        return PolicyEvaluationResult.Allow;
+    }
+
+    /// <summary>
+    /// Validates <paramref name="actualFileSize"/> against <see cref="AgentPolicyConfig.MaxFileSizeBytes"/>
+    /// (used for <c>download</c> after inspecting the remote file metadata).
+    /// </summary>
+    public PolicyEvaluationResult CheckFileSizeLimit(long actualFileSize, string? authenticatedClientDeviceId = null)
+    {
+        var policy = _basePolicy.ResolveForDevice(authenticatedClientDeviceId);
+        if (policy.MaxFileSizeBytes is > 0 && actualFileSize > policy.MaxFileSizeBytes.Value)
+        {
+            return PolicyEvaluationResult.Deny(
+                MirrorErrorCodes.FileTooLarge,
+                $"File size {actualFileSize} bytes exceeds agent maxFileSizeBytes ({policy.MaxFileSizeBytes.Value} bytes).");
+        }
+
+        return PolicyEvaluationResult.Allow;
+    }
+
+    /// <summary>
+    /// Resolves symlinks along existing path ancestors and the leaf itself using
+    /// <see cref="FileSystemInfo.ResolveLinkTarget(bool)"/> so symlink escapes outside allowed roots are detected
+    /// even when the final file or subdirectories do not exist yet.
+    /// </summary>
+    public static string ResolvePathWithSymlinks(string fullPath)
+    {
+        var normalized = Path.GetFullPath(fullPath);
+        var root = Path.GetPathRoot(normalized);
+        if (string.IsNullOrEmpty(root))
+        {
+            return normalized;
+        }
+
+        var relative = normalized[root.Length..];
+        var segments = relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        var current = root;
+
+        for (var i = 0; i < segments.Length; i++)
+        {
+            var next = Path.Combine(current, segments[i]);
+            var isLast = i == segments.Length - 1;
+
+            if (Directory.Exists(next))
+            {
+                var dirInfo = new DirectoryInfo(next);
+                var resolved = dirInfo.ResolveLinkTarget(returnFinalTarget: true);
+                current = resolved is not null ? Path.GetFullPath(resolved.FullName) : Path.GetFullPath(next);
+            }
+            else if (File.Exists(next))
+            {
+                var fileInfo = new FileInfo(next);
+                var resolved = fileInfo.ResolveLinkTarget(returnFinalTarget: true);
+                current = resolved is not null ? Path.GetFullPath(resolved.FullName) : Path.GetFullPath(next);
+            }
+            else
+            {
+                // Non-existent segment (or broken symlink — check link target explicitly).
+                var maybeFileLink = new FileInfo(next);
+                if (maybeFileLink.LinkTarget is not null)
+                {
+                    var resolved = maybeFileLink.ResolveLinkTarget(returnFinalTarget: true);
+                    if (resolved is not null)
+                    {
+                        current = Path.GetFullPath(resolved.FullName);
+                        continue;
+                    }
+                }
+
+                // Append remaining non-existent segments verbatim without further filesystem traversal.
+                current = next;
+                for (var j = i + 1; j < segments.Length; j++)
+                {
+                    current = Path.Combine(current, segments[j]);
+                }
+
+                return Path.GetFullPath(current);
+            }
+
+            if (isLast)
+            {
+                return current;
+            }
+        }
+
+        return Path.GetFullPath(current);
+    }
+
+    private bool IsWithinAllowedTransferRoots(string resolvedCandidatePath, IReadOnlyList<string> allowedRoots)
+    {
+        var normalizedCandidate = NormalizeDirectoryPath(resolvedCandidatePath);
+        var comparison = _isWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        foreach (var rawAllowed in allowedRoots)
+        {
+            if (string.IsNullOrWhiteSpace(rawAllowed))
+            {
+                continue;
+            }
+
+            string normalizedRoot;
+            try
+            {
+                normalizedRoot = NormalizeDirectoryPath(ResolvePathWithSymlinks(Path.GetFullPath(rawAllowed.Trim())));
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (string.Equals(normalizedCandidate, normalizedRoot, comparison))
+            {
+                return true;
+            }
+
+            var rootPrefix = normalizedRoot.EndsWith(Path.DirectorySeparatorChar)
+                ? normalizedRoot
+                : normalizedRoot + Path.DirectorySeparatorChar;
+
+            if (normalizedCandidate.StartsWith(rootPrefix, comparison))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private PolicyEvaluationResult EvaluateCommand(string rawCommand, AgentPolicyConfig policy)
     {
         var comparison = _isWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;

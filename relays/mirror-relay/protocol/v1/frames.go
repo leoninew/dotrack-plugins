@@ -67,6 +67,10 @@ const (
 	FrameStderrData                FrameType = 24
 	FrameExecSignal                FrameType = 25
 	FrameExecExit                  FrameType = 26
+	FrameFileOpen                  FrameType = 30
+	FrameFileReady                 FrameType = 31
+	FrameFileChunk                 FrameType = 32
+	FrameFileDone                  FrameType = 33
 	FrameStreamWindow              FrameType = 40
 	FrameStreamReset               FrameType = 41
 )
@@ -81,6 +85,7 @@ func IsValidFrameType(ft FrameType) bool {
 		FrameJobControl, FrameJobControlResult,
 		FrameExecOpen, FrameExecStarted, FrameStdinData, FrameStdoutData, FrameStderrData,
 		FrameExecSignal, FrameExecExit,
+		FrameFileOpen, FrameFileReady, FrameFileChunk, FrameFileDone,
 		FrameStreamWindow, FrameStreamReset:
 		return true
 	default:

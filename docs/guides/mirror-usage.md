@@ -679,11 +679,11 @@ dotrack mirror exec -t dev-box-01 --raw -- cat archive.tar.gz > local.tar.gz
 | 退出码 | 含义 | 说明 |
 | --- | --- | --- |
 | `0–255` | 远端进程退出码 | 传输正常完成收到 `EXEC_EXIT` 后原样透传（钳位在 `0–255`） |
-| `2` | 本地用法/参数错误 | 缺少 `--target`、缺少 `--` 后命令、`--e2ee` 与 `--detach` 同时使用、非法 `--env`/`--auth-mode`/`--timeout` |
+| `2` | 本地用法/参数错误 | 缺少 `--target`、缺少 `--` 后命令、`--e2ee` 与 `--detach` 同时使用、冲突参数（如 `--resume --no-resume`、`--e2ee --no-e2ee`）、非法 `--env`/`--auth-mode`/`--timeout`/`--chunk-size`/`--window-size` |
 | `124` | 远端执行超时 | 超过 `min(--timeout, agent --max-timeout)`，A 端终止整棵进程树并返回 `timedOut: true` |
 | `127` | 远端命令未找到 | 远端可执行文件不存在，A 端输出 `stderr` 诊断并返回 `exitCode: 127` |
-| `130` | 本地 `Ctrl+C` 中断 | 本地发送 `EXEC_SIGNAL(SIGINT)`，若 3 秒宽限期内未收到远端 `EXEC_EXIT` 则回发 `STREAM_RESET` 并以 `130` 退出 |
-| `255` | 传输/鉴权/策略/加密/任务错误 | 中继不可达、节点离线、`device_not_trusted`、`device_revoked`、`caller_auth_failed`、`policy_denied`、`e2ee_required`、`e2ee_handshake_failed`、`job_not_found`、隧道断开或并发超限；`stderr` 打印 `[mirror:<errorCode>] <message>`，`--output json` 中 `transportOk: false` |
+| `130` | 本地 `Ctrl+C` 中断 | `exec` 本地发送 `EXEC_SIGNAL(SIGINT)`（3 秒宽限）；`push`/`pull` 保留已落盘 `.part` 便于下次续传并以 `130` 退出 |
+| `255` | 传输/鉴权/策略/加密/文件/任务错误 | 中继不可达、节点离线、`device_not_trusted`、`device_revoked`、`caller_auth_failed`、`policy_denied`、`e2ee_required`、`e2ee_handshake_failed`、`job_not_found`、`join_code_invalid`、`file_not_found`、`file_exists`、`is_directory`、`path_denied`、`file_too_large`、`insufficient_space`、`checksum_mismatch`、`transfer_aborted`、`transfer_timeout`、隧道断开或并发超限；`stderr` 打印 `[mirror:<errorCode>] <message>`，`--output json` 中 `transportOk: false` |
 
 ### 8.3 Windows / Unix 控制台编码差异说明
 
@@ -693,12 +693,43 @@ dotrack mirror exec -t dev-box-01 --raw -- cat archive.tar.gz > local.tar.gz
   - 可按需通过 `-e LC_ALL=C.UTF-8`、`-e PYTHONUTF8=1` 约束远端工具输出 UTF-8；
   - `--output json` 模式始终将捕获的 `stdout`/`stderr` 按 UTF-8 解码为 JSON 字符串。
 
+### 8.4 原生单文件大文件分片传输（`mirror push` / `mirror pull`）
+
+基于 `mirror-v1` 文件流帧（`FILE_OPEN(30)` / `FILE_READY(31)` / `FILE_CHUNK(32)` / `FILE_DONE(33)`），复用既有 `/exec/v1` 隧道与 E2EE/零信任设备鉴权底座，中继全程盲透传且零落盘（通过 `--max-transfer-streams` 默认限制 8 条并发文件流防小内存容器 OOM）。
+
+```bash
+# 上传本地大文件到远端默认工作目录（默认开启续传、不静默覆盖、继承 Profile defaultE2ee）
+dotrack mirror push ./release.bin
+
+# 指定远端路径、分片/窗口大小、允许覆盖已有目标文件
+dotrack mirror push ./release.bin /workspace/artifacts/release.bin \
+  --chunk-size 256k \
+  --window-size 2m \
+  --overwrite
+
+# 从远端下载文件到本地目录（自动拼接文件名）
+dotrack mirror pull /workspace/artifacts/release.bin ./downloads/
+
+# 强制关闭续传从 0 重传，或关闭 E2EE 明文传输
+dotrack mirror push ./release.bin /workspace/release.bin --no-resume --no-e2ee
+
+# 面向脚本与上层 UI：stdout 输出单条纯净 JSON，stderr 输出 NDJSON 进度事件（或 --no-progress 静默）
+dotrack mirror pull /workspace/release.bin ./release.bin --output json --progress-json
+```
+
+关键行为与策略说明：
+- **大文件分片与流控**：默认单片 `256 KiB`（范围 `64k`–`512k`），默认滑动窗口 `2 MiB`（范围 `512k`–`4m`，每消费一半自动回发 `STREAM_WINDOW`），无进展空闲超时默认 `60s`（`--idle-timeout`）；
+- **默认断点续传与防错拼**：接收方在目标同目录写入隐藏 `.mirror-<sha256[..12]>.part`（Unix `0600`）；再次传输默认开启 `--resume` 并校验已有 `.part` 前缀 `SHA-256`，匹配则直接从断点续传，上传若检测到本地源文件已修改则以 `checksum_mismatch` 拒绝错拼（可传 `--no-resume` 重传）；全部传输完成且完整流式 `SHA-256` 一致后原子替换为目标文件；
+- **默认覆盖保护与单文件边界**：目标文件已存在时默认返回 `file_exists`（退出码 `255`），须显式传 `--overwrite` 才允许替换；一期仅支持单文件，传入目录返回 `is_directory`（目录递归传输与 `cp` 语法糖规划于二期）；
+- **进度展示**：TTY 终端向 `stderr` 节流刷新单行进度条（进度条、百分比、已传/总大小、速率、ETA、`(E2EE)`）；非 TTY 自动降级为无 ANSI 里程碑行；`--output json` 保持 `stdout` 单条纯净 JSON（`transportOk`/`agentId`/`direction`/`localPath`/`remotePath`/`totalBytes`/`bytesTransferred`/`resumedFrom`/`sha256`/`e2ee`/`durationMs`/`averageBytesPerSec`）；
+- **Agent 策略与撤销**：`--policy-file` 与 `devicePolicies` 支持配置 `allowFileUpload`（默认 `true`）、`allowFileDownload`（默认 `true`）、`allowedTransferRoots`（未配置回退 `allowedCwds`，逐级解析符号链接防 `..`/symlink 逃逸）与 `maxFileSizeBytes`；在线执行 `dotrack mirror trust revoke` 会立即中断关联 `grantId` 的在途文件传输并记录至 `<DataDir>/mirror/audit.jsonl`。
+
 ## 9. 本地构建、双目标打包与跨语言测试
 
 ### 9.1 Go 中继测试与 5 平台构建
 
 ```bash
-# 协议夹具（frames.json + device_auth.json + stage3.json + unified_identity.json）、Ed25519 握手与 API 签名、配对限流、并发/背压/重连/撤销/任务控制全量测试
+# 协议夹具（frames + device_auth + stage3 + unified_identity + join_code + file_transfer）、Ed25519 握手与 API 签名、配对限流、并发/背压/重连/撤销/任务/文件流全量测试
 cd relays/mirror-relay
 go vet ./...
 go test -race -count=1 ./...

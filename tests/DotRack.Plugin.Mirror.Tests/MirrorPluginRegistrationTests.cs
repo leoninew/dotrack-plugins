@@ -13,6 +13,7 @@ using DotRack.Plugin.Mirror.Protocol;
 using DotRack.Plugin.Mirror.Relay;
 using DotRack.Plugin.Mirror.Security;
 using DotRack.Plugin.Mirror.Tests.TestHelpers;
+using DotRack.Plugin.Mirror.Transfer;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -68,6 +69,8 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Contains(typeof(MirrorPingCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorAgentCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorExecCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorPushCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorPullCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorAliasCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorAliasSetCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorAliasListCommand), builder.RegisteredCommands);
@@ -85,6 +88,7 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(IMirrorWebSocketConnector));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorAgentRunner));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorExecRunner));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorFileTransferRunner));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(DeviceIdentityStore));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(TrustedDeviceStore));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(JoinCodeStore));

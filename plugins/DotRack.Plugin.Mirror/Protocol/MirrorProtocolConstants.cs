@@ -125,6 +125,36 @@ public static class MirrorProtocolConstants
     /// <summary>Maximum permitted character length of <c>joinProof</c> on the wire.</summary>
     public const int MaxJoinProofLength = 128;
 
+    /// <summary>Default file transfer chunk size in bytes (256 KiB).</summary>
+    public const int DefaultFileChunkBytes = 262_144;
+
+    /// <summary>Minimum permitted file transfer chunk size in bytes (64 KiB).</summary>
+    public const int MinFileChunkBytes = 65_536;
+
+    /// <summary>Maximum permitted file transfer chunk size in bytes (512 KiB).</summary>
+    public const int MaxFileChunkBytes = 524_288;
+
+    /// <summary>Default per-stream sliding window size for file transfers in bytes (2 MiB).</summary>
+    public const int DefaultFileWindowBytes = 2_097_152;
+
+    /// <summary>Minimum permitted per-stream sliding window size for file transfers in bytes (512 KiB).</summary>
+    public const int MinFileWindowBytes = 524_288;
+
+    /// <summary>Maximum permitted per-stream sliding window size for file transfers in bytes (4 MiB).</summary>
+    public const int MaxFileWindowBytes = 4_194_304;
+
+    /// <summary>Default idle timeout in seconds without file transfer progress (60s).</summary>
+    public const int DefaultFileIdleTimeoutSeconds = 60;
+
+    /// <summary>Default maximum concurrent file transfer streams on <c>mirror-relay</c>.</summary>
+    public const int DefaultMaxTransferStreams = 8;
+
+    /// <summary>Canonical file transfer direction string for client-to-agent upload (<c>push</c>).</summary>
+    public const string FileDirectionUpload = "upload";
+
+    /// <summary>Canonical file transfer direction string for agent-to-client download (<c>pull</c>).</summary>
+    public const string FileDirectionDownload = "download";
+
     /// <summary>Canonical Stage 3 E2EE algorithm identifier.</summary>
     public const string E2eeAlgorithmX25519Aes256Gcm = "x25519-aes256gcm";
 

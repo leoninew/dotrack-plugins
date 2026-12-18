@@ -77,6 +77,18 @@ public enum MirrorFrameType : byte
     /// <summary>Remote process exit notification (<c>StreamID >= 1</c>).</summary>
     ExecExit = 26,
 
+    /// <summary>Open a file upload or download stream (<c>StreamID >= 1</c>).</summary>
+    FileOpen = 30,
+
+    /// <summary>Agent acknowledgement and negotiated parameters for a file stream (<c>StreamID >= 1</c>).</summary>
+    FileReady = 31,
+
+    /// <summary>Raw binary (or E2EE-encrypted) file data chunk (<c>StreamID >= 1</c>).</summary>
+    FileChunk = 32,
+
+    /// <summary>File transfer completion summary / atomic commit acknowledgement (<c>StreamID >= 1</c>).</summary>
+    FileDone = 33,
+
     /// <summary>Per-stream sliding window credit replenishment (<c>StreamID >= 1</c>).</summary>
     StreamWindow = 40,
 
@@ -118,6 +130,10 @@ public static class MirrorFrameTypeExtensions
         (byte)MirrorFrameType.StderrData => true,
         (byte)MirrorFrameType.ExecSignal => true,
         (byte)MirrorFrameType.ExecExit => true,
+        (byte)MirrorFrameType.FileOpen => true,
+        (byte)MirrorFrameType.FileReady => true,
+        (byte)MirrorFrameType.FileChunk => true,
+        (byte)MirrorFrameType.FileDone => true,
         (byte)MirrorFrameType.StreamWindow => true,
         (byte)MirrorFrameType.StreamReset => true,
         _ => false,

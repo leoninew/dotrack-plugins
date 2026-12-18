@@ -267,6 +267,123 @@ public sealed record StreamResetPayload
 }
 
 /// <summary>
+/// JSON payload for <see cref="MirrorFrameType.FileOpen"/> (<c>type = 30, streamId >= 1</c>).
+/// </summary>
+public sealed record FileOpenPayload
+{
+    /// <summary>Target agent identifier.</summary>
+    public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>Caller-generated transfer request identifier.</summary>
+    public string RequestId { get; init; } = string.Empty;
+
+    /// <summary>Transfer direction: <c>"upload"</c> or <c>"download"</c>.</summary>
+    public string Direction { get; init; } = string.Empty;
+
+    /// <summary>Target file path on the remote agent (relative paths resolve against the agent working directory).</summary>
+    public string RemotePath { get; init; } = string.Empty;
+
+    /// <summary>Total file size in bytes (required for <c>upload</c>; ignored or 0 for <c>download</c>).</summary>
+    public long FileSize { get; init; }
+
+    /// <summary>Requested chunk size in bytes (<c>65536..524288</c>, default <c>262144</c>).</summary>
+    public int ChunkSize { get; init; } = MirrorProtocolConstants.DefaultFileChunkBytes;
+
+    /// <summary>Requested per-stream sliding window in bytes (<c>524288..4194304</c>, default <c>2097152</c>).</summary>
+    public int WindowBytes { get; init; } = MirrorProtocolConstants.DefaultFileWindowBytes;
+
+    /// <summary>Whether resumable transfer via sibling <c>.part</c> files is enabled (default <see langword="true"/>).</summary>
+    public bool Resume { get; init; } = true;
+
+    /// <summary>Whether overwriting an existing final target file is permitted (default <see langword="false"/>).</summary>
+    public bool Overwrite { get; init; }
+
+    /// <summary>Optional existing local <c>.part</c> byte length when requesting a <c>download</c> resume.</summary>
+    public long? ResumeOffset { get; init; }
+
+    /// <summary>Optional 64-character lowercase hex SHA-256 of the local <c>.part</c> prefix when requesting a <c>download</c> resume.</summary>
+    public string? ResumePrefixSha256 { get; init; }
+
+    /// <summary>Optional source file modification timestamp in Unix milliseconds.</summary>
+    public long? MtimeUnixMs { get; init; }
+
+    /// <summary>Optional Stage 1 caller authentication token verified locally on the agent.</summary>
+    public string? CallerToken { get; init; }
+
+    /// <summary>Optional Stage 2 client device identifier.</summary>
+    public string? ClientDeviceId { get; init; }
+
+    /// <summary>Optional Stage 2 short-lived device authentication token (<c>mdt_*</c>).</summary>
+    public string? DeviceAuthToken { get; init; }
+
+    /// <summary>Optional Stage 3/4 X25519 E2EE ephemeral handshake parameters from caller.</summary>
+    public E2eeHandshakePayload? E2ee { get; init; }
+}
+
+/// <summary>
+/// JSON payload for <see cref="MirrorFrameType.FileReady"/> (<c>type = 31, streamId >= 1</c>).
+/// </summary>
+public sealed record FileReadyPayload
+{
+    /// <summary>Request identifier matching <see cref="FileOpenPayload.RequestId"/>.</summary>
+    public string RequestId { get; init; } = string.Empty;
+
+    /// <summary>Optional grant ID when authorized via Stage 2 device auth (bound by relay for live revocation).</summary>
+    public string? GrantId { get; init; }
+
+    /// <summary>Confirmed transfer direction (<c>"upload"</c> or <c>"download"</c>).</summary>
+    public string Direction { get; init; } = string.Empty;
+
+    /// <summary>Canonicalized remote file path on the agent.</summary>
+    public string RemotePath { get; init; } = string.Empty;
+
+    /// <summary>Authoritative file size in bytes (actual remote size for <c>download</c>; echoed size for <c>upload</c>).</summary>
+    public long FileSize { get; init; }
+
+    /// <summary>Negotiated effective chunk size in bytes.</summary>
+    public int ChunkSize { get; init; }
+
+    /// <summary>Negotiated effective per-stream sliding window in bytes.</summary>
+    public int WindowBytes { get; init; }
+
+    /// <summary>Agreed byte offset from which <c>FILE_CHUNK</c> streaming will start.</summary>
+    public long ResumeOffset { get; init; }
+
+    /// <summary>Optional 64-character lowercase hex SHA-256 of the agent's existing <c>.part</c> prefix for <c>upload</c> resume verification.</summary>
+    public string? ResumePrefixSha256 { get; init; }
+
+    /// <summary>Optional authoritative remote file modification timestamp in Unix milliseconds (populated on <c>download</c>).</summary>
+    public long? MtimeUnixMs { get; init; }
+
+    /// <summary>Optional signed Stage 4 X25519 E2EE handshake response from the agent.</summary>
+    public E2eeHandshakePayload? E2ee { get; init; }
+}
+
+/// <summary>
+/// JSON payload for <see cref="MirrorFrameType.FileDone"/> (<c>type = 33, streamId >= 1</c>).
+/// </summary>
+public sealed record FileDonePayload
+{
+    /// <summary>Request identifier matching <see cref="FileOpenPayload.RequestId"/>.</summary>
+    public string RequestId { get; init; } = string.Empty;
+
+    /// <summary>Optional canonical remote file path (populated by the agent on final <c>FILE_DONE(FlagFin)</c>).</summary>
+    public string? RemotePath { get; init; }
+
+    /// <summary>64-character lowercase hex SHA-256 digest of the complete file (<c>[0..totalBytes)</c>).</summary>
+    public string Sha256 { get; init; } = string.Empty;
+
+    /// <summary>Number of bytes newly transferred in this session (<c>totalBytes - resumeOffset</c>).</summary>
+    public long BytesTransferred { get; init; }
+
+    /// <summary>Complete file size in bytes.</summary>
+    public long TotalBytes { get; init; }
+
+    /// <summary>Optional file modification timestamp in Unix milliseconds.</summary>
+    public long? MtimeUnixMs { get; init; }
+}
+
+/// <summary>
 /// JSON payload for <see cref="MirrorFrameType.PairRequest"/> (<c>type = 10, streamId = 0</c>).
 /// </summary>
 public sealed record PairRequestPayload

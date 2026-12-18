@@ -36,6 +36,7 @@ type Config struct {
 	HeartbeatInterval      time.Duration `json:"heartbeatInterval"`
 	HeartbeatTimeout       time.Duration `json:"heartbeatTimeout"`
 	MaxConcurrentStreams   int           `json:"maxConcurrentStreams"`
+	MaxTransferStreams     int           `json:"maxTransferStreams"`
 	StreamWindowBytes      int           `json:"streamWindowBytes"`
 	PairingTTL             time.Duration `json:"pairingTtl"`
 	ClaimMemoryTTL         time.Duration `json:"claimMemoryTtl"`
@@ -54,6 +55,7 @@ func Default() Config {
 		HeartbeatInterval:      v1.HeartbeatInterval,
 		HeartbeatTimeout:       v1.HeartbeatTimeout,
 		MaxConcurrentStreams:   v1.MaxConcurrentStreams,
+		MaxTransferStreams:     v1.DefaultMaxTransferStreams,
 		StreamWindowBytes:      v1.StreamWindowBytes,
 		PairingTTL:             time.Duration(v1.DefaultPairingTTLSeconds) * time.Second,
 		ClaimMemoryTTL:         time.Duration(v1.ClaimMemoryTTLSeconds) * time.Second,
@@ -93,6 +95,12 @@ func (c *Config) applyDefaults() {
 	}
 	if c.MaxConcurrentStreams <= 0 {
 		c.MaxConcurrentStreams = def.MaxConcurrentStreams
+	}
+	if c.MaxTransferStreams == 0 {
+		c.MaxTransferStreams = def.MaxTransferStreams
+		if c.MaxTransferStreams > c.MaxConcurrentStreams {
+			c.MaxTransferStreams = c.MaxConcurrentStreams
+		}
 	}
 	if c.StreamWindowBytes <= 0 {
 		c.StreamWindowBytes = def.StreamWindowBytes
@@ -205,6 +213,13 @@ func (c *Config) ApplyEnv() error {
 		}
 		c.MaxConcurrentStreams = val
 	}
+	if raw, ok := os.LookupEnv("MIRROR_RELAY_MAX_TRANSFER_STREAMS"); ok && strings.TrimSpace(raw) != "" {
+		val, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || val <= 0 {
+			return fmt.Errorf("invalid MIRROR_RELAY_MAX_TRANSFER_STREAMS value %q: must be a positive integer", raw)
+		}
+		c.MaxTransferStreams = val
+	}
 	if raw, ok := os.LookupEnv("MIRROR_RELAY_PAIRING_TTL"); ok && strings.TrimSpace(raw) != "" {
 		val, err := parseEnvDuration(raw)
 		if err != nil {
@@ -238,6 +253,12 @@ func (c *Config) ApplyEnv() error {
 
 func (c *Config) Validate() error {
 	c.applyDefaults()
+	if c.MaxTransferStreams < 1 {
+		return errors.New("maxTransferStreams must be >= 1")
+	}
+	if c.MaxTransferStreams > c.MaxConcurrentStreams {
+		return fmt.Errorf("maxTransferStreams (%d) must not exceed maxConcurrentStreams (%d)", c.MaxTransferStreams, c.MaxConcurrentStreams)
+	}
 	if c.PairingTTL > MaxPairingTTL {
 		return fmt.Errorf("pairingTtl must not exceed %s", MaxPairingTTL)
 	}

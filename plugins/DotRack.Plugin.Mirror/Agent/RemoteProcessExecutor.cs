@@ -72,6 +72,12 @@ public sealed record AgentExecutionOptions
 
     /// <summary>Optional audit log writer receiving one record per execution attempt.</summary>
     public AuditLogWriter? AuditWriter { get; init; }
+
+    /// <summary>Idle timeout without data progress for Stage 5 file transfer streams (default: 60s).</summary>
+    public TimeSpan FileIdleTimeout { get; init; } = TimeSpan.FromSeconds(MirrorProtocolConstants.DefaultFileIdleTimeoutSeconds);
+
+    /// <summary>Optional test hook overriding available free disk space checks for file uploads.</summary>
+    internal Func<string, long?>? FreeSpaceProvider { get; init; }
 }
 
 /// <summary>

@@ -62,6 +62,15 @@ const (
 	CodeJobNotFound            ErrorCode = "job_not_found"
 	CodeJoinCodeInvalid        ErrorCode = "join_code_invalid"
 	ErrCodeJoinCodeInvalid     ErrorCode = CodeJoinCodeInvalid
+	CodeFileNotFound           ErrorCode = "file_not_found"
+	CodeFileExists             ErrorCode = "file_exists"
+	CodeIsDirectory            ErrorCode = "is_directory"
+	CodePathDenied             ErrorCode = "path_denied"
+	CodeFileTooLarge           ErrorCode = "file_too_large"
+	CodeInsufficientSpace      ErrorCode = "insufficient_space"
+	CodeChecksumMismatch       ErrorCode = "checksum_mismatch"
+	CodeTransferAborted        ErrorCode = "transfer_aborted"
+	CodeTransferTimeout        ErrorCode = "transfer_timeout"
 )
 
 func AllErrorCodes() []ErrorCode {
@@ -90,6 +99,20 @@ func AllErrorCodes() []ErrorCode {
 		CodeE2EERequired,
 		CodeE2EEHandshakeFailed,
 		CodeJobNotFound,
+	}
+}
+
+func FileTransferErrorCodes() []ErrorCode {
+	return []ErrorCode{
+		CodeFileNotFound,
+		CodeFileExists,
+		CodeIsDirectory,
+		CodePathDenied,
+		CodeFileTooLarge,
+		CodeInsufficientSpace,
+		CodeChecksumMismatch,
+		CodeTransferAborted,
+		CodeTransferTimeout,
 	}
 }
 

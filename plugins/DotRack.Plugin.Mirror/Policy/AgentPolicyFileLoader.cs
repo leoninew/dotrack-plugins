@@ -71,6 +71,10 @@ public static class AgentPolicyFileLoader
             AllowedEnvKeys = MergeLists(effective.AllowedEnvKeys, allowEnvKeys),
             ExposeTools = MergeLists(effective.ExposeTools, exposeTools),
             RequireE2ee = requireE2ee ?? effective.RequireE2ee,
+            AllowFileUpload = effective.AllowFileUpload,
+            AllowFileDownload = effective.AllowFileDownload,
+            AllowedTransferRoots = effective.AllowedTransferRoots,
+            MaxFileSizeBytes = effective.MaxFileSizeBytes,
             DevicePolicies = effective.DevicePolicies,
         };
     }

@@ -357,30 +357,34 @@ public sealed class MirrorAgentRunner
 
         using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         await using var sender = new PrioritizedFrameSender(channel, writeTimeout, cancellationToken: sessionCts.Token);
-        await using var executor = new RemoteProcessExecutor(
-            new AgentExecutionOptions
-            {
-                AgentId = options.AgentId,
-                Generation = authOk.Generation,
-                DefaultWorkDir = options.WorkDir,
-                ExpectedCallerToken = options.ExpectedCallerToken,
-                AllowNoCallerToken = options.AllowNoCallerToken,
-                AuthMode = options.AuthMode,
-                DeviceAuthService = deviceAuthService,
-                PolicyEvaluator = policyEvaluator,
-                JobManager = jobManager,
-                AgentDeviceId = options.AgentDeviceId,
-                AgentPublicKey = options.AgentPublicKey,
-                AgentPrivateKeySeed = options.AgentPrivateKeySeed,
-                MaxConcurrentStreams = options.MaxConcurrent,
-                MaxTimeoutSeconds = options.MaxTimeoutSeconds,
-                StreamWindowBytes = windowBytes,
-                WindowReplenishThresholdBytes = Math.Max(1, windowBytes / 2),
-                MaxChunkBytes = maxChunkBytes,
-                SignalGracePeriod = options.SignalGracePeriod,
-                AuditWriter = auditWriter,
-            },
+        var executionOptions = new AgentExecutionOptions
+        {
+            AgentId = options.AgentId,
+            Generation = authOk.Generation,
+            DefaultWorkDir = options.WorkDir,
+            ExpectedCallerToken = options.ExpectedCallerToken,
+            AllowNoCallerToken = options.AllowNoCallerToken,
+            AuthMode = options.AuthMode,
+            DeviceAuthService = deviceAuthService,
+            PolicyEvaluator = policyEvaluator,
+            JobManager = jobManager,
+            AgentDeviceId = options.AgentDeviceId,
+            AgentPublicKey = options.AgentPublicKey,
+            AgentPrivateKeySeed = options.AgentPrivateKeySeed,
+            MaxConcurrentStreams = options.MaxConcurrent,
+            MaxTimeoutSeconds = options.MaxTimeoutSeconds,
+            StreamWindowBytes = windowBytes,
+            WindowReplenishThresholdBytes = Math.Max(1, windowBytes / 2),
+            MaxChunkBytes = maxChunkBytes,
+            SignalGracePeriod = options.SignalGracePeriod,
+            AuditWriter = auditWriter,
+        };
+
+        await using var executor = new RemoteProcessExecutor(executionOptions, sender, stderrWriter);
+        await using var fileTransferHandler = new AgentFileTransferHandler(
+            executionOptions,
             sender,
+            executor.AuthorizeCredentials,
             stderrWriter);
 
         // Background control poll loop (~150ms) flushing operator pairing decisions and revocations.
@@ -388,6 +392,7 @@ public sealed class MirrorAgentRunner
             options,
             sender,
             executor,
+            fileTransferHandler,
             deviceAuthService,
             stderrWriter,
             sessionCts.Token));
@@ -419,12 +424,13 @@ public sealed class MirrorAgentRunner
                     break;
                 }
 
-                DispatchIncomingFrame(incoming.Value, sender, executor, deviceAuthService, jobManager, stderrWriter, sessionCts.Token);
+                DispatchIncomingFrame(incoming.Value, sender, executor, fileTransferHandler, deviceAuthService, jobManager, stderrWriter, sessionCts.Token);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             await executor.AbortAllStreamsAsync().ConfigureAwait(false);
+            await fileTransferHandler.AbortAllAsync().ConfigureAwait(false);
             await channel.CloseGracefullyAsync(WebSocketCloseStatus.NormalClosure, "agent stopping", CancellationToken.None).ConfigureAwait(false);
             return SessionOutcome.Cancelled;
         }
@@ -437,6 +443,7 @@ public sealed class MirrorAgentRunner
         {
             await sessionCts.CancelAsync().ConfigureAwait(false);
             await executor.AbortAllStreamsAsync().ConfigureAwait(false);
+            await fileTransferHandler.AbortAllAsync().ConfigureAwait(false);
             sender.Abort();
             try
             {
@@ -465,6 +472,7 @@ public sealed class MirrorAgentRunner
         AgentRunnerOptions options,
         PrioritizedFrameSender sender,
         RemoteProcessExecutor executor,
+        AgentFileTransferHandler fileTransferHandler,
         DeviceAuthService deviceAuthService,
         TextWriter stderrWriter,
         CancellationToken cancellationToken)
@@ -504,7 +512,11 @@ public sealed class MirrorAgentRunner
                     var aborted = executor.AbortStreamsByGrant(
                         revocation.GrantId,
                         MirrorErrorCodes.DeviceRevoked,
-                        "Device authorization has been revoked.");
+                        "Device authorization has been revoked.") +
+                        fileTransferHandler.AbortStreamsByGrant(
+                            revocation.GrantId,
+                            MirrorErrorCodes.DeviceRevoked,
+                            "Device authorization has been revoked.");
 
                     var revokedFrame = MirrorFrame.CreateJson(
                         MirrorFrameType.GrantRevoked,
@@ -543,6 +555,7 @@ public sealed class MirrorAgentRunner
         MirrorFrame frame,
         PrioritizedFrameSender sender,
         RemoteProcessExecutor executor,
+        AgentFileTransferHandler fileTransferHandler,
         DeviceAuthService deviceAuthService,
         DetachedJobManager jobManager,
         TextWriter stderrWriter,
@@ -662,9 +675,23 @@ public sealed class MirrorAgentRunner
                     executor.HandleExecSignal(frame.StreamId, signal);
                     break;
 
+                case MirrorFrameType.FileOpen:
+                    var fileOpen = frame.DecodeJsonPayload<FileOpenPayload>();
+                    fileTransferHandler.HandleFileOpen(frame.StreamId, fileOpen);
+                    break;
+
+                case MirrorFrameType.FileChunk:
+                case MirrorFrameType.FileDone:
+                    fileTransferHandler.HandleIncomingFrame(frame);
+                    break;
+
                 case MirrorFrameType.StreamWindow:
                     var window = frame.DecodeJsonPayload<StreamWindowPayload>();
-                    executor.HandleStreamWindow(frame.StreamId, window.DeltaBytes);
+                    if (!fileTransferHandler.TryHandleStreamWindow(frame.StreamId, window.DeltaBytes))
+                    {
+                        executor.HandleStreamWindow(frame.StreamId, window.DeltaBytes);
+                    }
+
                     break;
 
                 case MirrorFrameType.StreamReset:
@@ -674,7 +701,11 @@ public sealed class MirrorAgentRunner
                         reset = frame.DecodeJsonPayload<StreamResetPayload>();
                     }
 
-                    executor.HandleStreamReset(frame.StreamId, reset);
+                    if (!fileTransferHandler.TryHandleStreamReset(frame.StreamId, reset))
+                    {
+                        executor.HandleStreamReset(frame.StreamId, reset);
+                    }
+
                     break;
             }
         }

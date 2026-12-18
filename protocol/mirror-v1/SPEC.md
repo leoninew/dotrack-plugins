@@ -1,6 +1,6 @@
 # Mirror Protocol v1 Specification (`mirror-v1`)
 
-最后修改时间: 2026-12-17 17:15:00
+最后修改时间: 2026-12-18 18:38:00
 
 本规范是 `dotrack-plugins` 中 Go 中继（`relays/mirror-relay`）与 .NET 插件（`plugins/DotRack.Plugin.Mirror`，NuGet 包 `dotrack-mirror-plugin`）共同遵守的**跨语言权威线协议契约**。所有常量、帧头编码、载荷结构与边界样本同步固化在 [fixtures/frames.json](fixtures/frames.json)，双方测试套件必须同时读取同一夹具完成双向编解码核验。
 
@@ -70,10 +70,14 @@
 | `24` | `STDERR_DATA` | `stderrData` | `>= 1` | Agent → Relay → Caller | Data | 原始二进制字节 |
 | `25` | `EXEC_SIGNAL` | `execSignal` | `>= 1` | Caller → Relay → Agent | Control | UTF-8 JSON |
 | `26` | `EXEC_EXIT` | `execExit` | `>= 1` | Agent → Relay → Caller | Data | UTF-8 JSON |
+| `30` | `FILE_OPEN` | `fileOpen` | `>= 1` | Caller → Relay → Agent | Data | UTF-8 JSON |
+| `31` | `FILE_READY` | `fileReady` | `>= 1` | Agent → Relay → Caller | Data | UTF-8 JSON |
+| `32` | `FILE_CHUNK` | `fileChunk` | `>= 1` | 双向（按方向） | Data | 原始二进制字节 |
+| `33` | `FILE_DONE` | `fileDone` | `>= 1` | 双向（终结附 `FlagFin`） | Data | UTF-8 JSON |
 | `40` | `STREAM_WINDOW` | `streamWindow` | `>= 1` | 双向 | Control | UTF-8 JSON |
 | `41` | `STREAM_RESET` | `streamReset` | `>= 0` | 双向 | Control | UTF-8 JSON |
 
-**队列抢占规则**：发送器维护 `controlCh`（高优先级）与 `dataCh`（数据队列）。所有 `StreamID == 0` 帧（`AUTH_*`、`PING`/`PONG`、`PAIR_*`、`GRANT_REVOKED*`、`DEVICE_AUTH_*`）以及 `EXEC_SIGNAL`、`STREAM_WINDOW`、`STREAM_RESET` 严格抢占数据帧发送，防止高吞吐输出阻塞心跳、配对/鉴权 RPC、撤销通知、中断或流控补窗；`EXEC_OPEN`、`EXEC_STARTED`、`STDIN_DATA`、`STDOUT_DATA`、`STDERR_DATA`、`EXEC_EXIT` 按 FIFO 走数据队列以保证单流生命周期与输出顺序不被打乱。
+**队列抢占规则**：发送器维护 `controlCh`（高优先级）与 `dataCh`（数据队列）。所有 `StreamID == 0` 帧（`AUTH_*`、`PING`/`PONG`、`PAIR_*`、`GRANT_REVOKED*`、`DEVICE_AUTH_*`、`JOB_CONTROL*`）以及 `EXEC_SIGNAL`、`STREAM_WINDOW`、`STREAM_RESET` 严格抢占数据帧发送，防止高吞吐输出阻塞心跳、配对/鉴权 RPC、撤销通知、中断或流控补窗；`EXEC_OPEN`、`EXEC_STARTED`、`STDIN_DATA`、`STDOUT_DATA`、`STDERR_DATA`、`EXEC_EXIT` 与 `FILE_OPEN`、`FILE_READY`、`FILE_CHUNK`、`FILE_DONE` 按 FIFO 走数据队列以保证单流生命周期与数据顺序不被打乱。
 
 ## 4. 载荷 JSON 契约
 
@@ -233,6 +237,8 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
   - 阶段 1 基础码：`auth_failed`、`caller_auth_failed`、`agent_offline`、`invalid_agent_id`、`invalid_request`、`max_streams_reached`、`exec_start_failed`、`stream_overflow`、`tunnel_disconnected`、`unauthorized`、`internal_error`
   - 阶段 2 设备鉴权码：`device_not_trusted`、`device_revoked`、`invalid_device_auth`、`invalid_device_signature`、`challenge_expired`、`device_token_expired`、`pairing_expired`、`pairing_rejected`、`pairing_rate_limited`
   - 阶段 3 策略/加密/任务码：`policy_denied`、`e2ee_required`、`e2ee_handshake_failed`、`job_not_found`
+  - 一次性接入码扩展：`join_code_invalid`
+  - 文件传输扩展（阶段 5 一期）：`file_not_found`、`file_exists`、`is_directory`、`path_denied`、`file_too_large`、`insufficient_space`、`checksum_mismatch`、`transfer_aborted`、`transfer_timeout`
 - **B 端 `dotrack mirror exec` 进程退出码**：
   - 远端命令正常结束：原样透传远端 `exitCode`（`0–255`）；
   - 传输层/鉴权/离线/断连/超时异常：`255`（同时在 `stderr` 输出 `[mirror:<errorCode>] <message>`，`--output json` 中 `transportOk: false`）；
@@ -254,6 +260,7 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
   4. Relay 验签并在锁内原子完成认证或首次 TOFU 公钥绑定（`agents.json` schema v2），单调递增 `generation`、关闭旧连接 `4001` 并返回 `AUTH_OK`（`2`）；任一步失败返回 `AUTH_ERROR`（`3`）并关闭 WS `4401`。
 - `GET /exec/v1`（WSS，可选查询参数 `?agent=<agentId>`）：
   - 首帧为 `EXEC_OPEN`（`streamId = 1`）：路由至目标在线 Agent 分配新隧道 `streamId` 并双向桥接所有流帧及 `STREAM_WINDOW`/`EXEC_SIGNAL`/`STREAM_RESET`；目标不可用时发 `STREAM_RESET` 并关闭。
+  - 首帧为 `FILE_OPEN`（`streamId = 1`）：校验 `agentId` 与中继文件流并发配额后，复用同一套 `StreamHandle` 盲透传 `FILE_OPEN`/`FILE_READY`（绑定 `grantId` 支持在线 `GRANT_REVOKED` 实时中断）/`FILE_CHUNK`/`FILE_DONE`/`STREAM_WINDOW`/`STREAM_RESET`；转发 Agent → Caller 的 `FILE_DONE`（含 `FlagFin`）后正常收口关闭。
   - 首帧为 `PING`（`streamId = 0`，可选载荷 `{"agentId":"...","clientTsMs":...}`）：中继向目标在线 Agent 隧道发送带关联探针的 `PING` 并等待 `PONG`，返回 `PONG`（`streamId = 0`）载荷 `{"agentId":"...","agentOnline":true,"generation":1,"relayRttMs":3,"clientTsMs":...}`；节点离线时发 `STREAM_RESET`（`code: "agent_offline"`）。
 
 ## 7. 阶段 2 零信任设备鉴权与配对协议（`mirror-device-auth`）
@@ -450,3 +457,103 @@ dotrack-mirror-v1:relay-api
      - **不匹配 / 无有效码 / 已过期**：累计失败计数（达 5 次立即销毁该码），立即回发 `PAIR_DECISION(approved=false, reason="join_code_invalid")`，客户端以 `[mirror:join_code_invalid]`（退出码 `255`）快速失败。
   3. 当 `PAIR_REQUEST.joinProof` 为空时，沿用原有 6 位确认码与 `dotrack mirror trust approve` 流程。
 - **新增错误码**：`join_code_invalid`。
+
+## 12. 原生单文件分片传输与断点续传（`mirror-file-transfer`）
+
+跨语言确定性常量、帧样本与明文/E2EE `FILE_CHUNK` 向量固化于 [fixtures/file_transfer.json](fixtures/file_transfer.json)。本扩展在复用既有 `/exec/v1` WebSocket 入口与单条出站隧道的前提下，提供大文件分片流控、默认断点续传、显式 `--overwrite` 保护、流式 `SHA-256` 原子落盘与端到端加密能力，**中继保持零落盘、零新增路由、零新增外部依赖**。
+
+### 12.1 文件流常量与限额
+
+| 常量名 | 值 | 说明 |
+| --- | --- | --- |
+| `DefaultFileChunkBytes` | `262144` | 默认分片大小（256 KiB） |
+| `MinFileChunkBytes` | `65536` | 最小分片大小（64 KiB） |
+| `MaxFileChunkBytes` | `524288` | 最大分片大小（512 KiB，远低于 `MaxWSMessageSize = 1 MiB`） |
+| `DefaultFileWindowBytes` | `2097152` | 文件流默认滑动窗口（2 MiB，每消费 `windowBytes / 2` 回发 `STREAM_WINDOW`） |
+| `MinFileWindowBytes` | `524288` | 文件流最小滑动窗口（512 KiB） |
+| `MaxFileWindowBytes` | `4194304` | 文件流最大滑动窗口（4 MiB） |
+| `DefaultFileIdleTimeoutSeconds` | `60` | 无数据进展空闲超时（秒，替代固定总时长超时） |
+| `DefaultMaxTransferStreams` | `8` | Go 中继并发文件传输流默认配额（`--max-transfer-streams`） |
+
+### 12.2 文件流帧契约（`type = 30..33`, `streamId >= 1`）
+
+- **`FILE_OPEN`（`30`, `flags = FlagNone`, Caller → Relay → Agent）**：
+  ```json
+  {
+    "agentId": "build-linux-01",
+    "requestId": "req_file_transfer_01",
+    "direction": "upload",
+    "remotePath": "/workspace/release.bin",
+    "fileSize": 27,
+    "chunkSize": 262144,
+    "windowBytes": 2097152,
+    "resume": true,
+    "overwrite": false,
+    "resumeOffset": 0,
+    "resumePrefixSha256": "",
+    "mtimeUnixMs": 1766040000000,
+    "callerToken": "",
+    "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+    "deviceAuthToken": "mdt_sample_file_transfer_token",
+    "e2ee": {
+      "algorithm": "x25519-aes256gcm",
+      "ephemeralPublicKey": "<32B base64url>"
+    }
+  }
+  ```
+  - `direction` 仅允许 `"upload"` 或 `"download"`；`remotePath` 必填非空；
+  - `upload` 时 `fileSize >= 0`；`download` 时客户端若本地存在 `.part` 且开启 `resume`，填写 `resumeOffset > 0` 与 `resumePrefixSha256`（已有 `.part` 内容的 64 位小写 hex SHA-256）。
+  - 中继**严禁**校验、记录日志或落盘 `callerToken`、`deviceAuthToken` 或任何文件内容。
+
+- **`FILE_READY`（`31`, `flags = FlagNone`, Agent → Relay → Caller）**：
+  ```json
+  {
+    "requestId": "req_file_transfer_01",
+    "grantId": "grt_0123456789abcdef",
+    "direction": "upload",
+    "remotePath": "/workspace/release.bin",
+    "fileSize": 27,
+    "chunkSize": 262144,
+    "windowBytes": 2097152,
+    "resumeOffset": 16,
+    "resumePrefixSha256": "<64-hex SHA-256 of existing .part prefix>",
+    "mtimeUnixMs": 1766040000000,
+    "e2ee": {
+      "algorithm": "x25519-aes256gcm",
+      "ephemeralPublicKey": "<32B base64url>",
+      "agentDeviceId": "dev-agent0123456789ab",
+      "agentPublicKey": "<32B Ed25519 pub base64url>",
+      "signature": "<64B Ed25519 sig base64url>"
+    }
+  }
+  ```
+  - 中继在转发 `FILE_READY` 时提取 `grantId` 并绑定至 `StreamHandle`，确保在线 `GRANT_REVOKED` 实时中断正在传输的文件流；
+  - `chunkSize` 与 `windowBytes` 为双端协商后的有效值（钳制在限额内）；
+  - `upload` 续传：若 Agent 本地同目录 `.part` 存在且 `0 < partLen <= fileSize` 且 `resume == true`，Agent 计算 `.part` 全量 SHA-256 返回 `resumeOffset = partLen` 与 `resumePrefixSha256`；客户端核验本地源文件 `[0..resumeOffset)` SHA-256 一致后从 `resumeOffset` 续传（若不一致须发送 `STREAM_RESET("checksum_mismatch")` 并提示使用 `--no-resume`，绝不静默错拼）；
+  - `download` 续传：Agent 校验目标文件 `[0..req.resumeOffset)` SHA-256 与 `req.resumePrefixSha256` 一致则返回 `resumeOffset = req.resumeOffset`，否则安全回退 `resumeOffset = 0`（客户端截断本地 `.part` 从零拉取）。
+
+- **`FILE_CHUNK`（`32`, `flags = FlagBinary [| FlagEncrypted] [| FlagFin]`）**：
+  - 按方向单向流式传输（`upload`：Caller → Agent；`download`：Agent → Caller），线缆载荷受协商后的 `windowBytes` 双向滑动窗口严格背压（均按线缆 `Payload.Length` 计窗）；
+  - 末片（含 0 字节文件或 `resumeOffset == fileSize` 的空终结帧）必须置位 `FlagFin`；
+  - **E2EE 加密规则**：复用第 9.2 节与第 10.3 节同一套 X25519 + HKDF-SHA256 + AES-256-GCM 与防 MITM Ed25519 握手签名；`FILE_CHUNK (32)` 维护独立单调递增 `uint64` `seq`（`upload` 用 `c2aKey`/`c2aBaseIv`，`download` 用 `a2cKey`/`a2cBaseIv`），`nonce[0] ^= 0x20`（`32`）、`nonce[4..12] ^= BigEndianUint64(seq)`，35 字节 AAD 含 `FrameType = 32` 与 `Flags`；启用加密时单帧明文上限 `chunkSize - 24`（线缆载荷 `<= chunkSize`）。
+
+- **`FILE_DONE`（`33`, UTF-8 JSON）**：
+  ```json
+  {
+    "requestId": "req_file_transfer_01",
+    "remotePath": "/workspace/release.bin",
+    "sha256": "<64-hex full-file SHA-256>",
+    "bytesTransferred": 11,
+    "totalBytes": 27,
+    "mtimeUnixMs": 1766040000000
+  }
+  ```
+  - **`upload` 终结握手**：客户端发完带 `FlagFin` 的末片 `FILE_CHUNK` 后发送 `FILE_DONE`（`flags = FlagNone`）；Agent 核验总字节数与完整文件流式 `SHA-256` 一致后将同目录 `.part` 原子 `Move` 替换为目标文件，随后回发 `FILE_DONE`（`flags = FlagFin`）确认落盘成功（校验失败则发 `STREAM_RESET("checksum_mismatch")`）；
+  - **`download` 终结握手**：Agent 发完带 `FlagFin` 的末片 `FILE_CHUNK` 后直接发送 `FILE_DONE`（`flags = FlagFin`）；客户端核验总字节数与完整文件流式 `SHA-256` 一致后原子替换本地目标文件（校验失败以 `checksum_mismatch` 退出 `255` 且不污染目标文件）；
+  - **中继收口统一规则**：无论上传还是下载，当且仅当 Agent → Caller 方向转发带有 `FlagFin` 的 `FILE_DONE` 后，中继将流标记为正常结束并关闭调用端 WebSocket。
+
+### 12.3 覆盖保护、目录拒绝与策略边界
+
+- **覆盖保护**：当 `overwrite == false`（默认）且目标正式文件已存在时，接收方必须在 `FILE_OPEN` 阶段立即拒绝（`STREAM_RESET("file_exists")`），并在最终原子落盘前做二次检查；
+- **一期单文件边界**：若源或目标路径指向目录，且未自动补全文件名（如 `pull` 远端目录、`push` 本地目录），必须拒绝并返回 `is_directory`；
+- **新增标准错误码（9 个）**：`file_not_found`、`file_exists`、`is_directory`、`path_denied`、`file_too_large`、`insufficient_space`、`checksum_mismatch`、`transfer_aborted`、`transfer_timeout`。

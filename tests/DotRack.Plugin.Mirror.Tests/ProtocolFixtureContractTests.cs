@@ -16,6 +16,7 @@ public sealed class ProtocolFixtureContractTests
     private static readonly JsonDocument Stage3FixtureDocument = LoadFixtureDocument("stage3.json");
     private static readonly JsonDocument UnifiedIdentityFixtureDocument = LoadFixtureDocument("unified_identity.json");
     private static readonly JsonDocument JoinCodeFixtureDocument = LoadFixtureDocument("join_code.json");
+    private static readonly JsonDocument FileTransferFixtureDocument = LoadFixtureDocument("file_transfer.json");
 
     private static JsonDocument LoadFixtureDocument(string fileName)
     {
@@ -108,6 +109,15 @@ public sealed class ProtocolFixtureContractTests
         if (!fixtureErrorCodes.Contains(joinCodeError, StringComparer.Ordinal))
         {
             fixtureErrorCodes.Add(joinCodeError);
+        }
+
+        foreach (var fileErr in FileTransferFixtureDocument.RootElement.GetProperty("errorCodes").EnumerateArray())
+        {
+            var code = fileErr.GetString()!;
+            if (!fixtureErrorCodes.Contains(code, StringComparer.Ordinal))
+            {
+                fixtureErrorCodes.Add(code);
+            }
         }
 
         Assert.Equal(fixtureErrorCodes, MirrorErrorCodes.StandardErrorCodes);
@@ -959,6 +969,194 @@ public sealed class ProtocolFixtureContractTests
         AssertJsonElementEquivalent(payloadElement, reEncodedDoc.RootElement, "join_code.frameSample.payload");
     }
 
+    [Fact]
+    public void FileTransferFixture_ConstantsErrorsFramesAndE2eeChunkVectors_MatchByteForByte()
+    {
+        var root = FileTransferFixtureDocument.RootElement;
+
+        // 1. Constants
+        var constants = root.GetProperty("constants");
+        Assert.Equal(MirrorProtocolConstants.DefaultFileChunkBytes, constants.GetProperty("defaultFileChunkBytes").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.MinFileChunkBytes, constants.GetProperty("minFileChunkBytes").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.MaxFileChunkBytes, constants.GetProperty("maxFileChunkBytes").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.DefaultFileWindowBytes, constants.GetProperty("defaultFileWindowBytes").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.MinFileWindowBytes, constants.GetProperty("minFileWindowBytes").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.MaxFileWindowBytes, constants.GetProperty("maxFileWindowBytes").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.DefaultFileIdleTimeoutSeconds, constants.GetProperty("defaultFileIdleTimeoutSeconds").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.DefaultMaxTransferStreams, constants.GetProperty("defaultMaxTransferStreams").GetInt32());
+
+        // 2. Frame types (all defined, none control priority)
+        var frameTypes = root.GetProperty("frameTypes");
+        Assert.Equal((byte)MirrorFrameType.FileOpen, frameTypes.GetProperty("fileOpen").GetByte());
+        Assert.Equal((byte)MirrorFrameType.FileReady, frameTypes.GetProperty("fileReady").GetByte());
+        Assert.Equal((byte)MirrorFrameType.FileChunk, frameTypes.GetProperty("fileChunk").GetByte());
+        Assert.Equal((byte)MirrorFrameType.FileDone, frameTypes.GetProperty("fileDone").GetByte());
+        foreach (var ft in new[] { MirrorFrameType.FileOpen, MirrorFrameType.FileReady, MirrorFrameType.FileChunk, MirrorFrameType.FileDone })
+        {
+            Assert.True(ft.IsValid());
+            Assert.False(ft.IsControlPriority());
+        }
+
+        // 3. Error codes
+        var expectedErrors = root.GetProperty("errorCodes").EnumerateArray().Select(static e => e.GetString()!).ToArray();
+        Assert.Equal(9, expectedErrors.Length);
+        foreach (var err in expectedErrors)
+        {
+            Assert.Contains(err, MirrorErrorCodes.StandardErrorCodes);
+        }
+
+        // 4. JSON samples (FILE_OPEN, FILE_READY, FILE_DONE client & agent)
+        foreach (var sample in root.GetProperty("jsonSamples").EnumerateArray())
+        {
+            var name = sample.GetProperty("name").GetString()!;
+            var type = (MirrorFrameType)sample.GetProperty("type").GetByte();
+            var streamId = sample.GetProperty("streamId").GetUInt32();
+            var flags = (MirrorFrameFlags)sample.GetProperty("flags").GetUInt16();
+            var expectedHeaderHex = sample.GetProperty("headerHex").GetString()!;
+            var payloadElement = sample.GetProperty("payload");
+            var payloadBytes = Encoding.UTF8.GetBytes(payloadElement.GetRawText());
+
+            var wire = MirrorFrameCodec.Encode(MirrorFrame.Create(type, streamId, flags, payloadBytes));
+            Assert.Equal(expectedHeaderHex, Convert.ToHexString(wire.AsSpan(0, MirrorProtocolConstants.HeaderSizeBytes)).ToLowerInvariant());
+
+            var decoded = MirrorFrameCodec.Decode(wire);
+            var reencoded = ReencodeTypedSample(decoded);
+            using var actualDoc = JsonDocument.Parse(reencoded.Payload);
+            AssertJsonElementEquivalent(payloadElement, actualDoc.RootElement, name);
+        }
+
+        // 5. Plaintext binary samples (FILE_CHUNK)
+        foreach (var sample in root.GetProperty("binarySamples").EnumerateArray())
+        {
+            var type = (MirrorFrameType)sample.GetProperty("type").GetByte();
+            var streamId = sample.GetProperty("streamId").GetUInt32();
+            var flags = (MirrorFrameFlags)sample.GetProperty("flags").GetUInt16();
+            var payloadBytes = Convert.FromHexString(sample.GetProperty("payloadHex").GetString()!);
+            var expectedHeaderHex = sample.GetProperty("headerHex").GetString()!;
+            var expectedWireHex = sample.GetProperty("wireHex").GetString()!;
+
+            var wire = MirrorFrameCodec.Encode(MirrorFrame.Create(type, streamId, flags, payloadBytes));
+            Assert.Equal(expectedHeaderHex, Convert.ToHexString(wire.AsSpan(0, MirrorProtocolConstants.HeaderSizeBytes)).ToLowerInvariant());
+            Assert.Equal(expectedWireHex, Convert.ToHexString(wire).ToLowerInvariant());
+
+            var decoded = MirrorFrameCodec.Decode(wire);
+            Assert.Equal(type, decoded.Type);
+            Assert.Equal(streamId, decoded.StreamId);
+            Assert.Equal(flags, decoded.Flags);
+            Assert.Equal(payloadBytes, decoded.Payload.ToArray());
+        }
+
+        // 6. E2EE X25519 + HKDF + Ed25519 handshake signature + 4 FILE_CHUNK encrypted frames
+        var vec = root.GetProperty("e2eeVector");
+        var requestId = vec.GetProperty("requestId").GetString()!;
+        var agentId = vec.GetProperty("agentId").GetString()!;
+        var agentDeviceId = vec.GetProperty("agentDeviceId").GetString()!;
+        var agentEd25519Pub = vec.GetProperty("agentEd25519PublicKey").GetString()!;
+        var handshakeSig = vec.GetProperty("handshakeSignature").GetString()!;
+        var clientPriv = vec.GetProperty("clientPrivateKeyBase64Url").GetString()!;
+        var clientPub = vec.GetProperty("clientPublicKeyBase64Url").GetString()!;
+        var agentPriv = vec.GetProperty("agentPrivateKeyBase64Url").GetString()!;
+        var agentPub = vec.GetProperty("agentPublicKeyBase64Url").GetString()!;
+
+        var derivedClient = MirrorE2eeSession.DeriveKeys(requestId, clientPriv, clientPub, agentPub, localIsClient: true);
+        var derivedAgent = MirrorE2eeSession.DeriveKeys(requestId, agentPriv, clientPub, agentPub, localIsClient: false);
+        Assert.Equal(vec.GetProperty("sharedSecretHex").GetString(), Convert.ToHexString(derivedClient.SharedSecret).ToLowerInvariant());
+        Assert.Equal(vec.GetProperty("saltHex").GetString(), Convert.ToHexString(derivedClient.Salt).ToLowerInvariant());
+        Assert.Equal(vec.GetProperty("c2aKeyHex").GetString(), Convert.ToHexString(derivedClient.C2AKey).ToLowerInvariant());
+        Assert.Equal(vec.GetProperty("c2aBaseIvHex").GetString(), Convert.ToHexString(derivedClient.C2ABaseIv).ToLowerInvariant());
+        Assert.Equal(vec.GetProperty("a2cKeyHex").GetString(), Convert.ToHexString(derivedClient.A2CKey).ToLowerInvariant());
+        Assert.Equal(vec.GetProperty("a2cBaseIvHex").GetString(), Convert.ToHexString(derivedClient.A2CBaseIv).ToLowerInvariant());
+        Assert.Equal(derivedClient.SharedSecret, derivedAgent.SharedSecret);
+
+        var clientKeyPair = MirrorE2eeSession.FromPrivateKeyBase64Url(clientPriv);
+        var agentKeyPair = MirrorE2eeSession.FromPrivateKeyBase64Url(agentPriv);
+        Assert.Equal(clientPub, clientKeyPair.PublicKeyBase64Url);
+        Assert.Equal(agentPub, agentKeyPair.PublicKeyBase64Url);
+
+        var agentHandshake = new E2eeHandshakePayload
+        {
+            Algorithm = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm,
+            EphemeralPublicKey = agentPub,
+            AgentDeviceId = agentDeviceId,
+            AgentPublicKey = agentEd25519Pub,
+            Signature = handshakeSig,
+        };
+
+        using var clientSession = MirrorE2eeSession.CreateForClient(
+            requestId,
+            agentId,
+            clientKeyPair,
+            agentHandshake,
+            pinnedAgentPublicKey: agentEd25519Pub,
+            pinnedAgentDeviceId: agentDeviceId);
+
+        using var agentSession = MirrorE2eeSession.CreateForAgent(
+            requestId,
+            agentKeyPair,
+            new E2eeHandshakePayload
+            {
+                Algorithm = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm,
+                EphemeralPublicKey = clientPub,
+            });
+
+        // Reject tampered Ed25519 handshake signature
+        Assert.Throws<MirrorProtocolException>(() =>
+            MirrorE2eeSession.CreateForClient(
+                requestId,
+                agentId,
+                clientKeyPair,
+                agentHandshake with { Signature = FlipFirstSignatureByte(handshakeSig) },
+                pinnedAgentPublicKey: agentEd25519Pub,
+                pinnedAgentDeviceId: agentDeviceId));
+
+        Span<byte> nonce = stackalloc byte[12];
+        Span<byte> aad = stackalloc byte[35];
+        foreach (var ef in vec.GetProperty("encryptedFrames").EnumerateArray())
+        {
+            var direction = ef.GetProperty("direction").GetString()!;
+            var type = (MirrorFrameType)ef.GetProperty("type").GetByte();
+            var streamId = ef.GetProperty("streamId").GetUInt32();
+            var flags = (MirrorFrameFlags)ef.GetProperty("flags").GetUInt16();
+            var seq = ef.GetProperty("seq").GetUInt64();
+            var plaintext = Convert.FromHexString(ef.GetProperty("plaintextHex").GetString()!);
+            var expectedNonceHex = ef.GetProperty("nonceHex").GetString()!;
+            var expectedAadHex = ef.GetProperty("aadHex").GetString()!;
+            var expectedHeaderHex = ef.GetProperty("headerHex").GetString()!;
+            var expectedPayloadHex = ef.GetProperty("encryptedPayloadHex").GetString()!;
+            var expectedWireHex = ef.GetProperty("wireHex").GetString()!;
+
+            MirrorE2eeSession.BuildNonce(direction == "c2a" ? derivedClient.C2ABaseIv : derivedClient.A2CBaseIv, type, seq, nonce);
+            Assert.Equal(expectedNonceHex, Convert.ToHexString(nonce).ToLowerInvariant());
+
+            MirrorE2eeSession.BuildAad(MirrorProtocolConstants.Version, type, flags, seq, aad);
+            Assert.Equal(expectedAadHex, Convert.ToHexString(aad).ToLowerInvariant());
+
+            var fin = (flags & MirrorFrameFlags.Fin) != 0;
+            var encrypted = direction == "c2a"
+                ? clientSession.EncryptFrame(type, streamId, plaintext, fin)
+                : agentSession.EncryptFrame(type, streamId, plaintext, fin);
+
+            var wire = MirrorFrameCodec.Encode(encrypted);
+            Assert.Equal(expectedHeaderHex, Convert.ToHexString(wire.AsSpan(0, MirrorProtocolConstants.HeaderSizeBytes)).ToLowerInvariant());
+            Assert.Equal(expectedPayloadHex, Convert.ToHexString(encrypted.Payload.Span).ToLowerInvariant());
+            Assert.Equal(expectedWireHex, Convert.ToHexString(wire).ToLowerInvariant());
+
+            // Tampered ciphertext must be rejected before advancing receiver seq
+            var tamperedBytes = encrypted.Payload.ToArray();
+            tamperedBytes[^1] ^= 0x01;
+            var tamperedFrame = new MirrorFrame(encrypted.Version, encrypted.Type, encrypted.StreamId, encrypted.Flags, tamperedBytes);
+            Assert.Throws<MirrorProtocolException>(() =>
+                direction == "c2a"
+                    ? agentSession.DecryptFrame(tamperedFrame)
+                    : clientSession.DecryptFrame(tamperedFrame));
+
+            var decrypted = direction == "c2a"
+                ? agentSession.DecryptFrame(encrypted)
+                : clientSession.DecryptFrame(encrypted);
+            Assert.Equal(plaintext, decrypted);
+        }
+    }
+
     private static string FlipFirstSignatureByte(string sigBase64Url)
     {
         Assert.True(Ed25519DeviceCrypto.TryBase64UrlDecode(sigBase64Url, out var raw));
@@ -989,6 +1187,9 @@ public sealed class ProtocolFixtureContractTests
         MirrorFrameType.ExecStarted => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<ExecStartedPayload>()),
         MirrorFrameType.ExecSignal => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<ExecSignalPayload>()),
         MirrorFrameType.ExecExit => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<ExecExitPayload>()),
+        MirrorFrameType.FileOpen => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<FileOpenPayload>()),
+        MirrorFrameType.FileReady => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<FileReadyPayload>()),
+        MirrorFrameType.FileDone => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<FileDonePayload>()),
         MirrorFrameType.StreamWindow => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<StreamWindowPayload>()),
         MirrorFrameType.StreamReset => MirrorFrame.CreateJson(decoded.Type, decoded.StreamId, decoded.Flags, decoded.DecodeJsonPayload<StreamResetPayload>()),
         _ => throw new InvalidOperationException($"Unexpected JSON sample frame type: {decoded.Type}"),

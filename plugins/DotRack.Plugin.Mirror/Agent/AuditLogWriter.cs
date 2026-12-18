@@ -63,6 +63,24 @@ public sealed record MirrorAuditEntry
 
     /// <summary>Optional Stage 3 policy denial explanation recorded when execution is blocked by policy.</summary>
     public string? PolicyReason { get; init; }
+
+    /// <summary>Optional Stage 5 action identifier (<c>file_upload</c> or <c>file_download</c>).</summary>
+    public string? Action { get; init; }
+
+    /// <summary>Optional canonical remote file path for file transfer events.</summary>
+    public string? RemotePath { get; init; }
+
+    /// <summary>Optional complete file size in bytes for file transfer events.</summary>
+    public long? BytesTotal { get; init; }
+
+    /// <summary>Optional bytes newly transferred during this session.</summary>
+    public long? BytesTransferred { get; init; }
+
+    /// <summary>Optional resume starting byte offset for file transfer events.</summary>
+    public long? ResumedFrom { get; init; }
+
+    /// <summary>Optional indicator of whether end-to-end encryption was active.</summary>
+    public bool? E2ee { get; init; }
 }
 
 /// <summary>

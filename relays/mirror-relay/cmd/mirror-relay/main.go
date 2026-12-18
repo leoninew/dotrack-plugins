@@ -96,6 +96,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	autoRegister := fs.Bool("auto-register", true, "Auto-register new agents on first connect (TOFU)")
 	maxAgents := fs.Int("max-agents", 0, "Maximum active registered agents (default 128)")
 	maxConcurrentStreams := fs.Int("max-concurrent-streams", 0, "Maximum concurrent exec streams per agent tunnel (default 64)")
+	maxTransferStreams := fs.Int("max-transfer-streams", 0, "Maximum concurrent file transfer streams on relay (default 8)")
 	heartbeatInterval := fs.Duration("heartbeat-interval", 0, "Tunnel heartbeat interval (default 20s)")
 	heartbeatTimeout := fs.Duration("heartbeat-timeout", 0, "Tunnel heartbeat timeout (default 10s)")
 	pairingTTL := fs.Duration("pairing-ttl", 0, "Device pairing ticket TTL (default 120s, max 180s)")
@@ -147,6 +148,12 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 			cfg.MaxAgents = *maxAgents
 		case "max-concurrent-streams":
 			cfg.MaxConcurrentStreams = *maxConcurrentStreams
+		case "max-transfer-streams":
+			if *maxTransferStreams <= 0 {
+				cfg.MaxTransferStreams = -1
+			} else {
+				cfg.MaxTransferStreams = *maxTransferStreams
+			}
 		case "heartbeat-interval":
 			if *heartbeatInterval > 0 {
 				cfg.HeartbeatInterval = *heartbeatInterval
@@ -202,6 +209,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		"publicOrigin", cfg.PublicOrigin,
 		"autoRegister", cfg.AutoRegister,
 		"maxAgents", cfg.MaxAgents,
+		"maxTransferStreams", cfg.MaxTransferStreams,
 		"agentsCount", len(store.List()),
 		"agentsFile", cfg.AgentsFile,
 		"apiTokenConfigured", cfg.APIToken != "",

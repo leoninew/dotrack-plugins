@@ -712,7 +712,27 @@ func (s *TunnelSession) handleFrame(frame v1.Frame) {
 				}
 			}
 
-		case v1.FrameStdoutData, v1.FrameStderrData, v1.FrameExecExit, v1.FrameStreamWindow:
+		case v1.FrameFileReady:
+			if ready, err := v1.DecodeJSONPayload[v1.FileReadyPayload](frame); err == nil && ready.GrantID != "" {
+				st.SetGrantID(ready.GrantID)
+			}
+			if !st.push(StreamMessage{
+				Type:    frame.Type,
+				Flags:   frame.Flags,
+				Payload: frame.Payload,
+			}) {
+				s.removeStream(frame.StreamID)
+				slog.Warn("tunnel stream aborted on inbox overflow", "agentId", s.AgentID, "streamId", frame.StreamID)
+				if resetBytes, err := v1.EncodeJSONFrame(v1.FrameStreamReset, frame.StreamID, v1.FlagFin, v1.StreamResetPayload{
+					Code:   string(v1.CodeStreamOverflow),
+					Reason: "Stream inbox overflow",
+				}); err == nil {
+					_ = s.trySendControl(resetBytes)
+				}
+			}
+
+		case v1.FrameStdoutData, v1.FrameStderrData, v1.FrameExecExit, v1.FrameStreamWindow,
+			v1.FrameFileChunk, v1.FrameFileDone:
 			if !st.push(StreamMessage{
 				Type:    frame.Type,
 				Flags:   frame.Flags,
