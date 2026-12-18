@@ -466,7 +466,7 @@ relay.example.com {
 
 ### 模式 C：多架构 Docker 部署
 
-`relays/dotrack-plugin-mirror-relay/Dockerfile` 基于 `alpine:3.21` 无根用户 `relay`（UID `10001`）运行，默认工作目录 `/var/lib/mirror-relay`，暴露端口 `8443`。
+`relays/dotrack-plugin-mirror-relay/Dockerfile` 基于 `alpine:3.21` 无根用户 `relay`（UID `10001`）运行，默认工作目录 `/var/lib/dotrack-plugin-mirror-relay`，暴露端口 `8443`。
 
 ```bash
 # 构建多架构镜像（构建上下文为 relays/dotrack-plugin-mirror-relay）
@@ -482,7 +482,7 @@ docker run -d \
   --name dotrack-plugin-mirror-relay \
   --restart unless-stopped \
   -p 127.0.0.1:8443:8443 \
-  -v /srv/mirror-relay:/var/lib/mirror-relay \
+  -v /srv/dotrack-plugin-mirror-relay:/var/lib/dotrack-plugin-mirror-relay \
   -e MIRROR_RELAY_TRUSTED_PROXY=true \
   -e MIRROR_RELAY_PUBLIC_ORIGIN=https://relay.example.com \
   -e MIRROR_RELAY_TRUSTED_PROXY_CIDRS=172.16.0.0/12,10.0.0.0/8 \
