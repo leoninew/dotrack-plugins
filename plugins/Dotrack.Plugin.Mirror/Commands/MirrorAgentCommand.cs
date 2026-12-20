@@ -2,6 +2,7 @@ using Dotrack.Abstractions.Commands;
 using Dotrack.Abstractions.Security;
 using Dotrack.Plugin.Mirror.Agent;
 using Dotrack.Plugin.Mirror.Configuration;
+using Dotrack.Plugin.Mirror.ControlPlane;
 using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Policy;
 using Dotrack.Plugin.Mirror.Protocol;
@@ -104,6 +105,9 @@ public sealed class MirrorAgentCommand : CommandBase<MirrorRootCommand>
 
     [Option("--expose", Description = "Explicit tool names to probe on PATH and advertise in agent capabilities (repeatable or comma-separated).")]
     public string[]? ExposeTools { get; set; }
+
+    [Option("--events-json", Description = "Emit single-line NDJSON lifecycle events (schemaVersion: 1) to stderr.")]
+    public bool EventsJson { get; set; }
 
     /// <inheritdoc />
     public override async Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
@@ -240,6 +244,7 @@ public sealed class MirrorAgentCommand : CommandBase<MirrorRootCommand>
             Tags = normalizedTags,
             Policy = mergedPolicy,
             Capabilities = capabilities,
+            EventSink = EventsJson ? new NdjsonMirrorEventSink(context.Output.StandardError) : NullMirrorEventSink.Instance,
         };
 
         return await _agentRunner

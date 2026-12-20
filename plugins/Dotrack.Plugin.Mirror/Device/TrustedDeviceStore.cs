@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
+using Dotrack.Abstractions.Commands;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Security;
 
@@ -492,8 +494,61 @@ public sealed class TrustedDeviceStore
         });
     }
 
+    /// <summary>Regular expression pattern for valid paired host alias values (1-64 chars).</summary>
+    public const string HostAliasPattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$";
+
+    private static readonly Regex HostAliasRegex = new(HostAliasPattern, RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="alias"/> matches <see cref="HostAliasPattern"/>.
+    /// </summary>
+    public static bool IsValidHostAlias(string? alias)
+    {
+        return !string.IsNullOrWhiteSpace(alias) && HostAliasRegex.IsMatch(alias.Trim());
+    }
+
+    /// <summary>
+    /// Validates a host alias or throws <see cref="CommandUsageException"/> (exit code 2).
+    /// </summary>
+    public static string ValidateHostAliasOrThrow(string? alias, string? commandName = null, string? optionName = "--as")
+    {
+        if (!IsValidHostAlias(alias))
+        {
+            throw new CommandUsageException(
+                $"Invalid host alias '{alias}'. Expected 1-64 characters matching {HostAliasPattern}.",
+                commandName,
+                optionName);
+        }
+
+        return alias!.Trim();
+    }
+
+    /// <summary>
+    /// Validates that <paramref name="alias"/> does not collide with any other host's <c>Alias</c> or <c>AgentId</c>.
+    /// </summary>
+    public void EnsureHostAliasAvailable(
+        string dataDirectory,
+        string alias,
+        string? excludeAgentId = null,
+        string? commandName = null,
+        string? optionName = "--as")
+    {
+        var validated = ValidateHostAliasOrThrow(alias, commandName, optionName);
+        var targets = ListPairedTargets(dataDirectory);
+        var conflict = FindAliasConflict(targets, validated, excludeAgentId);
+        if (conflict is not null)
+        {
+            throw new CommandUsageException(
+                $"Host alias '{validated}' conflicts with existing paired host '{conflict.AgentId}'" +
+                (string.IsNullOrWhiteSpace(conflict.Alias) ? "." : $" (alias '{conflict.Alias}')."),
+                commandName,
+                optionName);
+        }
+    }
+
     /// <summary>
     /// Saves or updates a client-side paired target entry in <c>paired-targets.json</c>.
+    /// Preserves existing <c>Alias</c>, <c>Tags</c>, and <c>LastUsedAt</c> on re-pair when omitted in <paramref name="target"/>.
     /// </summary>
     public void SavePairedTarget(string dataDirectory, PairedTargetRecord target)
     {
@@ -503,17 +558,48 @@ public sealed class TrustedDeviceStore
         AtomicJsonFileStore.ExecuteWithFileLock(path, () =>
         {
             var doc = AtomicJsonFileStore.ReadOrDefault<PairedTargetsDocument>(path) ?? new PairedTargetsDocument();
+            var existing = doc.Targets.FirstOrDefault(t => string.Equals(t.AgentId, target.AgentId, StringComparison.Ordinal));
+
+            var mergedAlias = !string.IsNullOrWhiteSpace(target.Alias)
+                ? ValidateHostAliasOrThrow(target.Alias)
+                : existing?.Alias;
+
+            if (!string.IsNullOrWhiteSpace(mergedAlias))
+            {
+                var conflict = FindAliasConflict(doc.Targets, mergedAlias, target.AgentId);
+                if (conflict is not null)
+                {
+                    throw new TrustStoreException(
+                        MirrorErrorCodes.InvalidRequest,
+                        $"Host alias '{mergedAlias}' conflicts with existing paired host '{conflict.AgentId}'.");
+                }
+            }
+
+            var mergedTags = target.Tags is not null
+                ? NormalizeTags(target.Tags)
+                : existing?.Tags;
+            var mergedLastUsedAt = !string.IsNullOrWhiteSpace(target.LastUsedAt)
+                ? target.LastUsedAt
+                : existing?.LastUsedAt;
+
+            var toSave = target with
+            {
+                Alias = mergedAlias,
+                Tags = mergedTags,
+                LastUsedAt = mergedLastUsedAt,
+            };
+
             var list = doc.Targets
                 .Where(t => !string.Equals(t.AgentId, target.AgentId, StringComparison.Ordinal))
                 .ToList();
-            list.Add(target);
+            list.Add(toSave);
             AtomicJsonFileStore.WriteAtomic(path, new PairedTargetsDocument { Targets = list });
             return true;
         });
     }
 
     /// <summary>
-    /// Attempts to look up a paired target record by <paramref name="agentId"/> in <c>paired-targets.json</c>.
+    /// Attempts to look up a paired target record by exact <paramref name="agentId"/> in <c>paired-targets.json</c>.
     /// </summary>
     public PairedTargetRecord? TryGetPairedTarget(string dataDirectory, string agentId)
     {
@@ -524,6 +610,126 @@ public sealed class TrustedDeviceStore
 
         var doc = AtomicJsonFileStore.ReadOrDefault<PairedTargetsDocument>(GetPairedTargetsPath(dataDirectory));
         return doc?.Targets.FirstOrDefault(t => string.Equals(t.AgentId, agentId.Trim(), StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Resolves a paired target record by local <c>Alias</c> or <c>AgentId</c> (alias takes priority, then agentId).
+    /// </summary>
+    public PairedTargetRecord? ResolvePairedTarget(string dataDirectory, string? selector)
+    {
+        if (string.IsNullOrWhiteSpace(selector) || string.IsNullOrWhiteSpace(dataDirectory))
+        {
+            return null;
+        }
+
+        var doc = AtomicJsonFileStore.ReadOrDefault<PairedTargetsDocument>(GetPairedTargetsPath(dataDirectory));
+        if (doc?.Targets is null || doc.Targets.Count == 0)
+        {
+            return null;
+        }
+
+        return FindTargetBySelector(doc.Targets, selector.Trim());
+    }
+
+    /// <summary>
+    /// Renames or clears the local alias of a paired host matched by <paramref name="selector"/> (alias or agentId).
+    /// </summary>
+    public PairedTargetRecord UpdateHostAlias(string dataDirectory, string selector, string? newAlias)
+    {
+        if (string.IsNullOrWhiteSpace(selector))
+        {
+            throw new TrustStoreException(MirrorErrorCodes.InvalidRequest, "Host selector is required.");
+        }
+
+        string? validatedAlias = null;
+        if (!string.IsNullOrWhiteSpace(newAlias))
+        {
+            validatedAlias = ValidateHostAliasOrThrow(newAlias, "mirror hosts rename", "newAlias");
+        }
+
+        var path = GetPairedTargetsPath(dataDirectory);
+        var trimmedSelector = selector.Trim();
+
+        return AtomicJsonFileStore.ExecuteWithFileLock(path, () =>
+        {
+            var doc = AtomicJsonFileStore.ReadOrDefault<PairedTargetsDocument>(path) ?? new PairedTargetsDocument();
+            var matched = FindTargetBySelector(doc.Targets, trimmedSelector);
+            if (matched is null)
+            {
+                throw new TrustStoreException(
+                    MirrorErrorCodes.DeviceNotTrusted,
+                    $"No paired host found matching '{trimmedSelector}'.");
+            }
+
+            if (validatedAlias is not null)
+            {
+                var conflict = FindAliasConflict(doc.Targets, validatedAlias, matched.AgentId);
+                if (conflict is not null)
+                {
+                    throw new TrustStoreException(
+                        MirrorErrorCodes.InvalidRequest,
+                        $"Host alias '{validatedAlias}' conflicts with existing paired host '{conflict.AgentId}'.");
+                }
+            }
+
+            var updated = matched with { Alias = validatedAlias };
+            var list = doc.Targets
+                .Select(t => string.Equals(t.AgentId, matched.AgentId, StringComparison.Ordinal) ? updated : t)
+                .ToList();
+            AtomicJsonFileStore.WriteAtomic(path, new PairedTargetsDocument { Targets = list });
+            return updated;
+        });
+    }
+
+    /// <summary>
+    /// Updates <c>lastUsedAt</c> for a paired host in <c>paired-targets.json</c> (best-effort; returns <see langword="false"/> if not found).
+    /// </summary>
+    public bool TouchHostLastUsed(string dataDirectory, string agentId, DateTimeOffset? now = null)
+    {
+        if (string.IsNullOrWhiteSpace(dataDirectory) || string.IsNullOrWhiteSpace(agentId))
+        {
+            return false;
+        }
+
+        var path = GetPairedTargetsPath(dataDirectory);
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        var trimmed = agentId.Trim();
+        var stamp = (now ?? DateTimeOffset.UtcNow).ToString("O");
+
+        return AtomicJsonFileStore.ExecuteWithFileLock(path, () =>
+        {
+            var doc = AtomicJsonFileStore.ReadOrDefault<PairedTargetsDocument>(path);
+            if (doc?.Targets is null || doc.Targets.Count == 0)
+            {
+                return false;
+            }
+
+            var updated = false;
+            var list = new List<PairedTargetRecord>(doc.Targets.Count);
+            foreach (var item in doc.Targets)
+            {
+                if (string.Equals(item.AgentId, trimmed, StringComparison.Ordinal))
+                {
+                    list.Add(item with { LastUsedAt = stamp });
+                    updated = true;
+                }
+                else
+                {
+                    list.Add(item);
+                }
+            }
+
+            if (updated)
+            {
+                AtomicJsonFileStore.WriteAtomic(path, new PairedTargetsDocument { Targets = list });
+            }
+
+            return updated;
+        });
     }
 
     /// <summary>
@@ -545,32 +751,135 @@ public sealed class TrustedDeviceStore
     /// </summary>
     public bool RemovePairedTarget(string dataDirectory, string agentId)
     {
-        if (string.IsNullOrWhiteSpace(agentId))
+        return RemovePairedTargetBySelector(dataDirectory, agentId) is not null;
+    }
+
+    /// <summary>
+    /// Removes a paired target record matched by <c>Alias</c> or <c>AgentId</c> from <c>paired-targets.json</c>,
+    /// returning the removed record or <see langword="null"/> when no host matched.
+    /// </summary>
+    public PairedTargetRecord? RemovePairedTargetBySelector(string dataDirectory, string selector)
+    {
+        if (string.IsNullOrWhiteSpace(selector) || string.IsNullOrWhiteSpace(dataDirectory))
         {
-            return false;
+            return null;
         }
 
         var path = GetPairedTargetsPath(dataDirectory);
         if (!File.Exists(path))
         {
-            return false;
+            return null;
         }
 
-        return AtomicJsonFileStore.ExecuteWithFileLock(path, () =>
+        var trimmed = selector.Trim();
+        return AtomicJsonFileStore.ExecuteWithFileLock<PairedTargetRecord?>(path, () =>
         {
             var doc = AtomicJsonFileStore.ReadOrDefault<PairedTargetsDocument>(path) ?? new PairedTargetsDocument();
-            var filtered = doc.Targets
-                .Where(t => !string.Equals(t.AgentId, agentId.Trim(), StringComparison.Ordinal))
-                .ToList();
-
-            if (filtered.Count == doc.Targets.Count)
+            var matched = FindTargetBySelector(doc.Targets, trimmed);
+            if (matched is null)
             {
-                return false;
+                return null;
             }
 
+            var filtered = doc.Targets
+                .Where(t => !string.Equals(t.AgentId, matched.AgentId, StringComparison.Ordinal))
+                .ToList();
+
             AtomicJsonFileStore.WriteAtomic(path, new PairedTargetsDocument { Targets = filtered });
-            return true;
+            return matched;
         });
+    }
+
+    private static PairedTargetRecord? FindTargetBySelector(IReadOnlyList<PairedTargetRecord> targets, string selector)
+    {
+        foreach (var item in targets)
+        {
+            if (!string.IsNullOrWhiteSpace(item.Alias) &&
+                string.Equals(item.Alias, selector, StringComparison.Ordinal))
+            {
+                return item;
+            }
+        }
+
+        foreach (var item in targets)
+        {
+            if (!string.IsNullOrWhiteSpace(item.Alias) &&
+                string.Equals(item.Alias, selector, StringComparison.OrdinalIgnoreCase))
+            {
+                return item;
+            }
+        }
+
+        foreach (var item in targets)
+        {
+            if (string.Equals(item.AgentId, selector, StringComparison.Ordinal))
+            {
+                return item;
+            }
+        }
+
+        foreach (var item in targets)
+        {
+            if (string.Equals(item.AgentId, selector, StringComparison.OrdinalIgnoreCase))
+            {
+                return item;
+            }
+        }
+
+        return null;
+    }
+
+    private static PairedTargetRecord? FindAliasConflict(
+        IReadOnlyList<PairedTargetRecord> targets,
+        string candidateAlias,
+        string? excludeAgentId)
+    {
+        foreach (var item in targets)
+        {
+            if (!string.IsNullOrWhiteSpace(excludeAgentId) &&
+                string.Equals(item.AgentId, excludeAgentId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if ((!string.IsNullOrWhiteSpace(item.Alias) &&
+                 string.Equals(item.Alias, candidateAlias, StringComparison.OrdinalIgnoreCase)) ||
+                string.Equals(item.AgentId, candidateAlias, StringComparison.OrdinalIgnoreCase))
+            {
+                return item;
+            }
+        }
+
+        return null;
+    }
+
+    private static IReadOnlyList<string>? NormalizeTags(IReadOnlyList<string>? tags)
+    {
+        if (tags is null || tags.Count == 0)
+        {
+            return null;
+        }
+
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var tag in tags)
+        {
+            if (string.IsNullOrWhiteSpace(tag))
+            {
+                continue;
+            }
+
+            foreach (var part in tag.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var trimmed = part.Trim();
+                if (!string.IsNullOrEmpty(trimmed) && seen.Add(trimmed))
+                {
+                    result.Add(trimmed);
+                }
+            }
+        }
+
+        return result.Count == 0 ? null : result;
     }
 
     private static void AppendDecision(string decisionsPath, PairDecisionRecord decision)

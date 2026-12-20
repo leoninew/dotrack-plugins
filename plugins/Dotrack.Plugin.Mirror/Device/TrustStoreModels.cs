@@ -161,6 +161,15 @@ public sealed record PairedTargetRecord
 
     /// <summary>UTC RFC3339 timestamp when pairing completed.</summary>
     public string PairedAt { get; init; } = string.Empty;
+
+    /// <summary>Optional human-friendly local alias for multi-host routing (unique across aliases and agent IDs).</summary>
+    public string? Alias { get; init; }
+
+    /// <summary>Optional local classification tags attached to this paired host.</summary>
+    public IReadOnlyList<string>? Tags { get; init; }
+
+    /// <summary>Optional UTC RFC3339 timestamp when this paired host was last used by a client command.</summary>
+    public string? LastUsedAt { get; init; }
 }
 
 /// <summary>

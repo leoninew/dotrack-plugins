@@ -1,0 +1,62 @@
+{
+  "protocolVersion": 1,
+  "constants": {
+    "prefix": "dmj1_",
+    "version": 1,
+    "maxTokenLength": 1024,
+    "upDefaultJoinCodeTtlSeconds": 900
+  },
+  "validTokens": [
+    {
+      "name": "public_relay_with_fingerprint",
+      "token": "dmj1_eyJ2IjoxLCJyIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLmNvbSIsImEiOiJ3aW4tZGVtby0wMSIsImMiOiJGS0dELVQ5N1YiLCJmIjoiMDEyMzQ1Njc4OWFiY2RlZiJ9",
+      "payload": {
+        "v": 1,
+        "r": "https://relay.example.com",
+        "a": "win-demo-01",
+        "c": "FKGD-T97V",
+        "f": "0123456789abcdef"
+      }
+    },
+    {
+      "name": "local_http_without_fingerprint",
+      "token": "dmj1_eyJ2IjoxLCJyIjoiaHR0cDovLzEyNy4wLjAuMToxODA4MCIsImEiOiJsaW51eC1idWlsZC0wMSIsImMiOiIyMzQ1LTY3ODkifQ",
+      "payload": {
+        "v": 1,
+        "r": "http://127.0.0.1:18080",
+        "a": "linux-build-01",
+        "c": "2345-6789"
+      }
+    }
+  ],
+  "invalidTokens": [
+    {
+      "name": "empty",
+      "token": ""
+    },
+    {
+      "name": "wrong_prefix",
+      "token": "dmj2_eyJ2IjoxLCJyIjoiaHR0cDovLzEyNy4wLjAuMToxODA4MCIsImEiOiJub2RlLTEiLCJjIjoiMjM0NS02Nzg5In0"
+    },
+    {
+      "name": "invalid_base64url",
+      "token": "dmj1_!!!not-base64!!!"
+    },
+    {
+      "name": "unsupported_version",
+      "token": "dmj1_eyJ2IjoyLCJyIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLmNvbSIsImEiOiJub2RlLTEiLCJjIjoiRktHRC1UOTdWIn0"
+    },
+    {
+      "name": "unsupported_scheme",
+      "token": "dmj1_eyJ2IjoxLCJyIjoiZnRwOi8vcmVsYXkuZXhhbXBsZS5jb20iLCJhIjoibm9kZS0xIiwiYyI6IkZLR0QtVDk3ViJ9"
+    },
+    {
+      "name": "invalid_join_code_alphabet",
+      "token": "dmj1_eyJ2IjoxLCJyIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLmNvbSIsImEiOiJub2RlLTEiLCJjIjoiT09PTy1JSUlJIn0"
+    },
+    {
+      "name": "invalid_fingerprint_format",
+      "token": "dmj1_eyJ2IjoxLCJyIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLmNvbSIsImEiOiJub2RlLTEiLCJjIjoiRktHRC1UOTdWIiwiZiI6Im5vdC1oZXgifQ"
+    }
+  ]
+}

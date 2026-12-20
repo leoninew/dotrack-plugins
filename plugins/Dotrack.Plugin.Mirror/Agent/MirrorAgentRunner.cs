@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Net.WebSockets;
 using Dotrack.Abstractions.Commands;
 using Dotrack.Plugin.Mirror.Configuration;
+using Dotrack.Plugin.Mirror.ControlPlane;
 using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Policy;
 using Dotrack.Plugin.Mirror.Protocol;
@@ -76,6 +78,18 @@ public sealed record AgentRunnerOptions
 
     /// <summary>Optional pre-computed Stage 3 capabilities advertised in <c>AUTH_HELLO</c>.</summary>
     public AgentCapabilitiesPayload? Capabilities { get; init; }
+
+    /// <summary>Optional structured lifecycle event sink (for example, <see cref="NdjsonMirrorEventSink"/> for <c>--events-json</c>).</summary>
+    public IMirrorEventSink? EventSink { get; init; }
+
+    /// <summary>Optional runtime state store override for <c>runtime-state.json</c>.</summary>
+    public AgentRuntimeStateStore? RuntimeStateStore { get; init; }
+
+    /// <summary>Optional control command store override for <c>control-commands.json</c>.</summary>
+    public AgentControlCommandStore? ControlCommandStore { get; init; }
+
+    /// <summary>Optional process ID override recorded in <c>runtime-state.json</c> (defaults to <c>Environment.ProcessId</c>).</summary>
+    public int? ProcessIdOverride { get; init; }
 }
 
 /// <summary>
@@ -88,6 +102,8 @@ public sealed class MirrorAgentRunner
     private readonly TrustedDeviceStore _trustStore;
     private readonly JoinCodeStore _joinCodeStore;
     private readonly ToolCapabilityProber _capabilityProber;
+    private readonly AgentRuntimeStateStore _runtimeStateStore;
+    private readonly AgentControlCommandStore _controlCommandStore;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly Func<double> _nextJitterSample;
 
@@ -100,13 +116,17 @@ public sealed class MirrorAgentRunner
         Func<double>? nextJitterSample = null,
         TrustedDeviceStore? trustStore = null,
         ToolCapabilityProber? capabilityProber = null,
-        JoinCodeStore? joinCodeStore = null)
+        JoinCodeStore? joinCodeStore = null,
+        AgentRuntimeStateStore? runtimeStateStore = null,
+        AgentControlCommandStore? controlCommandStore = null)
     {
         ArgumentNullException.ThrowIfNull(connector);
         _connector = connector;
         _trustStore = trustStore ?? new TrustedDeviceStore();
         _joinCodeStore = joinCodeStore ?? new JoinCodeStore();
         _capabilityProber = capabilityProber ?? new ToolCapabilityProber();
+        _runtimeStateStore = runtimeStateStore ?? new AgentRuntimeStateStore();
+        _controlCommandStore = controlCommandStore ?? new AgentControlCommandStore();
         _delayAsync = delayAsync ?? (static (delay, ct) => Task.Delay(delay, ct));
         _nextJitterSample = nextJitterSample ?? (static () => Random.Shared.NextDouble());
     }
@@ -154,72 +174,198 @@ public sealed class MirrorAgentRunner
         var effectivePolicy = options.Policy ?? AgentPolicyConfig.Unrestricted;
         var policyEvaluator = new AgentPolicyEvaluator(effectivePolicy);
         var capabilities = options.Capabilities ?? _capabilityProber.BuildCapabilities(effectivePolicy);
+        var eventSink = options.EventSink ?? NullMirrorEventSink.Instance;
+        var runtimeStateStore = options.RuntimeStateStore ?? _runtimeStateStore;
+        var controlCommandStore = options.ControlCommandStore ?? _controlCommandStore;
+        var pid = options.ProcessIdOverride ?? Environment.ProcessId;
+        var startedAtIso = DateTimeOffset.UtcNow.ToString("O");
+        var normalizedRelayUrl = options.RelayBaseUri.ToString().TrimEnd('/');
+
         // Detached job manager lives outside the reconnect loop so detached jobs survive tunnel disconnects.
         await using var jobManager = new DetachedJobManager(options.DataDirectory, options.AgentId);
 
-        var attempt = 0;
+        using var operatorStopCts = new CancellationTokenSource();
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operatorStopCts.Token);
+        var runToken = linkedCts.Token;
 
-        while (!cancellationToken.IsCancellationRequested)
+        void PersistRuntimeState(
+            string state,
+            long generation,
+            string? connectedAt,
+            IReadOnlyList<ActiveSessionSnapshot> sessions)
         {
-            SessionOutcome outcome;
-            try
+            if (string.IsNullOrWhiteSpace(options.DataDirectory))
             {
-                outcome = await RunSingleSessionAsync(
-                    tunnelUri,
-                    options,
-                    os,
-                    arch,
-                    capabilities,
-                    policyEvaluator,
-                    jobManager,
-                    auditWriter,
-                    deviceAuthService,
-                    stderrWriter,
-                    cancellationToken).ConfigureAwait(false);
+                return;
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                return ExitCodes.Cancelled;
-            }
-            catch (Exception ex) when (ex is WebSocketException or MirrorProtocolException or IOException or OperationCanceledException)
-            {
-                stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Tunnel connection error: {ex.Message}");
-                stderrWriter.Flush();
-                outcome = SessionOutcome.Disconnected;
-            }
-
-            if (outcome == SessionOutcome.AuthRejected)
-            {
-                return MirrorProtocolConstants.ExitCodeTransportError;
-            }
-
-            if (outcome == SessionOutcome.Cancelled || cancellationToken.IsCancellationRequested)
-            {
-                return ExitCodes.Cancelled;
-            }
-
-            if (outcome == SessionOutcome.ConnectedThenDisconnected)
-            {
-                attempt = 0;
-            }
-
-            var delay = ComputeReconnectDelay(attempt, options.ReconnectMinMs, options.ReconnectMaxMs, _nextJitterSample());
-            attempt++;
-
-            stderrWriter.WriteLine($"[mirror:reconnect] Reconnecting to {tunnelUri} in {(int)delay.TotalMilliseconds}ms (attempt {attempt})...");
-            stderrWriter.Flush();
 
             try
             {
-                await _delayAsync(delay, cancellationToken).ConfigureAwait(false);
+                runtimeStateStore.Write(options.DataDirectory, new AgentRuntimeState
+                {
+                    SchemaVersion = ControlPlaneSchema.CurrentVersion,
+                    Pid = pid,
+                    AgentId = options.AgentId,
+                    AgentDeviceId = options.AgentDeviceId,
+                    AgentFingerprint = options.AgentFingerprint,
+                    RelayUrl = normalizedRelayUrl,
+                    WorkDir = options.WorkDir,
+                    State = state,
+                    Generation = generation,
+                    StartedAt = startedAtIso,
+                    ConnectedAt = connectedAt,
+                    ActiveSessions = sessions,
+                });
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch
             {
-                return ExitCodes.Cancelled;
+                // Best-effort runtime state snapshot; never crash tunnel loop on transient file contention.
             }
         }
 
-        return ExitCodes.Cancelled;
+        eventSink.Emit(new MirrorLifecycleEvent
+        {
+            Event = "agent_starting",
+            AgentId = options.AgentId,
+            RelayUrl = normalizedRelayUrl,
+        });
+        PersistRuntimeState("starting", generation: 0, connectedAt: null, []);
+
+        var attempt = 0;
+        long lastGeneration = 0;
+        var stopReason = "stopped";
+
+        try
+        {
+            while (!runToken.IsCancellationRequested)
+            {
+                PersistRuntimeState("connecting", lastGeneration, connectedAt: null, []);
+
+                SessionOutcome outcome;
+                try
+                {
+                    outcome = await RunSingleSessionAsync(
+                        tunnelUri,
+                        options,
+                        os,
+                        arch,
+                        capabilities,
+                        policyEvaluator,
+                        jobManager,
+                        auditWriter,
+                        deviceAuthService,
+                        eventSink,
+                        controlCommandStore,
+                        operatorStopCts,
+                        (state, gen, connAt, sessions) =>
+                        {
+                            lastGeneration = gen;
+                            PersistRuntimeState(state, gen, connAt, sessions);
+                        },
+                        stderrWriter,
+                        runToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (operatorStopCts.IsCancellationRequested)
+                {
+                    stopReason = "operator_stop";
+                    return ExitCodes.Success;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    stopReason = "cancelled";
+                    return ExitCodes.Cancelled;
+                }
+                catch (Exception ex) when (ex is WebSocketException or MirrorProtocolException or IOException or OperationCanceledException)
+                {
+                    stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Tunnel connection error: {ex.Message}");
+                    stderrWriter.Flush();
+                    eventSink.Emit(new MirrorLifecycleEvent
+                    {
+                        Event = "tunnel_disconnected",
+                        AgentId = options.AgentId,
+                        Generation = lastGeneration,
+                        RelayUrl = normalizedRelayUrl,
+                        Reason = ex.Message,
+                    });
+                    outcome = SessionOutcome.Disconnected;
+                }
+
+                if (outcome == SessionOutcome.AuthRejected)
+                {
+                    stopReason = MirrorErrorCodes.AuthFailed;
+                    return MirrorProtocolConstants.ExitCodeTransportError;
+                }
+
+                if (outcome == SessionOutcome.StoppedByOperator || operatorStopCts.IsCancellationRequested)
+                {
+                    stopReason = "operator_stop";
+                    return ExitCodes.Success;
+                }
+
+                if (outcome == SessionOutcome.Cancelled || cancellationToken.IsCancellationRequested)
+                {
+                    stopReason = "cancelled";
+                    return ExitCodes.Cancelled;
+                }
+
+                if (outcome == SessionOutcome.ConnectedThenDisconnected)
+                {
+                    attempt = 0;
+                }
+
+                var delay = ComputeReconnectDelay(attempt, options.ReconnectMinMs, options.ReconnectMaxMs, _nextJitterSample());
+                attempt++;
+
+                PersistRuntimeState("reconnecting", lastGeneration, connectedAt: null, []);
+                eventSink.Emit(new MirrorLifecycleEvent
+                {
+                    Event = "tunnel_reconnecting",
+                    AgentId = options.AgentId,
+                    Generation = lastGeneration,
+                    RelayUrl = normalizedRelayUrl,
+                    Reason = $"attempt={attempt},delayMs={(int)delay.TotalMilliseconds}",
+                });
+
+                stderrWriter.WriteLine($"[mirror:reconnect] Reconnecting to {tunnelUri} in {(int)delay.TotalMilliseconds}ms (attempt {attempt})...");
+                stderrWriter.Flush();
+
+                try
+                {
+                    await _delayAsync(delay, runToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (operatorStopCts.IsCancellationRequested)
+                {
+                    stopReason = "operator_stop";
+                    return ExitCodes.Success;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    stopReason = "cancelled";
+                    return ExitCodes.Cancelled;
+                }
+            }
+
+            if (operatorStopCts.IsCancellationRequested)
+            {
+                stopReason = "operator_stop";
+                return ExitCodes.Success;
+            }
+
+            stopReason = "cancelled";
+            return ExitCodes.Cancelled;
+        }
+        finally
+        {
+            PersistRuntimeState("stopped", lastGeneration, connectedAt: null, []);
+            eventSink.Emit(new MirrorLifecycleEvent
+            {
+                Event = "agent_stopped",
+                AgentId = options.AgentId,
+                Generation = lastGeneration,
+                RelayUrl = normalizedRelayUrl,
+                Reason = stopReason,
+            });
+        }
     }
 
     private async Task<SessionOutcome> RunSingleSessionAsync(
@@ -232,6 +378,10 @@ public sealed class MirrorAgentRunner
         DetachedJobManager jobManager,
         AuditLogWriter auditWriter,
         DeviceAuthService deviceAuthService,
+        IMirrorEventSink eventSink,
+        AgentControlCommandStore controlCommandStore,
+        CancellationTokenSource operatorStopCts,
+        Action<string, long, string?, IReadOnlyList<ActiveSessionSnapshot>> persistRuntimeState,
         TextWriter stderrWriter,
         CancellationToken cancellationToken)
     {
@@ -351,12 +501,44 @@ public sealed class MirrorAgentRunner
         var writeTimeout = TimeSpan.FromSeconds(
             authOk.HeartbeatTimeoutSec > 0 ? authOk.HeartbeatTimeoutSec : MirrorProtocolConstants.HeartbeatTimeoutSeconds);
 
+        var connectedAtIso = DateTimeOffset.UtcNow.ToString("O");
+        var normalizedRelayUrl = options.RelayBaseUri.ToString().TrimEnd('/');
+
         stderrWriter.WriteLine(
-            $"[mirror:connected] agentId={options.AgentId} deviceId={options.AgentDeviceId} fingerprint={options.AgentFingerprint} generation={authOk.Generation} relay={options.RelayBaseUri.ToString().TrimEnd('/')} workdir={options.WorkDir}");
+            $"[mirror:connected] agentId={options.AgentId} deviceId={options.AgentDeviceId} fingerprint={options.AgentFingerprint} generation={authOk.Generation} relay={normalizedRelayUrl} workdir={options.WorkDir}");
         stderrWriter.Flush();
+
+        eventSink.Emit(new MirrorLifecycleEvent
+        {
+            Event = "tunnel_connected",
+            AgentId = options.AgentId,
+            Generation = authOk.Generation,
+            RelayUrl = normalizedRelayUrl,
+        });
 
         using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         await using var sender = new PrioritizedFrameSender(channel, writeTimeout, cancellationToken: sessionCts.Token);
+
+        RemoteProcessExecutor? executorRef = null;
+        AgentFileTransferHandler? fileTransferHandlerRef = null;
+
+        IReadOnlyList<ActiveSessionSnapshot> CollectActiveSessions()
+        {
+            var combined = new List<ActiveSessionSnapshot>();
+            if (executorRef is not null)
+            {
+                combined.AddRange(executorRef.GetActiveSessionSnapshots());
+            }
+
+            if (fileTransferHandlerRef is not null)
+            {
+                combined.AddRange(fileTransferHandlerRef.GetActiveSessionSnapshots());
+            }
+
+            combined.Sort(static (a, b) => a.StreamId.CompareTo(b.StreamId));
+            return combined;
+        }
+
         var executionOptions = new AgentExecutionOptions
         {
             AgentId = options.AgentId,
@@ -378,6 +560,36 @@ public sealed class MirrorAgentRunner
             MaxChunkBytes = maxChunkBytes,
             SignalGracePeriod = options.SignalGracePeriod,
             AuditWriter = auditWriter,
+            OnSessionStarted = snapshot =>
+            {
+                eventSink.Emit(new MirrorLifecycleEvent
+                {
+                    Event = "session_started",
+                    AgentId = options.AgentId,
+                    Generation = authOk.Generation,
+                    StreamId = snapshot.StreamId,
+                    Kind = snapshot.Kind,
+                    ClientDeviceId = snapshot.ClientDeviceId,
+                    GrantId = snapshot.GrantId,
+                    Summary = snapshot.Summary,
+                });
+                persistRuntimeState("connected", authOk.Generation, connectedAtIso, CollectActiveSessions());
+            },
+            OnSessionEnded = snapshot =>
+            {
+                eventSink.Emit(new MirrorLifecycleEvent
+                {
+                    Event = "session_ended",
+                    AgentId = options.AgentId,
+                    Generation = authOk.Generation,
+                    StreamId = snapshot.StreamId,
+                    Kind = snapshot.Kind,
+                    ClientDeviceId = snapshot.ClientDeviceId,
+                    GrantId = snapshot.GrantId,
+                    Summary = snapshot.Summary,
+                });
+                persistRuntimeState("connected", authOk.Generation, connectedAtIso, CollectActiveSessions());
+            },
         };
 
         await using var executor = new RemoteProcessExecutor(executionOptions, sender, stderrWriter);
@@ -386,14 +598,25 @@ public sealed class MirrorAgentRunner
             sender,
             executor.AuthorizeCredentials,
             stderrWriter);
+        executorRef = executor;
+        fileTransferHandlerRef = fileTransferHandler;
 
-        // Background control poll loop (~150ms) flushing operator pairing decisions and revocations.
+        persistRuntimeState("connected", authOk.Generation, connectedAtIso, []);
+
+        // Background control poll loop (~150ms) flushing operator pairing decisions, revocations,
+        // local ControlPlane commands, and periodic runtime-state heartbeats.
         var controlPollTask = Task.Run(() => RunControlPollLoopAsync(
             options,
+            authOk.Generation,
+            connectedAtIso,
             sender,
             executor,
             fileTransferHandler,
             deviceAuthService,
+            controlCommandStore,
+            eventSink,
+            operatorStopCts,
+            () => persistRuntimeState("connected", authOk.Generation, connectedAtIso, CollectActiveSessions()),
             stderrWriter,
             sessionCts.Token));
 
@@ -424,8 +647,15 @@ public sealed class MirrorAgentRunner
                     break;
                 }
 
-                DispatchIncomingFrame(incoming.Value, sender, executor, fileTransferHandler, deviceAuthService, jobManager, stderrWriter, sessionCts.Token);
+                DispatchIncomingFrame(incoming.Value, sender, executor, fileTransferHandler, deviceAuthService, jobManager, eventSink, options.AgentId, authOk.Generation, stderrWriter, sessionCts.Token);
             }
+        }
+        catch (OperationCanceledException) when (operatorStopCts.IsCancellationRequested)
+        {
+            await executor.AbortAllStreamsAsync().ConfigureAwait(false);
+            await fileTransferHandler.AbortAllAsync().ConfigureAwait(false);
+            await channel.CloseGracefullyAsync(WebSocketCloseStatus.NormalClosure, "agent stopping by operator", CancellationToken.None).ConfigureAwait(false);
+            return SessionOutcome.StoppedByOperator;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -455,6 +685,11 @@ public sealed class MirrorAgentRunner
             }
         }
 
+        if (operatorStopCts.IsCancellationRequested)
+        {
+            return SessionOutcome.StoppedByOperator;
+        }
+
         if (cancellationToken.IsCancellationRequested)
         {
             return SessionOutcome.Cancelled;
@@ -465,20 +700,37 @@ public sealed class MirrorAgentRunner
             : string.Empty;
         stderrWriter.WriteLine($"[mirror:disconnected] Tunnel closed{closeInfo}.");
         stderrWriter.Flush();
+        eventSink.Emit(new MirrorLifecycleEvent
+        {
+            Event = "tunnel_disconnected",
+            AgentId = options.AgentId,
+            Generation = authOk.Generation,
+            RelayUrl = normalizedRelayUrl,
+            Reason = string.IsNullOrEmpty(closeInfo) ? "tunnel_closed" : closeInfo.Trim(),
+        });
         return SessionOutcome.ConnectedThenDisconnected;
     }
 
     private async Task RunControlPollLoopAsync(
         AgentRunnerOptions options,
+        long generation,
+        string connectedAtIso,
         PrioritizedFrameSender sender,
         RemoteProcessExecutor executor,
         AgentFileTransferHandler fileTransferHandler,
         DeviceAuthService deviceAuthService,
+        AgentControlCommandStore controlCommandStore,
+        IMirrorEventSink eventSink,
+        CancellationTokenSource operatorStopCts,
+        Action refreshRuntimeState,
         TextWriter stderrWriter,
         CancellationToken cancellationToken)
     {
+        _ = connectedAtIso;
         var dataDirectory = options.DataDirectory;
         var effectiveInterval = options.ControlPollInterval > TimeSpan.Zero ? options.ControlPollInterval : TimeSpan.FromMilliseconds(150);
+        var lastHeartbeatTimestamp = Stopwatch.GetTimestamp();
+        var heartbeatRefreshInterval = TimeSpan.FromSeconds(5);
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -503,6 +755,15 @@ public sealed class MirrorAgentRunner
                             AgentFingerprint = decision.Approved ? options.AgentFingerprint : null,
                         });
                     sender.TryEnqueueControl(frame);
+                    eventSink.Emit(new MirrorLifecycleEvent
+                    {
+                        Event = decision.Approved ? "device_approved" : "device_rejected",
+                        AgentId = options.AgentId,
+                        Generation = generation,
+                        ClientDeviceId = decision.ClientDeviceId,
+                        GrantId = decision.GrantId,
+                        Reason = decision.Reason,
+                    });
                 }
 
                 var revocations = _trustStore.DrainPendingRevocations(dataDirectory);
@@ -529,9 +790,105 @@ public sealed class MirrorAgentRunner
                         });
                     sender.TryEnqueueControl(revokedFrame);
 
+                    eventSink.Emit(new MirrorLifecycleEvent
+                    {
+                        Event = "device_revoked",
+                        AgentId = options.AgentId,
+                        Generation = generation,
+                        ClientDeviceId = revocation.ClientDeviceId,
+                        GrantId = revocation.GrantId,
+                        Summary = $"abortedStreams={aborted}",
+                    });
+
                     stderrWriter.WriteLine(
                         $"[mirror:revoked] Revoked grant '{revocation.GrantId}' (device={revocation.ClientDeviceId ?? "unknown"}, localAbortedStreams={aborted}).");
                     stderrWriter.Flush();
+                }
+
+                var controlCommands = controlCommandStore.Drain(dataDirectory);
+                foreach (var cmd in controlCommands)
+                {
+                    switch (cmd.Action?.Trim().ToLowerInvariant())
+                    {
+                        case ControlPlaneSchema.ActionDisconnectSession when cmd.StreamId is { } targetStreamId && targetStreamId > 0:
+                            var abortedExec = executor.TryAbortStream(
+                                targetStreamId,
+                                MirrorErrorCodes.TransferAborted,
+                                "Disconnected by operator.");
+                            var abortedFile = !abortedExec && fileTransferHandler.TryAbortStream(
+                                targetStreamId,
+                                MirrorErrorCodes.TransferAborted,
+                                "Disconnected by operator.");
+                            eventSink.Emit(new MirrorLifecycleEvent
+                            {
+                                Event = "control_command_applied",
+                                AgentId = options.AgentId,
+                                Generation = generation,
+                                StreamId = targetStreamId,
+                                Reason = ControlPlaneSchema.ActionDisconnectSession,
+                                Summary = (abortedExec || abortedFile) ? "aborted=1" : "aborted=0",
+                            });
+                            stderrWriter.WriteLine(
+                                $"[mirror:control] Applied disconnect_session stream={targetStreamId} (matched={(abortedExec || abortedFile).ToString().ToLowerInvariant()}).");
+                            stderrWriter.Flush();
+                            refreshRuntimeState();
+                            break;
+
+                        case ControlPlaneSchema.ActionDisconnectDevice when !string.IsNullOrWhiteSpace(cmd.DeviceOrGrantId):
+                            var selector = cmd.DeviceOrGrantId.Trim();
+                            var disconnectCode = cmd.Revoke ? MirrorErrorCodes.DeviceRevoked : MirrorErrorCodes.TransferAborted;
+                            var disconnectReason = cmd.Revoke
+                                ? "Device authorization has been revoked."
+                                : "Disconnected by operator.";
+                            if (cmd.Revoke)
+                            {
+                                deviceAuthService.InvalidateGrant(selector, selector);
+                            }
+
+                            var totalAborted = executor.AbortStreamsByDeviceOrGrant(selector, disconnectCode, disconnectReason) +
+                                fileTransferHandler.AbortStreamsByDeviceOrGrant(selector, disconnectCode, disconnectReason);
+                            eventSink.Emit(new MirrorLifecycleEvent
+                            {
+                                Event = "control_command_applied",
+                                AgentId = options.AgentId,
+                                Generation = generation,
+                                ClientDeviceId = selector,
+                                Reason = ControlPlaneSchema.ActionDisconnectDevice,
+                                Summary = $"revoke={cmd.Revoke.ToString().ToLowerInvariant()},aborted={totalAborted}",
+                            });
+                            stderrWriter.WriteLine(
+                                $"[mirror:control] Applied disconnect_device selector={selector} revoke={cmd.Revoke.ToString().ToLowerInvariant()} abortedStreams={totalAborted}.");
+                            stderrWriter.Flush();
+                            refreshRuntimeState();
+                            break;
+
+                        case ControlPlaneSchema.ActionStopAgent:
+                            eventSink.Emit(new MirrorLifecycleEvent
+                            {
+                                Event = "control_command_applied",
+                                AgentId = options.AgentId,
+                                Generation = generation,
+                                Reason = ControlPlaneSchema.ActionStopAgent,
+                            });
+                            stderrWriter.WriteLine("[mirror:control] Received stop_agent command; stopping agent gracefully.");
+                            stderrWriter.Flush();
+                            try
+                            {
+                                await operatorStopCts.CancelAsync().ConfigureAwait(false);
+                            }
+                            catch (ObjectDisposedException)
+                            {
+                                // Already shutting down.
+                            }
+
+                            return;
+                    }
+                }
+
+                if (Stopwatch.GetElapsedTime(lastHeartbeatTimestamp) >= heartbeatRefreshInterval)
+                {
+                    lastHeartbeatTimestamp = Stopwatch.GetTimestamp();
+                    refreshRuntimeState();
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -558,6 +915,9 @@ public sealed class MirrorAgentRunner
         AgentFileTransferHandler fileTransferHandler,
         DeviceAuthService deviceAuthService,
         DetachedJobManager jobManager,
+        IMirrorEventSink eventSink,
+        string agentId,
+        long generation,
         TextWriter stderrWriter,
         CancellationToken sessionToken)
     {
@@ -580,6 +940,14 @@ public sealed class MirrorAgentRunner
 
                 case MirrorFrameType.PairRequest:
                     var pairReq = frame.DecodeJsonPayload<PairRequestPayload>();
+                    eventSink.Emit(new MirrorLifecycleEvent
+                    {
+                        Event = "pair_request",
+                        AgentId = agentId,
+                        Generation = generation,
+                        ClientDeviceId = pairReq.ClientDeviceId,
+                        Summary = pairReq.DeviceLabel,
+                    });
                     var immediateDecision = deviceAuthService.HandlePairRequest(pairReq, stderrWriter);
                     if (immediateDecision is not null)
                     {
@@ -588,6 +956,15 @@ public sealed class MirrorAgentRunner
                             streamId: 0,
                             MirrorFrameFlags.Fin,
                             immediateDecision));
+                        eventSink.Emit(new MirrorLifecycleEvent
+                        {
+                            Event = immediateDecision.Approved ? "device_approved" : "device_rejected",
+                            AgentId = agentId,
+                            Generation = generation,
+                            ClientDeviceId = pairReq.ClientDeviceId,
+                            GrantId = immediateDecision.GrantId,
+                            Reason = immediateDecision.Reason,
+                        });
                     }
 
                     break;
@@ -748,5 +1125,6 @@ public sealed class MirrorAgentRunner
         ConnectedThenDisconnected,
         AuthRejected,
         Cancelled,
+        StoppedByOperator,
     }
 }

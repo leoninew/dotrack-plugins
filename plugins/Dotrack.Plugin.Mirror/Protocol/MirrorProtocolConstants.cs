@@ -125,6 +125,18 @@ public static class MirrorProtocolConstants
     /// <summary>Maximum permitted character length of <c>joinProof</c> on the wire.</summary>
     public const int MaxJoinProofLength = 128;
 
+    /// <summary>Prefix for self-contained one-time join tokens (<c>SPEC.md</c> Section 13).</summary>
+    public const string JoinTokenPrefix = "dmj1_";
+
+    /// <summary>Schema version embedded in self-contained join token payloads (<c>v</c>).</summary>
+    public const int JoinTokenVersion = 1;
+
+    /// <summary>Maximum permitted total character length of an encoded <c>dmj1_...</c> join token.</summary>
+    public const int MaxJoinTokenLength = 1024;
+
+    /// <summary>Default join-code TTL in seconds when issued by <c>dotrack mirror up</c> (15 minutes).</summary>
+    public const int UpDefaultJoinCodeTtlSeconds = 900;
+
     /// <summary>Default file transfer chunk size in bytes (256 KiB).</summary>
     public const int DefaultFileChunkBytes = 262_144;
 

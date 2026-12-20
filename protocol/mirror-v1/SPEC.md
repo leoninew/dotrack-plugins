@@ -580,3 +580,24 @@ dotrack-mirror-v1:relay-api
   - 接收端强制执行 Tar Slip 防护：拒绝绝对路径、Windows 盘符前缀、NUL 字符、含 `..` 路径段、`SymbolicLink`/`HardLink` 及非常规设备条目，校验每个条目的规范全路径与已存在父目录符号链接目标严格位于目标根目录内，超 `MaxDirectoryEntries` 或累计解包字节超 `MaxFileSizeBytes` 立即中止；
   - 覆盖保护一致：目标目录内已存在同名文件且 `overwrite == false` 时拒绝并返回 `file_exists`；每个文件先写同目录 `.part` 再原子替换。
 - **Go 中继校验规则**：`handleFileOpen` 对非空 `entryType` / `compression` 与 `len(excludes) <= 64` 做轻量校验后继续原样盲透传全部字节。
+
+---
+
+## 13. 自包含接入令牌 `dmj1_` 规范（`mirror-multihost-and-join-token`）
+
+跨语言编解码校验夹具固化于 [fixtures/join_token.json](fixtures/join_token.json)。本规范**完全在客户端与被控端本地解析**，零新增在线中继路由或二进制帧，与线上已部署的 `v0.1.0` 中继服务 100% 兼容：
+
+- **前缀与编码**：
+  - `JoinTokenPrefix = "dmj1_"`，`JoinTokenVersion = 1`；
+  - 编码格式：`dmj1_` + 无填充（unpadded）Base64Url 编码的紧凑 UTF-8 JSON（`v`、`r`、`a`、`c`，可选 `f`）：
+    ```json
+    {"v":1,"r":"https://relay.example.com","a":"win-demo-01","c":"FKGD-T97V","f":"0123456789abcdef"}
+    ```
+  - `v`：必须为整数 `1`；
+  - `r`：必填中继基地址，仅允许绝对 `http://` 或 `https://` URI，规范化时去除末尾 `/`；
+  - `a`：必填被控端 `agentId`，必须满足 `^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`；
+  - `c`：必填第 11 节一次性接入码，经 `NormalizeJoinCode` 校验并格式化为 `XXXX-XXXX`；
+  - `f`：可选 16 位小写十六进制被控端 Ed25519 公钥指纹（`^[0-9a-f]{16}$`）；当 `f` 存在时，客户端完成配对后必须校验服务端返回的 `agentFingerprint` 与 `f` 严格一致，不一致必须失败关闭（`agent_identity_mismatch`）以阻断首次配对阶段的中间人攻击。
+- **`mirror up` 默认接入码有效期**：`UpDefaultJoinCodeTtlSeconds = 900`（15 分钟，仍落于第 11 节 `[30, 3600]` 区间内；不改变 `JoinCodeDefaultTtlSeconds = 300` 以保持向后兼容）。
+- **令牌长度保护**：解码前令牌文本去除首尾空白后总长度不得超过 `MaxJoinTokenLength = 1024`。
+

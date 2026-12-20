@@ -94,8 +94,9 @@ public sealed class MirrorRunCommand : CommandBase<MirrorRootCommand>
 
         var settings = MirrorSettings.FromContext(context);
         var relayOverride = !string.IsNullOrWhiteSpace(Relay) ? Relay : alias.RelayUrl;
-        var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(relayOverride, settings, "mirror run");
-        var targetAgentId = AgentIdValidator.ValidateOrThrow(alias.Target, "mirror run", "target");
+        var resolvedTarget = MirrorTargetResolver.Resolve(context, settings, _trustStore, alias.Target, relayOverride, "mirror run");
+        var relayBaseUri = resolvedTarget.RelayBaseUri;
+        var targetAgentId = resolvedTarget.AgentId;
 
         var effectiveAuthModeRaw = !string.IsNullOrWhiteSpace(AuthMode) ? AuthMode : alias.AuthMode;
         var authMode = MirrorAuthModeParser.Parse(effectiveAuthModeRaw, "mirror run");
@@ -112,7 +113,7 @@ public sealed class MirrorRunCommand : CommandBase<MirrorRootCommand>
         var identity = _identityStore.TryGet(context.Paths.DataDirectory);
         var deviceSeed = _identityStore.TryGetPrivateKeySeed(context.Secrets);
         var hasLocalDevice = identity is not null && !string.IsNullOrEmpty(deviceSeed);
-        var pairedTarget = _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId);
+        var pairedTarget = resolvedTarget.PairedTarget ?? _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId);
         var isTargetPaired = hasLocalDevice && pairedTarget is not null;
 
         bool useDeviceAuth;

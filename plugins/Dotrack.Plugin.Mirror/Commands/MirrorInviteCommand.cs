@@ -3,6 +3,7 @@ using Dotrack.Abstractions.Output;
 using Dotrack.Plugin.Mirror.Configuration;
 using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Protocol;
+using Dotrack.Plugin.Mirror.Security;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Dotrack.Plugin.Mirror.Commands;
@@ -15,6 +16,7 @@ public sealed class MirrorInviteCommand : CommandBase<MirrorRootCommand>
 {
     private readonly JoinCodeStore _joinCodeStore;
     private readonly MirrorProfileSettingsStore _profileStore;
+    private readonly DeviceIdentityStore _identityStore;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorInviteCommand"/> class for DI activation.
@@ -22,17 +24,29 @@ public sealed class MirrorInviteCommand : CommandBase<MirrorRootCommand>
     [ActivatorUtilitiesConstructor]
     public MirrorInviteCommand(
         JoinCodeStore joinCodeStore,
-        MirrorProfileSettingsStore profileStore)
+        MirrorProfileSettingsStore profileStore,
+        DeviceIdentityStore identityStore)
     {
         _joinCodeStore = joinCodeStore ?? throw new ArgumentNullException(nameof(joinCodeStore));
         _profileStore = profileStore ?? throw new ArgumentNullException(nameof(profileStore));
+        _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
+    }
+
+    /// <summary>
+    /// Compatibility constructor using a default <see cref="DeviceIdentityStore"/>.
+    /// </summary>
+    public MirrorInviteCommand(
+        JoinCodeStore joinCodeStore,
+        MirrorProfileSettingsStore profileStore)
+        : this(joinCodeStore, profileStore, new DeviceIdentityStore())
+    {
     }
 
     /// <summary>
     /// Convenience constructor using default stores.
     /// </summary>
     public MirrorInviteCommand(JoinCodeStore joinCodeStore)
-        : this(joinCodeStore, new MirrorProfileSettingsStore())
+        : this(joinCodeStore, new MirrorProfileSettingsStore(), new DeviceIdentityStore())
     {
     }
 
@@ -182,6 +196,14 @@ public sealed class MirrorInviteCommand : CommandBase<MirrorRootCommand>
 
         var relayArg = normalizedRelayUrl ?? "<relay-url>";
         var clientCommand = $"dotrack mirror setup client -r {relayArg} -t {resolvedAgentId} --join-code {created.DisplayCode}";
+        var agentFingerprint = _identityStore.TryGet(context.Paths.DataDirectory)?.Fingerprint;
+        string? joinToken = null;
+        string? joinCommand = null;
+        if (!string.IsNullOrWhiteSpace(normalizedRelayUrl))
+        {
+            joinToken = JoinTokenCodec.Encode(normalizedRelayUrl, resolvedAgentId, created.DisplayCode, agentFingerprint);
+            joinCommand = $"dotrack mirror join {joinToken}";
+        }
 
         if (context.Format == OutputFormat.Json)
         {
@@ -192,7 +214,10 @@ public sealed class MirrorInviteCommand : CommandBase<MirrorRootCommand>
                 created.Record.Id,
                 AgentId = resolvedAgentId,
                 RelayUrl = normalizedRelayUrl,
+                AgentFingerprint = agentFingerprint,
                 JoinCode = created.DisplayCode,
+                JoinToken = joinToken,
+                JoinCommand = joinCommand,
                 created.Record.Label,
                 created.Record.CreatedAt,
                 created.Record.ExpiresAt,
@@ -206,6 +231,11 @@ public sealed class MirrorInviteCommand : CommandBase<MirrorRootCommand>
         {
             context.Output.WriteResultLine($"Issued one-time join code for agent '{resolvedAgentId}':");
             context.Output.WriteResultLine($"  Join Code  : {created.DisplayCode}");
+            if (joinToken is not null)
+            {
+                context.Output.WriteResultLine($"  Join Token : {joinToken}");
+            }
+
             context.Output.WriteResultLine($"  Code ID    : {created.Record.Id}");
             context.Output.WriteResultLine($"  Expires At : {created.Record.ExpiresAt} ({TtlSeconds}s)");
             context.Output.WriteResultLine($"  Max Uses   : {created.Record.MaxUses}");
@@ -215,6 +245,11 @@ public sealed class MirrorInviteCommand : CommandBase<MirrorRootCommand>
             }
 
             context.Output.WriteResultLine("Run on client host:");
+            if (joinCommand is not null)
+            {
+                context.Output.WriteResultLine($"  {joinCommand}");
+            }
+
             context.Output.WriteResultLine($"  {clientCommand}");
         }
 

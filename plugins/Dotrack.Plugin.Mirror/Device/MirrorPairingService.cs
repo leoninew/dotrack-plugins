@@ -35,6 +35,18 @@ public sealed record MirrorPairingRequest
 
     /// <summary>Optional normalized 8-character one-time join code for zero-approval pairing (<c>SPEC.md</c> Section 11).</summary>
     public string? NormalizedJoinCode { get; init; }
+
+    /// <summary>
+    /// Optional 16-character lowercase hex Ed25519 fingerprint expected from the target agent (for example, embedded in a <c>dmj1_...</c> join token).
+    /// When set, pairing fails closed with <c>agent_identity_mismatch</c> if the approved response lacks or mismatches this fingerprint.
+    /// </summary>
+    public string? ExpectedAgentFingerprint { get; init; }
+
+    /// <summary>Optional local alias to assign to this paired host in <c>paired-targets.json</c>.</summary>
+    public string? Alias { get; init; }
+
+    /// <summary>Optional local tags to attach to this paired host in <c>paired-targets.json</c>.</summary>
+    public IReadOnlyList<string>? Tags { get; init; }
 }
 
 /// <summary>
@@ -410,6 +422,25 @@ public sealed class MirrorPairingService(
                         agentFingerprint = computedAgentFingerprint;
                     }
 
+                    if (!string.IsNullOrWhiteSpace(request.ExpectedAgentFingerprint))
+                    {
+                        var expectedFp = request.ExpectedAgentFingerprint.Trim().ToLowerInvariant();
+                        if (string.IsNullOrWhiteSpace(agentFingerprint) ||
+                            !string.Equals(agentFingerprint, expectedFp, StringComparison.Ordinal))
+                        {
+                            return Failure(
+                                relayUrl,
+                                request.TargetAgentId,
+                                identity.DeviceId,
+                                created.RequestId,
+                                created.ConfirmCode,
+                                "error",
+                                MirrorErrorCodes.AgentIdentityMismatch,
+                                $"Agent identity fingerprint mismatch for '{request.TargetAgentId}': join token pinned '{expectedFp}', but agent returned '{agentFingerprint ?? "<missing>"}'. Pairing aborted without saving.",
+                                MirrorProtocolConstants.ExitCodeTransportError);
+                        }
+                    }
+
                     var pairedAt = DateTimeOffset.UtcNow.ToString("O");
                     _trustStore.SavePairedTarget(
                         context.Paths.DataDirectory,
@@ -424,6 +455,9 @@ public sealed class MirrorPairingService(
                             AgentPublicKey = agentPublicKey,
                             AgentFingerprint = agentFingerprint,
                             PairedAt = pairedAt,
+                            Alias = request.Alias,
+                            Tags = request.Tags,
+                            LastUsedAt = pairedAt,
                         });
 
                     return new MirrorPairingOutcome

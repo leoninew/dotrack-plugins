@@ -93,25 +93,53 @@ public sealed class SetupAndProfileSettingsTests : IDisposable
         Assert.False(stagingSettings.DefaultE2ee);
         Assert.Null(stagingSettings.AgentId);
 
-        // 3. Host IConfiguration overrides MirrorProfileSettingsStore (including boolean false overriding true)
-        var overrideCtx = new FakeCommandContext(
+        // 3. Plugin Profile overrides Host IConfiguration (including BundledDefault and legacy config.json),
+        //    while explicit DOTRACK_MIRROR__* environment variables override Profile!
+        var hostFallbackCtx = new FakeCommandContext(
             configValues: new Dictionary<string, string?>
             {
-                [MirrorConfigurationKeys.RelayUrl] = "https://override.relay.example",
-                [MirrorConfigurationKeys.DefaultTarget] = "override-node",
+                [MirrorConfigurationKeys.RelayUrl] = "https://bundled-default.relay.example",
+                [MirrorConfigurationKeys.DefaultTarget] = "legacy-node",
                 [MirrorConfigurationKeys.DefaultE2ee] = "false",
-                [MirrorConfigurationKeys.Tags] = "override-tag,gpu",
+                [MirrorConfigurationKeys.Tags] = "legacy-tag",
+                [MirrorConfigurationKeys.RelayBaseUrl] = "https://host-fallback.example/releases",
             },
             tempRoot: _tempRoot)
         {
             ActiveProfile = "prod",
         };
 
-        var merged = MirrorSettings.FromContext(overrideCtx, store);
-        Assert.Equal("https://override.relay.example", merged.RelayUrl);
-        Assert.Equal("override-node", merged.DefaultTarget);
+        var profileWins = MirrorSettings.FromContext(hostFallbackCtx, store);
+        Assert.Equal("https://prod.relay.example", profileWins.RelayUrl);
+        Assert.Equal("prod-node", profileWins.DefaultTarget);
+        Assert.True(profileWins.DefaultE2ee);
+        Assert.Equal(["prod", "linux"], profileWins.Tags);
+        // Fields absent in profile still fall back to Host IConfiguration
+        Assert.Equal("https://host-fallback.example/releases", profileWins.RelayBaseUrl);
+
+        // 4. Explicit DOTRACK_MIRROR__* environment variables override Profile
+        var envOverrideCtx = new FakeCommandContext(
+            configValues: new Dictionary<string, string?>
+            {
+                [MirrorConfigurationKeys.RelayUrl] = "https://bundled-default.relay.example",
+            },
+            tempRoot: _tempRoot,
+            envProvider: new FakeEnvironmentVariableProvider(new Dictionary<string, string?>
+            {
+                [MirrorSettings.GetEnvironmentVariableName(MirrorConfigurationKeys.RelayUrl)] = "https://env-override.relay.example",
+                [MirrorSettings.GetEnvironmentVariableName(MirrorConfigurationKeys.DefaultTarget)] = "env-node",
+                [MirrorSettings.GetEnvironmentVariableName(MirrorConfigurationKeys.DefaultE2ee)] = "false",
+                [MirrorSettings.GetEnvironmentVariableName(MirrorConfigurationKeys.Tags)] = "env-tag,gpu",
+            }))
+        {
+            ActiveProfile = "prod",
+        };
+
+        var merged = MirrorSettings.FromContext(envOverrideCtx, store);
+        Assert.Equal("https://env-override.relay.example", merged.RelayUrl);
+        Assert.Equal("env-node", merged.DefaultTarget);
         Assert.False(merged.DefaultE2ee);
-        Assert.Equal(["override-tag", "gpu"], merged.Tags);
+        Assert.Equal(["env-tag", "gpu"], merged.Tags);
         // Non-overridden fields still fall back to profile settings
         Assert.Equal("prod-agent", merged.AgentId);
         Assert.True(merged.RequireE2ee);
@@ -783,7 +811,7 @@ public sealed class SetupAndProfileSettingsTests : IDisposable
     }
 
     [Fact]
-    public async Task SetupClient_WhenHostConfigShadowsProfileValues_EmitsConfigShadowedWarnings()
+    public async Task SetupClient_WhenEnvironmentVariableShadowsProfile_EmitsConfigShadowedWarnings_AndBundledHostConfigDoesNot()
     {
         var profileStore = new MirrorProfileSettingsStore();
         var identityStore = new DeviceIdentityStore();
@@ -793,19 +821,20 @@ public sealed class SetupAndProfileSettingsTests : IDisposable
         var pairingService = new MirrorPairingService(relayHttp, identityStore, trustStore);
         var pingService = new MirrorPingService(new FakeWebSocketConnector((_, _) => throw new InvalidOperationException("Not called")));
 
-        var ctx = new FakeCommandContext(
+        // 1. Host IConfiguration (e.g. BundledDefault or legacy config.json) MUST NOT produce false config_shadowed warnings
+        var hostOnlyCtx = new FakeCommandContext(
             OutputFormat.Json,
             configValues: new Dictionary<string, string?>
             {
                 [MirrorConfigurationKeys.DefaultTarget] = "OLD-HOST-01",
-                [MirrorConfigurationKeys.RelayUrl] = "https://old-relay.example.com",
+                [MirrorConfigurationKeys.RelayUrl] = "https://bundled-relay.example.com",
             },
             tempRoot: _tempRoot)
         {
-            ActiveProfile = "shadow-test",
+            ActiveProfile = "shadow-clean",
         };
 
-        var cmd = new MirrorSetupClientCommand(relayHttp, identityStore, trustStore, profileStore, pairingService, pingService)
+        var hostOnlyCmd = new MirrorSetupClientCommand(relayHttp, identityStore, trustStore, profileStore, pairingService, pingService)
         {
             Relay = "https://new-relay.example.com",
             Target = "NEW-HOST-02",
@@ -813,16 +842,44 @@ public sealed class SetupAndProfileSettingsTests : IDisposable
             SkipProbe = true,
         };
 
-        Assert.Equal(ExitCodes.Success, await cmd.ExecuteAsync(ctx));
-        Assert.Contains("[mirror:config_shadowed]", ctx.OutputWriter.StderrText, StringComparison.Ordinal);
-        Assert.Contains("dotrack config unset mirror:defaultTarget", ctx.OutputWriter.StderrText, StringComparison.Ordinal);
-        Assert.Contains("dotrack config unset mirror:relayUrl", ctx.OutputWriter.StderrText, StringComparison.Ordinal);
+        Assert.Equal(ExitCodes.Success, await hostOnlyCmd.ExecuteAsync(hostOnlyCtx));
+        Assert.DoesNotContain("[mirror:config_shadowed]", hostOnlyCtx.OutputWriter.StderrText, StringComparison.Ordinal);
+        using (var cleanDoc = JsonDocument.Parse(hostOnlyCtx.OutputWriter.StdoutText))
+        {
+            Assert.Empty(cleanDoc.RootElement.GetProperty("warnings").EnumerateArray());
+        }
 
-        using var doc = JsonDocument.Parse(ctx.OutputWriter.StdoutText);
+        // 2. Explicit DOTRACK_MIRROR__* environment variables DO shadow profile and emit config_shadowed warnings
+        var envShadowCtx = new FakeCommandContext(
+            OutputFormat.Json,
+            tempRoot: _tempRoot,
+            envProvider: new FakeEnvironmentVariableProvider(new Dictionary<string, string?>
+            {
+                [MirrorSettings.GetEnvironmentVariableName(MirrorConfigurationKeys.DefaultTarget)] = "ENV-HOST-01",
+                [MirrorSettings.GetEnvironmentVariableName(MirrorConfigurationKeys.RelayUrl)] = "https://env-relay.example.com",
+            }))
+        {
+            ActiveProfile = "shadow-env",
+        };
+
+        var envShadowCmd = new MirrorSetupClientCommand(relayHttp, identityStore, trustStore, profileStore, pairingService, pingService)
+        {
+            Relay = "https://new-relay.example.com",
+            Target = "NEW-HOST-02",
+            NoPair = true,
+            SkipProbe = true,
+        };
+
+        Assert.Equal(ExitCodes.Success, await envShadowCmd.ExecuteAsync(envShadowCtx));
+        Assert.Contains("[mirror:config_shadowed]", envShadowCtx.OutputWriter.StderrText, StringComparison.Ordinal);
+        Assert.Contains("DOTRACK_MIRROR__DEFAULTTARGET", envShadowCtx.OutputWriter.StderrText, StringComparison.Ordinal);
+        Assert.Contains("DOTRACK_MIRROR__RELAYURL", envShadowCtx.OutputWriter.StderrText, StringComparison.Ordinal);
+
+        using var doc = JsonDocument.Parse(envShadowCtx.OutputWriter.StdoutText);
         var warnings = doc.RootElement.GetProperty("warnings").EnumerateArray().Select(static e => e.GetString()).ToArray();
         Assert.Equal(2, warnings.Length);
-        Assert.Contains(warnings, static w => w is not null && w.Contains("OLD-HOST-01", StringComparison.Ordinal) && w.Contains("NEW-HOST-02", StringComparison.Ordinal));
-        Assert.Contains(warnings, static w => w is not null && w.Contains("https://old-relay.example.com", StringComparison.Ordinal));
+        Assert.Contains(warnings, static w => w is not null && w.Contains("ENV-HOST-01", StringComparison.Ordinal) && w.Contains("NEW-HOST-02", StringComparison.Ordinal));
+        Assert.Contains(warnings, static w => w is not null && w.Contains("https://env-relay.example.com", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -1,17 +1,21 @@
 using Dotrack.Abstractions.Commands;
 using Dotrack.Plugin.Mirror.Protocol;
+using Dotrack.Plugin.Mirror.Security;
 using Microsoft.Extensions.Configuration;
 
 namespace Dotrack.Plugin.Mirror.Configuration;
 
 /// <summary>
 /// Resolved non-secret configuration settings for <c>Dotrack.Plugin.Mirror</c>.
-/// Precedence: explicit CLI flags (resolved by commands) &gt; Host <see cref="IConfiguration"/>
-/// (<c>dotrack config set</c> / environment variables) &gt; <see cref="MirrorProfileSettingsStore"/> &gt; built-in defaults.
+/// Precedence: explicit CLI flags (resolved by commands) &gt; explicit environment variables
+/// (<c>DOTRACK_MIRROR__*</c>) &gt; target host record (resolved by <see cref="MirrorTargetResolver"/>)
+/// &gt; plugin profile (<see cref="MirrorProfileSettingsStore"/>) &gt; Host <see cref="IConfiguration"/>
+/// (<c>BundledDefault</c> / legacy <c>config.json</c>) &gt; built-in defaults.
 /// </summary>
 public sealed record MirrorSettings
 {
     private static readonly MirrorProfileSettingsStore SharedProfileStore = new();
+    private static readonly IEnvironmentVariableProvider DefaultEnvironmentProvider = new SystemEnvironmentVariableProvider();
 
     /// <summary>Configured relay base URL, if set.</summary>
     public string? RelayUrl { get; init; }
@@ -34,7 +38,7 @@ public sealed record MirrorSettings
     /// <summary>Whether <c>mirror agent</c> requires Stage 3 E2EE by default.</summary>
     public bool RequireE2ee { get; init; }
 
-    /// <summary>Whether <c>mirror exec</c> enables Stage 3 E2EE by default.</summary>
+    /// <summary>Whether <c>mirror exec</c> and transfer commands enable Stage 3 E2EE by default.</summary>
     public bool DefaultE2ee { get; init; }
 
     /// <summary>Configured default caller authorization mode (<c>auto</c>, <c>device</c>, or <c>token</c>), if set.</summary>
@@ -53,11 +57,67 @@ public sealed record MirrorSettings
     public bool AllowCleartextSecretFallback { get; init; }
 
     /// <summary>
-    /// Reads and merges <see cref="MirrorSettings"/> from <see cref="ICommandContext.Configuration"/>
-    /// (highest priority) over persisted profile defaults in <see cref="MirrorProfileSettingsStore"/>
-    /// for <see cref="ICommandContext.ActiveProfile"/>.
+    /// Returns the canonical <c>DOTRACK_*</c> environment variable name for a Dotrack configuration key
+    /// (for example, <c>mirror:relayUrl</c> -&gt; <c>DOTRACK_MIRROR__RELAYURL</c>).
     /// </summary>
-    public static MirrorSettings FromContext(ICommandContext context, MirrorProfileSettingsStore? profileStore = null)
+    public static string GetEnvironmentVariableName(string configKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(configKey);
+        return "DOTRACK_" + configKey.Replace(":", "__", StringComparison.Ordinal).ToUpperInvariant();
+    }
+
+    /// <summary>
+    /// Returns the explicit environment variable override for <paramref name="configKey"/> if set,
+    /// checking both canonical uppercase (<c>DOTRACK_MIRROR__RELAYURL</c>) and exact-cased variants.
+    /// </summary>
+    public static string? TryGetEnvironmentOverride(
+        ICommandContext context,
+        string configKey,
+        IEnvironmentVariableProvider? envProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var effectiveEnv = ResolveEnvironmentProvider(context, envProvider);
+        return TryGetEnvironmentOverride(effectiveEnv, configKey);
+    }
+
+    /// <summary>
+    /// Returns the explicit environment variable override for <paramref name="configKey"/> from <paramref name="envProvider"/>.
+    /// </summary>
+    public static string? TryGetEnvironmentOverride(
+        IEnvironmentVariableProvider? envProvider,
+        string configKey)
+    {
+        if (envProvider is null || string.IsNullOrWhiteSpace(configKey))
+        {
+            return null;
+        }
+
+        var canonical = GetEnvironmentVariableName(configKey);
+        var value = NormalizeOptional(envProvider.GetEnvironmentVariable(canonical));
+        if (value is not null)
+        {
+            return value;
+        }
+
+        var exactCased = "DOTRACK_" + configKey.Replace(":", "__", StringComparison.Ordinal);
+        if (!string.Equals(exactCased, canonical, StringComparison.Ordinal))
+        {
+            return NormalizeOptional(envProvider.GetEnvironmentVariable(exactCased));
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Reads and merges <see cref="MirrorSettings"/> using the authoritative precedence:
+    /// explicit environment variables (<c>DOTRACK_MIRROR__*</c>) &gt; persisted profile defaults
+    /// (<see cref="MirrorProfileSettingsStore"/>) &gt; Host <see cref="IConfiguration"/>
+    /// (<c>BundledDefault</c> / legacy <c>config.json</c>) &gt; built-in defaults.
+    /// </summary>
+    public static MirrorSettings FromContext(
+        ICommandContext context,
+        MirrorProfileSettingsStore? profileStore = null,
+        IEnvironmentVariableProvider? envProvider = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
@@ -65,8 +125,9 @@ public sealed record MirrorSettings
         var profileSettings = !string.IsNullOrWhiteSpace(context.Paths?.DataDirectory)
             ? store.Load(context.Paths.DataDirectory, context.ActiveProfile)
             : null;
+        var effectiveEnv = ResolveEnvironmentProvider(context, envProvider);
 
-        return FromConfiguration(context.Configuration, profileSettings);
+        return FromConfiguration(context.Configuration, profileSettings, effectiveEnv);
     }
 
     /// <summary>
@@ -74,49 +135,62 @@ public sealed record MirrorSettings
     /// </summary>
     public static MirrorSettings FromConfiguration(IConfiguration configuration)
     {
-        return FromConfiguration(configuration, profileSettings: null);
+        return FromConfiguration(configuration, profileSettings: null, envProvider: null);
     }
 
     /// <summary>
-    /// Merges <paramref name="configuration"/> over optional <paramref name="profileSettings"/> and built-in defaults.
+    /// Merges optional explicit environment variables over <paramref name="profileSettings"/> over
+    /// Host <paramref name="configuration"/> and built-in defaults.
     /// </summary>
     public static MirrorSettings FromConfiguration(
         IConfiguration configuration,
-        MirrorProfileSettings? profileSettings)
+        MirrorProfileSettings? profileSettings,
+        IEnvironmentVariableProvider? envProvider = null)
     {
         ArgumentNullException.ThrowIfNull(configuration);
 
-        var relayUrl = NormalizeOptional(configuration[MirrorConfigurationKeys.RelayUrl])
-            ?? NormalizeOptional(profileSettings?.RelayUrl);
-        var defaultTarget = NormalizeOptional(configuration[MirrorConfigurationKeys.DefaultTarget])
-            ?? NormalizeOptional(profileSettings?.DefaultTarget);
-        var agentId = NormalizeOptional(configuration[MirrorConfigurationKeys.AgentId])
-            ?? NormalizeOptional(profileSettings?.AgentId);
-        var workDir = NormalizeOptional(configuration[MirrorConfigurationKeys.WorkDir])
-            ?? NormalizeOptional(profileSettings?.WorkDir);
-        var authMode = NormalizeOptional(configuration[MirrorConfigurationKeys.AuthMode])
-            ?? NormalizeOptional(profileSettings?.AuthMode);
-        var relayRepo = NormalizeOptional(configuration[MirrorConfigurationKeys.RelayRepo])
+        var relayUrl = TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.RelayUrl)
+            ?? NormalizeOptional(profileSettings?.RelayUrl)
+            ?? NormalizeOptional(configuration[MirrorConfigurationKeys.RelayUrl]);
+        var defaultTarget = TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.DefaultTarget)
+            ?? NormalizeOptional(profileSettings?.DefaultTarget)
+            ?? NormalizeOptional(configuration[MirrorConfigurationKeys.DefaultTarget]);
+        var agentId = TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.AgentId)
+            ?? NormalizeOptional(profileSettings?.AgentId)
+            ?? NormalizeOptional(configuration[MirrorConfigurationKeys.AgentId]);
+        var workDir = TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.WorkDir)
+            ?? NormalizeOptional(profileSettings?.WorkDir)
+            ?? NormalizeOptional(configuration[MirrorConfigurationKeys.WorkDir]);
+        var authMode = TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.AuthMode)
+            ?? NormalizeOptional(profileSettings?.AuthMode)
+            ?? NormalizeOptional(configuration[MirrorConfigurationKeys.AuthMode]);
+        var relayRepo = TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.RelayRepo)
             ?? NormalizeOptional(profileSettings?.RelayRepo)
+            ?? NormalizeOptional(configuration[MirrorConfigurationKeys.RelayRepo])
             ?? MirrorProtocolConstants.DefaultRelayRepo;
-        var relayBaseUrl = NormalizeOptional(configuration[MirrorConfigurationKeys.RelayBaseUrl])
-            ?? NormalizeOptional(profileSettings?.RelayBaseUrl);
-        var relayVersion = NormalizeOptional(configuration[MirrorConfigurationKeys.RelayVersion])
+        var relayBaseUrl = TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.RelayBaseUrl)
+            ?? NormalizeOptional(profileSettings?.RelayBaseUrl)
+            ?? NormalizeOptional(configuration[MirrorConfigurationKeys.RelayBaseUrl]);
+        var relayVersion = TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.RelayVersion)
             ?? NormalizeOptional(profileSettings?.RelayVersion)
+            ?? NormalizeOptional(configuration[MirrorConfigurationKeys.RelayVersion])
             ?? MirrorProtocolConstants.DefaultRelayVersion;
 
         var allowCleartext = ResolveBool(
-            configuration[MirrorConfigurationKeys.AllowCleartextSecretFallback],
-            profileSettings?.AllowCleartextSecretFallback);
+            TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.AllowCleartextSecretFallback),
+            profileSettings?.AllowCleartextSecretFallback,
+            configuration[MirrorConfigurationKeys.AllowCleartextSecretFallback]);
         var requireE2ee = ResolveBool(
-            configuration[MirrorConfigurationKeys.RequireE2ee],
-            profileSettings?.RequireE2ee);
+            TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.RequireE2ee),
+            profileSettings?.RequireE2ee,
+            configuration[MirrorConfigurationKeys.RequireE2ee]);
         var defaultE2ee = ResolveBool(
-            configuration[MirrorConfigurationKeys.DefaultE2ee],
-            profileSettings?.DefaultE2ee);
+            TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.DefaultE2ee),
+            profileSettings?.DefaultE2ee,
+            configuration[MirrorConfigurationKeys.DefaultE2ee]);
 
-        var tags = ResolveList(configuration, MirrorConfigurationKeys.Tags, profileSettings?.Tags);
-        var exposeTools = ResolveList(configuration, MirrorConfigurationKeys.ExposeTools, profileSettings?.ExposeTools);
+        var tags = ResolveList(envProvider, profileSettings?.Tags, configuration, MirrorConfigurationKeys.Tags);
+        var exposeTools = ResolveList(envProvider, profileSettings?.ExposeTools, configuration, MirrorConfigurationKeys.ExposeTools);
 
         return new MirrorSettings
         {
@@ -136,21 +210,60 @@ public sealed record MirrorSettings
         };
     }
 
-    private static bool ResolveBool(string? configValue, bool? profileValue)
+    private static IEnvironmentVariableProvider ResolveEnvironmentProvider(
+        ICommandContext context,
+        IEnvironmentVariableProvider? explicitProvider)
     {
-        if (bool.TryParse(configValue, out var parsed))
+        if (explicitProvider is not null)
         {
-            return parsed;
+            return explicitProvider;
         }
 
-        return profileValue ?? false;
+        if (context.Services?.GetService(typeof(IEnvironmentVariableProvider)) is IEnvironmentVariableProvider registered)
+        {
+            return registered;
+        }
+
+        return DefaultEnvironmentProvider;
+    }
+
+    private static bool ResolveBool(string? envValue, bool? profileValue, string? configValue)
+    {
+        if (bool.TryParse(envValue, out var parsedEnv))
+        {
+            return parsedEnv;
+        }
+
+        if (profileValue.HasValue)
+        {
+            return profileValue.Value;
+        }
+
+        if (bool.TryParse(configValue, out var parsedConfig))
+        {
+            return parsedConfig;
+        }
+
+        return false;
     }
 
     private static IReadOnlyList<string> ResolveList(
+        IEnvironmentVariableProvider? envProvider,
+        IReadOnlyList<string>? profileValues,
         IConfiguration configuration,
-        string key,
-        IReadOnlyList<string>? profileValues)
+        string key)
     {
+        var envRaw = TryGetEnvironmentOverride(envProvider, key);
+        if (!string.IsNullOrWhiteSpace(envRaw))
+        {
+            return NormalizeList([envRaw]);
+        }
+
+        if (profileValues is { Count: > 0 })
+        {
+            return NormalizeList(profileValues);
+        }
+
         var raw = configuration[key];
         if (!string.IsNullOrWhiteSpace(raw))
         {
@@ -170,7 +283,6 @@ public sealed record MirrorSettings
         }
         catch (NotSupportedException)
         {
-            // Minimal IConfiguration implementations may not support GetSection; fall back to indexed lookup.
             for (var index = 0; index < 128; index++)
             {
                 var indexed = configuration[$"{key}:{index}"];
@@ -186,12 +298,7 @@ public sealed record MirrorSettings
             }
         }
 
-        if (sectionItems.Count > 0)
-        {
-            return NormalizeList(sectionItems);
-        }
-
-        return profileValues is { Count: > 0 } ? NormalizeList(profileValues) : [];
+        return sectionItems.Count > 0 ? NormalizeList(sectionItems) : [];
     }
 
     internal static IReadOnlyList<string> NormalizeList(IEnumerable<string> values)

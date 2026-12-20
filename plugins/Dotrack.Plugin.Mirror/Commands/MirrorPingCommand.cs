@@ -1,6 +1,7 @@
 using Dotrack.Abstractions.Commands;
 using Dotrack.Abstractions.Output;
 using Dotrack.Plugin.Mirror.Configuration;
+using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Relay;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,21 +15,31 @@ namespace Dotrack.Plugin.Mirror.Commands;
 public sealed class MirrorPingCommand : CommandBase<MirrorRootCommand>
 {
     private readonly MirrorPingService _pingService;
+    private readonly TrustedDeviceStore _trustStore;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorPingCommand"/> class using the shared ping service.
     /// </summary>
     [ActivatorUtilitiesConstructor]
-    public MirrorPingCommand(MirrorPingService pingService)
+    public MirrorPingCommand(MirrorPingService pingService, TrustedDeviceStore trustStore)
     {
         _pingService = pingService ?? throw new ArgumentNullException(nameof(pingService));
+        _trustStore = trustStore ?? throw new ArgumentNullException(nameof(trustStore));
+    }
+
+    /// <summary>
+    /// Compatibility constructor using a default <see cref="TrustedDeviceStore"/>.
+    /// </summary>
+    public MirrorPingCommand(MirrorPingService pingService)
+        : this(pingService, new TrustedDeviceStore())
+    {
     }
 
     /// <summary>
     /// Compatibility constructor accepting <see cref="IMirrorWebSocketConnector"/> directly.
     /// </summary>
     internal MirrorPingCommand(IMirrorWebSocketConnector webSocketConnector)
-        : this(new MirrorPingService(webSocketConnector))
+        : this(new MirrorPingService(webSocketConnector), new TrustedDeviceStore())
     {
     }
 
@@ -55,7 +66,6 @@ public sealed class MirrorPingCommand : CommandBase<MirrorRootCommand>
         }
 
         var settings = MirrorSettings.FromContext(context);
-        var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror ping");
 
         var rawTarget = !string.IsNullOrWhiteSpace(TargetArgument)
             ? TargetArgument
@@ -63,7 +73,9 @@ public sealed class MirrorPingCommand : CommandBase<MirrorRootCommand>
                 ? TargetOption
                 : settings.DefaultTarget;
 
-        var targetAgentId = AgentIdValidator.ValidateOrThrow(rawTarget, "mirror ping", "--target");
+        var resolvedTarget = MirrorTargetResolver.Resolve(context, settings, _trustStore, rawTarget, Relay, "mirror ping");
+        var relayBaseUri = resolvedTarget.RelayBaseUri;
+        var targetAgentId = resolvedTarget.AgentId;
 
         var outcome = await _pingService
             .ProbeAsync(relayBaseUri, targetAgentId, TimeoutSeconds, cancellationToken)

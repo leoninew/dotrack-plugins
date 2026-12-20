@@ -92,8 +92,8 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
     /// <summary>Gets the canonical command name for usage error diagnostics.</summary>
     protected abstract string CommandName { get; }
 
-    /// <summary>Resolves transfer direction, validated target agent ID, local path, and remote path.</summary>
-    protected abstract MirrorCpResolution ResolveTransferPlan(MirrorSettings settings);
+    /// <summary>Resolves transfer direction, target host selector/agentId, local path, and remote path.</summary>
+    protected abstract MirrorCpResolution ResolveTransferPlan(ICommandContext context, MirrorSettings settings, TrustedDeviceStore trustStore);
 
     /// <inheritdoc />
     public override async Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
@@ -139,9 +139,10 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
         var excludes = FileTransferHelpers.ParseExcludePatterns(Exclude, CommandName);
         var authMode = MirrorAuthModeParser.Parse(AuthMode, CommandName);
         var settings = MirrorSettings.FromContext(context);
-        var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, CommandName);
-        var plan = ResolveTransferPlan(settings);
-        var targetAgentId = plan.TargetAgentId;
+        var plan = ResolveTransferPlan(context, settings, _trustStore);
+        var resolvedTarget = MirrorTargetResolver.Resolve(context, settings, _trustStore, plan.TargetAgentId, Relay, CommandName);
+        var relayBaseUri = resolvedTarget.RelayBaseUri;
+        var targetAgentId = resolvedTarget.AgentId;
         var direction = plan.Direction;
         var localPath = plan.LocalPath;
         var remotePath = plan.RemotePath;
@@ -159,7 +160,7 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
         var identity = _identityStore.TryGet(context.Paths.DataDirectory);
         var deviceSeed = _identityStore.TryGetPrivateKeySeed(context.Secrets);
         var hasLocalDevice = identity is not null && !string.IsNullOrEmpty(deviceSeed);
-        var pairedTarget = _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId);
+        var pairedTarget = resolvedTarget.PairedTarget ?? _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId);
         var isTargetPaired = hasLocalDevice && pairedTarget is not null;
 
         bool useDeviceAuth;
@@ -262,10 +263,11 @@ public sealed class MirrorPushCommand : MirrorFileTransferCommandBase
     protected override string CommandName => "mirror push";
 
     /// <inheritdoc />
-    protected override MirrorCpResolution ResolveTransferPlan(MirrorSettings settings)
+    protected override MirrorCpResolution ResolveTransferPlan(ICommandContext context, MirrorSettings settings, TrustedDeviceStore trustStore)
     {
-        var rawTarget = !string.IsNullOrWhiteSpace(Target) ? Target : settings.DefaultTarget;
-        var targetAgentId = AgentIdValidator.ValidateOrThrow(rawTarget, CommandName, "--target");
+        var rawTarget = !string.IsNullOrWhiteSpace(Target) ? Target.Trim() : settings.DefaultTarget;
+        var paired = !string.IsNullOrWhiteSpace(rawTarget) ? trustStore.ResolvePairedTarget(context.Paths.DataDirectory, rawTarget) : null;
+        var targetAgentId = paired?.AgentId ?? AgentIdValidator.ValidateOrThrow(rawTarget, CommandName, "--target");
 
         if (string.IsNullOrWhiteSpace(LocalPath))
         {
@@ -326,10 +328,11 @@ public sealed class MirrorPullCommand : MirrorFileTransferCommandBase
     protected override string CommandName => "mirror pull";
 
     /// <inheritdoc />
-    protected override MirrorCpResolution ResolveTransferPlan(MirrorSettings settings)
+    protected override MirrorCpResolution ResolveTransferPlan(ICommandContext context, MirrorSettings settings, TrustedDeviceStore trustStore)
     {
-        var rawTarget = !string.IsNullOrWhiteSpace(Target) ? Target : settings.DefaultTarget;
-        var targetAgentId = AgentIdValidator.ValidateOrThrow(rawTarget, CommandName, "--target");
+        var rawTarget = !string.IsNullOrWhiteSpace(Target) ? Target.Trim() : settings.DefaultTarget;
+        var paired = !string.IsNullOrWhiteSpace(rawTarget) ? trustStore.ResolvePairedTarget(context.Paths.DataDirectory, rawTarget) : null;
+        var targetAgentId = paired?.AgentId ?? AgentIdValidator.ValidateOrThrow(rawTarget, CommandName, "--target");
 
         if (string.IsNullOrWhiteSpace(RemotePath))
         {

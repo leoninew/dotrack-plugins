@@ -5,6 +5,7 @@ using Dotrack.Plugin.Mirror.Agent;
 using Dotrack.Plugin.Mirror.Aliases;
 using Dotrack.Plugin.Mirror.Commands;
 using Dotrack.Plugin.Mirror.Configuration;
+using Dotrack.Plugin.Mirror.ControlPlane;
 using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Exec;
 using Dotrack.Plugin.Mirror.Policy;
@@ -48,12 +49,18 @@ public sealed class MirrorPlugin : IDotrackPlugin
         builder.Services.TryAddSingleton<MirrorPingService>();
         builder.Services.TryAddSingleton<AliasStore>();
         builder.Services.TryAddSingleton<ToolCapabilityProber>(static _ => new ToolCapabilityProber());
+        builder.Services.TryAddSingleton<AgentRuntimeStateStore>(static _ => new AgentRuntimeStateStore());
+        builder.Services.TryAddSingleton<AgentControlCommandStore>();
+        builder.Services.TryAddSingleton<IAgentControlPlane, AgentControlPlane>();
+        builder.Services.TryAddSingleton<IClientControlPlane, ClientControlPlane>();
         builder.Services.TryAddSingleton<MirrorAgentRunner>(static sp =>
             new MirrorAgentRunner(
                 sp.GetRequiredService<IMirrorWebSocketConnector>(),
                 trustStore: sp.GetRequiredService<TrustedDeviceStore>(),
                 capabilityProber: sp.GetRequiredService<ToolCapabilityProber>(),
-                joinCodeStore: sp.GetRequiredService<JoinCodeStore>()));
+                joinCodeStore: sp.GetRequiredService<JoinCodeStore>(),
+                runtimeStateStore: sp.GetRequiredService<AgentRuntimeStateStore>(),
+                controlCommandStore: sp.GetRequiredService<AgentControlCommandStore>()));
         builder.Services.TryAddSingleton<MirrorExecRunner>(static sp =>
             new MirrorExecRunner(
                 sp.GetRequiredService<IMirrorWebSocketConnector>(),
@@ -64,6 +71,15 @@ public sealed class MirrorPlugin : IDotrackPlugin
                 sp.GetRequiredService<IRelayHttpClient>()));
 
         builder.AddCommand<MirrorRootCommand>();
+
+        builder.AddCommand<MirrorUpCommand>();
+        builder.AddCommand<MirrorJoinCommand>();
+        builder.AddCommand<MirrorHostsCommand>();
+        builder.AddCommand<MirrorHostsRenameCommand>();
+        builder.AddCommand<MirrorHostsRemoveCommand>();
+        builder.AddCommand<MirrorUseCommand>();
+        builder.AddCommand<MirrorStatusCommand>();
+        builder.AddCommand<MirrorDisconnectCommand>();
 
         builder.AddCommand<MirrorSetupCommand>();
         builder.AddCommand<MirrorSetupAgentCommand>();

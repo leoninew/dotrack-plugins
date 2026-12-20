@@ -18,6 +18,7 @@ public sealed class ProtocolFixtureContractTests
     private static readonly JsonDocument JoinCodeFixtureDocument = LoadFixtureDocument("join_code.json");
     private static readonly JsonDocument FileTransferFixtureDocument = LoadFixtureDocument("file_transfer.json");
     private static readonly JsonDocument FileTransferExtFixtureDocument = LoadFixtureDocument("file_transfer_ext.json");
+    private static readonly JsonDocument JoinTokenFixtureDocument = LoadFixtureDocument("join_token.json");
 
     private static JsonDocument LoadFixtureDocument(string fileName)
     {
@@ -1225,6 +1226,59 @@ public sealed class ProtocolFixtureContractTests
         Assert.True(Ed25519DeviceCrypto.TryBase64UrlDecode(sigBase64Url, out var raw));
         raw[0] ^= 0x01;
         return Ed25519DeviceCrypto.Base64UrlEncode(raw);
+    }
+
+    [Fact]
+    public void JoinTokenFixture_ConstantsValidAndInvalidTokens_MatchByteForByte()
+    {
+        var root = JoinTokenFixtureDocument.RootElement;
+        var constants = root.GetProperty("constants");
+
+        Assert.Equal(MirrorProtocolConstants.Version, root.GetProperty("protocolVersion").GetByte());
+        Assert.Equal(MirrorProtocolConstants.JoinTokenPrefix, constants.GetProperty("prefix").GetString());
+        Assert.Equal(MirrorProtocolConstants.JoinTokenVersion, constants.GetProperty("version").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.MaxJoinTokenLength, constants.GetProperty("maxTokenLength").GetInt32());
+        Assert.Equal(MirrorProtocolConstants.UpDefaultJoinCodeTtlSeconds, constants.GetProperty("upDefaultJoinCodeTtlSeconds").GetInt32());
+        Assert.Equal(300, MirrorProtocolConstants.JoinCodeDefaultTtlSeconds);
+        Assert.Equal("agent_identity_mismatch", MirrorErrorCodes.AgentIdentityMismatch);
+
+        var validTokens = root.GetProperty("validTokens").EnumerateArray().ToArray();
+        Assert.Equal(2, validTokens.Length);
+        foreach (var item in validTokens)
+        {
+            var name = item.GetProperty("name").GetString()!;
+            var expectedToken = item.GetProperty("token").GetString()!;
+            var payloadEl = item.GetProperty("payload");
+
+            var expectedV = payloadEl.GetProperty("v").GetInt32();
+            var expectedR = payloadEl.GetProperty("r").GetString()!;
+            var expectedA = payloadEl.GetProperty("a").GetString()!;
+            var expectedC = payloadEl.GetProperty("c").GetString()!;
+            string? expectedF = payloadEl.TryGetProperty("f", out var fEl) && fEl.ValueKind == JsonValueKind.String
+                ? fEl.GetString()
+                : null;
+
+            Assert.True(JoinTokenCodec.TryParse(expectedToken, out var decoded, out var err), $"{name}: failed to parse: {err}");
+            Assert.NotNull(decoded);
+            Assert.Equal(expectedV, decoded.Version);
+            Assert.Equal(expectedR, decoded.RelayUrl);
+            Assert.Equal(expectedA, decoded.AgentId);
+            Assert.Equal(expectedC, decoded.JoinCode);
+            Assert.Equal(expectedF, decoded.AgentFingerprint);
+
+            var reencoded = JoinTokenCodec.Encode(expectedR, expectedA, expectedC, expectedF);
+            Assert.Equal(expectedToken, reencoded);
+        }
+
+        var invalidTokens = root.GetProperty("invalidTokens").EnumerateArray().ToArray();
+        Assert.Equal(7, invalidTokens.Length);
+        foreach (var item in invalidTokens)
+        {
+            var name = item.GetProperty("name").GetString()!;
+            var rawToken = item.GetProperty("token").GetString()!;
+            Assert.False(JoinTokenCodec.TryParse(rawToken, out _, out _), $"Expected invalid token '{name}' to be rejected.");
+            Assert.Throws<CommandUsageException>(() => JoinTokenCodec.ParseOrThrow(rawToken, "mirror join"));
+        }
     }
 
     private static MirrorFrame ReencodeTypedSample(MirrorFrame decoded) => decoded.Type switch

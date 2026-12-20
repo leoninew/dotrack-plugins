@@ -24,7 +24,8 @@ internal sealed class FakeCommandContext : ICommandContext
         InMemorySecretStore? secretStore = null,
         string? tempRoot = null,
         byte[]? stdinBytes = null,
-        bool isInputRedirected = true)
+        bool isInputRedirected = true,
+        IEnvironmentVariableProvider? envProvider = null)
     {
         Format = format;
         OutputWriter = new FakeOutputWriter(format);
@@ -35,8 +36,11 @@ internal sealed class FakeCommandContext : ICommandContext
         Configuration = new InMemoryConfiguration(configValues ?? new Dictionary<string, string?>());
         Paths = new FakeHostPaths(tempRoot ?? Path.Combine(Path.GetTempPath(), "dotrack-mirror-tests", Guid.NewGuid().ToString("N")));
         Host = new FakeHostMetadata();
-        Services = new EmptyServiceProvider();
+        EnvironmentProvider = envProvider ?? new FakeEnvironmentVariableProvider();
+        Services = new SingleServiceProvider(EnvironmentProvider);
     }
+
+    public IEnvironmentVariableProvider EnvironmentProvider { get; }
 
     public FakeOutputWriter OutputWriter { get; }
 
@@ -80,9 +84,10 @@ internal sealed class FakeCommandContext : ICommandContext
         return false;
     }
 
-    private sealed class EmptyServiceProvider : IServiceProvider
+    private sealed class SingleServiceProvider(IEnvironmentVariableProvider envProvider) : IServiceProvider
     {
-        public object? GetService(Type serviceType) => null;
+        public object? GetService(Type serviceType) =>
+            serviceType == typeof(IEnvironmentVariableProvider) ? envProvider : null;
     }
 }
 

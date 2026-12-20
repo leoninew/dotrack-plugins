@@ -107,6 +107,9 @@ public static class MirrorErrorCodes
     /// <summary>File transfer exceeded the configured idle timeout without data progress.</summary>
     public const string TransferTimeout = "transfer_timeout";
 
+    /// <summary>Join token pinned agent fingerprint did not match the agent identity returned during pairing.</summary>
+    public const string AgentIdentityMismatch = "agent_identity_mismatch";
+
     /// <summary>Wire frame is shorter than the 8-byte fixed header.</summary>
     public const string FrameTooShort = "frame_too_short";
 

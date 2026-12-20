@@ -37,9 +37,26 @@ public sealed class MirrorCpCommand : MirrorFileTransferCommandBase
     protected override string CommandName => "mirror cp";
 
     /// <inheritdoc />
-    protected override MirrorCpResolution ResolveTransferPlan(MirrorSettings settings)
+    protected override MirrorCpResolution ResolveTransferPlan(ICommandContext context, MirrorSettings settings, TrustedDeviceStore trustStore)
     {
         _ = settings;
-        return MirrorCpPathParser.ResolvePair(Source, Destination, Target, Recursive, CommandName);
+        var plan = MirrorCpPathParser.ResolvePair(Source, Destination, explicitTargetOption: null, Recursive, CommandName);
+        var pairedEndpoint = trustStore.ResolvePairedTarget(context.Paths.DataDirectory, plan.TargetAgentId);
+        var resolvedEndpointAgentId = pairedEndpoint?.AgentId ?? plan.TargetAgentId;
+
+        if (!string.IsNullOrWhiteSpace(Target))
+        {
+            var pairedExplicit = trustStore.ResolvePairedTarget(context.Paths.DataDirectory, Target.Trim());
+            var resolvedExplicitAgentId = pairedExplicit?.AgentId ?? Target.Trim();
+            if (!string.Equals(resolvedExplicitAgentId, resolvedEndpointAgentId, StringComparison.Ordinal))
+            {
+                throw new CommandUsageException(
+                    $"Target option '--target {Target.Trim()}' conflicts with remote endpoint agent '{plan.TargetAgentId}'.",
+                    CommandName,
+                    "--target");
+            }
+        }
+
+        return plan with { TargetAgentId = resolvedEndpointAgentId };
     }
 }

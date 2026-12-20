@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	v1 "github.com/leoninew/dotrack-plugins/relays/dotrack-plugin-mirror-relay/protocol/v1"
@@ -2053,5 +2054,100 @@ func TestSharedFileTransferExtFixtureContract(t *testing.T) {
 				t.Fatalf("file_transfer_ext typed JSON round-trip mismatch:\nwant=%#v\ngot =%#v", wantObj, gotObj)
 			}
 		})
+	}
+}
+
+func TestSharedJoinTokenFixtureContract(t *testing.T) {
+	fixturePath := filepath.Join("..", "..", "..", "..", "protocol", "mirror-v1", "fixtures", "join_token.json")
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("read shared join_token fixture %s: %v", fixturePath, err)
+	}
+
+	var fx struct {
+		ProtocolVersion uint8 `json:"protocolVersion"`
+		Constants       struct {
+			Prefix                      string `json:"prefix"`
+			Version                     int    `json:"version"`
+			MaxTokenLength              int    `json:"maxTokenLength"`
+			UpDefaultJoinCodeTtlSeconds int    `json:"upDefaultJoinCodeTtlSeconds"`
+		} `json:"constants"`
+		ValidTokens []struct {
+			Name    string              `json:"name"`
+			Token   string              `json:"token"`
+			Payload v1.JoinTokenPayload `json:"payload"`
+		} `json:"validTokens"`
+		InvalidTokens []struct {
+			Name  string `json:"name"`
+			Token string `json:"token"`
+		} `json:"invalidTokens"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("unmarshal join_token.json: %v", err)
+	}
+
+	if fx.ProtocolVersion != v1.Version {
+		t.Fatalf("protocolVersion mismatch: want=%d got=%d", v1.Version, fx.ProtocolVersion)
+	}
+	if fx.Constants.Prefix != v1.JoinTokenPrefix ||
+		fx.Constants.Version != v1.JoinTokenVersion ||
+		fx.Constants.MaxTokenLength != v1.MaxJoinTokenLength ||
+		fx.Constants.UpDefaultJoinCodeTtlSeconds != v1.UpDefaultJoinCodeTtlSeconds {
+		t.Fatalf("join_token constants mismatch: %+v", fx.Constants)
+	}
+
+	if len(fx.ValidTokens) == 0 {
+		t.Fatal("expected at least one validToken in join_token.json")
+	}
+	for _, sample := range fx.ValidTokens {
+		t.Run("valid_"+sample.Name, func(t *testing.T) {
+			parsed, err := v1.ParseJoinToken(sample.Token)
+			if err != nil {
+				t.Fatalf("ParseJoinToken failed: %v", err)
+			}
+			if parsed != sample.Payload {
+				t.Fatalf("parsed payload mismatch:\nwant=%+v\ngot =%+v", sample.Payload, parsed)
+			}
+
+			encoded, err := v1.EncodeJoinToken(sample.Payload)
+			if err != nil {
+				t.Fatalf("EncodeJoinToken failed: %v", err)
+			}
+			if encoded != sample.Token {
+				t.Fatalf("encoded token mismatch:\nwant=%s\ngot =%s", sample.Token, encoded)
+			}
+
+			// Verify trimming surrounding whitespace on parse and normalizing trailing slash + unformatted join code on encode.
+			trimmedParsed, err := v1.ParseJoinToken("  " + sample.Token + "\n")
+			if err != nil || trimmedParsed != sample.Payload {
+				t.Fatalf("ParseJoinToken with whitespace failed: got=%+v err=%v", trimmedParsed, err)
+			}
+			unnormalized := sample.Payload
+			unnormalized.R = sample.Payload.R + "/"
+			unnormalized.C = strings.ToLower(strings.ReplaceAll(sample.Payload.C, "-", ""))
+			reencoded, err := v1.EncodeJoinToken(unnormalized)
+			if err != nil || reencoded != sample.Token {
+				t.Fatalf("EncodeJoinToken normalization mismatch: want=%s got=%s err=%v", sample.Token, reencoded, err)
+			}
+		})
+	}
+
+	if len(fx.InvalidTokens) == 0 {
+		t.Fatal("expected invalidTokens in join_token.json")
+	}
+	for _, bad := range fx.InvalidTokens {
+		t.Run("invalid_"+bad.Name, func(t *testing.T) {
+			if got, err := v1.ParseJoinToken(bad.Token); err == nil {
+				t.Fatalf("expected ParseJoinToken(%q) to fail, got %+v", bad.Token, got)
+			} else if !errors.Is(err, v1.ErrInvalidJoinToken) {
+				t.Fatalf("expected ErrInvalidJoinToken, got %v", err)
+			}
+		})
+	}
+
+	// Token exceeding MaxJoinTokenLength must be rejected.
+	oversized := v1.JoinTokenPrefix + strings.Repeat("a", v1.MaxJoinTokenLength)
+	if _, err := v1.ParseJoinToken(oversized); !errors.Is(err, v1.ErrInvalidJoinToken) {
+		t.Fatalf("expected oversized token to fail with ErrInvalidJoinToken, got %v", err)
 	}
 }

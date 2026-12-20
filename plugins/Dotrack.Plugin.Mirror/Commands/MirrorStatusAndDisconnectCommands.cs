@@ -1,0 +1,334 @@
+using Dotrack.Abstractions.Commands;
+using Dotrack.Abstractions.Output;
+using Dotrack.Plugin.Mirror.Configuration;
+using Dotrack.Plugin.Mirror.ControlPlane;
+using Dotrack.Plugin.Mirror.Device;
+using Dotrack.Plugin.Mirror.Protocol;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Dotrack.Plugin.Mirror.Commands;
+
+/// <summary>
+/// Displays unified local mirror agent runtime status, active sessions, and client host inventory
+/// (<c>dotrack mirror status</c>).
+/// </summary>
+[Command("status", Description = "Show local mirror agent runtime state, active sessions, and paired host summary.")]
+public sealed class MirrorStatusCommand : CommandBase<MirrorRootCommand>
+{
+    private readonly IAgentControlPlane _agentControlPlane;
+    private readonly IClientControlPlane _clientControlPlane;
+    private readonly DeviceIdentityStore _identityStore;
+    private readonly MirrorProfileSettingsStore _profileStore;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MirrorStatusCommand"/> class for DI activation.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public MirrorStatusCommand(
+        IAgentControlPlane agentControlPlane,
+        IClientControlPlane clientControlPlane,
+        DeviceIdentityStore identityStore,
+        MirrorProfileSettingsStore profileStore)
+    {
+        _agentControlPlane = agentControlPlane ?? throw new ArgumentNullException(nameof(agentControlPlane));
+        _clientControlPlane = clientControlPlane ?? throw new ArgumentNullException(nameof(clientControlPlane));
+        _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
+        _profileStore = profileStore ?? throw new ArgumentNullException(nameof(profileStore));
+    }
+
+    /// <inheritdoc />
+    public override Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        var profileName = MirrorProfileSettingsStore.SanitizeProfileName(context.ActiveProfile);
+        var settings = MirrorSettings.FromContext(context, _profileStore);
+        var localDevice = _identityStore.TryGet(context.Paths.DataDirectory);
+        var agentStatus = _agentControlPlane.GetStatus(context.Paths.DataDirectory);
+        var hosts = _clientControlPlane.ListHosts(context.Paths.DataDirectory, settings.DefaultTarget);
+
+        if (context.Format == OutputFormat.Json)
+        {
+            context.Output.WriteJson(new
+            {
+                SchemaVersion = ControlPlaneSchema.CurrentVersion,
+                Ok = true,
+                Profile = profileName,
+                LocalDevice = localDevice is null
+                    ? null
+                    : new
+                    {
+                        localDevice.DeviceId,
+                        localDevice.Label,
+                        localDevice.KeyAlgorithm,
+                        localDevice.Fingerprint,
+                    },
+                Agent = new
+                {
+                    agentStatus.IsAlive,
+                    State = agentStatus.IsAlive
+                        ? agentStatus.RuntimeState?.State ?? "connected"
+                        : agentStatus.RuntimeState?.State ?? "stopped",
+                    Pid = agentStatus.RuntimeState?.Pid,
+                    AgentId = agentStatus.RuntimeState?.AgentId ?? settings.AgentId,
+                    RelayUrl = agentStatus.RuntimeState?.RelayUrl ?? settings.RelayUrl,
+                    Generation = agentStatus.RuntimeState?.Generation ?? 0,
+                    StartedAt = agentStatus.RuntimeState?.StartedAt,
+                    ConnectedAt = agentStatus.RuntimeState?.ConnectedAt,
+                    UpdatedAt = agentStatus.RuntimeState?.UpdatedAt,
+                    agentStatus.TrustedDeviceCount,
+                    agentStatus.PendingPairingCount,
+                    agentStatus.ActiveJoinCodeCount,
+                    agentStatus.ActiveSessions,
+                },
+                Client = new
+                {
+                    DefaultTarget = settings.DefaultTarget,
+                    RelayUrl = settings.RelayUrl,
+                    settings.DefaultE2ee,
+                    HostCount = hosts.Count,
+                    Hosts = hosts,
+                },
+            });
+            return Task.FromResult(ExitCodes.Success);
+        }
+
+        context.Output.WriteResultLine($"Mirror status (profile '{profileName}'):");
+        if (localDevice is not null)
+        {
+            context.Output.WriteResultLine($"  Local Device : {localDevice.DeviceId} (fp={localDevice.Fingerprint})");
+        }
+        else
+        {
+            context.Output.WriteResultLine("  Local Device : not initialized");
+        }
+
+        var agentStateLabel = agentStatus.IsAlive
+            ? $"{agentStatus.RuntimeState!.State} (pid={agentStatus.RuntimeState.Pid}, gen={agentStatus.RuntimeState.Generation}, agentId={agentStatus.RuntimeState.AgentId})"
+            : "stopped";
+        context.Output.WriteResultLine($"  Agent        : {agentStateLabel}");
+        if (agentStatus.IsAlive && !string.IsNullOrWhiteSpace(agentStatus.RuntimeState?.RelayUrl))
+        {
+            context.Output.WriteResultLine($"  Agent Relay  : {agentStatus.RuntimeState.RelayUrl}");
+        }
+
+        context.Output.WriteResultLine(
+            $"  Agent Trust  : trusted={agentStatus.TrustedDeviceCount} pending={agentStatus.PendingPairingCount} joinCodes={agentStatus.ActiveJoinCodeCount} activeSessions={agentStatus.ActiveSessions.Count}");
+        foreach (var session in agentStatus.ActiveSessions)
+        {
+            context.Output.WriteResultLine(
+                $"    stream={session.StreamId} kind={session.Kind} device={session.ClientDeviceId ?? "-"} grant={session.GrantId ?? "-"} e2ee={session.E2ee.ToString().ToLowerInvariant()} summary={session.Summary ?? "-"}");
+        }
+
+        context.Output.WriteResultLine(
+            $"  Client Hosts : {hosts.Count} paired (default={settings.DefaultTarget ?? "none"}, defaultE2ee={settings.DefaultE2ee.ToString().ToLowerInvariant()})");
+
+        return Task.FromResult(ExitCodes.Success);
+    }
+}
+
+/// <summary>
+/// Bidirectional operator disconnect command (<c>dotrack mirror disconnect</c>) supporting:
+/// agent-side <c>--stream &lt;id&gt;</c>, <c>--device &lt;id&gt; [--revoke]</c>, <c>--agent</c>,
+/// and client-side <c>--host &lt;selector&gt;</c>.
+/// </summary>
+[Command("disconnect", Description = "Disconnect an active stream/device, stop the local agent, or remove a paired client host.")]
+public sealed class MirrorDisconnectCommand : CommandBase<MirrorRootCommand>
+{
+    private readonly IAgentControlPlane _agentControlPlane;
+    private readonly IClientControlPlane _clientControlPlane;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MirrorDisconnectCommand"/> class for DI activation.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public MirrorDisconnectCommand(
+        IAgentControlPlane agentControlPlane,
+        IClientControlPlane clientControlPlane)
+    {
+        _agentControlPlane = agentControlPlane ?? throw new ArgumentNullException(nameof(agentControlPlane));
+        _clientControlPlane = clientControlPlane ?? throw new ArgumentNullException(nameof(clientControlPlane));
+    }
+
+    [Option("--stream", Description = "Abort a single active stream on the local agent by streamId.")]
+    public uint? StreamId { get; set; }
+
+    [Option("--device", Description = "Abort all active streams for a client deviceId or grantId on the local agent.")]
+    public string? Device { get; set; }
+
+    [Option("--revoke", Description = "When combined with --device, also revoke persistent trust in trusted-devices.json.")]
+    public bool Revoke { get; set; }
+
+    [Option("--agent", Description = "Gracefully stop the running local mirror agent process.")]
+    public bool StopAgent { get; set; }
+
+    [Option("--host", Description = "Client-side: remove a paired host (alias or agentId) and clear its cached grant token.")]
+    public string? Host { get; set; }
+
+    /// <inheritdoc />
+    public override Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        var selectedModes = 0;
+        if (StreamId.HasValue)
+        {
+            selectedModes++;
+        }
+
+        if (!string.IsNullOrWhiteSpace(Device))
+        {
+            selectedModes++;
+        }
+
+        if (StopAgent)
+        {
+            selectedModes++;
+        }
+
+        if (!string.IsNullOrWhiteSpace(Host))
+        {
+            selectedModes++;
+        }
+
+        if (selectedModes == 0)
+        {
+            throw new CommandUsageException(
+                "Specify one target to disconnect: --stream <id>, --device <deviceId|grantId> [--revoke], --agent, or --host <alias|agentId>.",
+                "mirror disconnect");
+        }
+
+        if (selectedModes > 1)
+        {
+            throw new CommandUsageException(
+                "--stream, --device, --agent, and --host are mutually exclusive.",
+                "mirror disconnect");
+        }
+
+        if (Revoke && string.IsNullOrWhiteSpace(Device))
+        {
+            throw new CommandUsageException(
+                "--revoke can only be used together with --device <deviceId|grantId>.",
+                "mirror disconnect",
+                "--revoke");
+        }
+
+        if (StreamId.HasValue)
+        {
+            if (StreamId.Value == 0)
+            {
+                throw new CommandUsageException("--stream must be a positive integer (>= 1).", "mirror disconnect", "--stream");
+            }
+
+            var res = _agentControlPlane.DisconnectSession(context.Paths.DataDirectory, StreamId.Value);
+            EmitAgentActionResult(context, res);
+            return Task.FromResult(ExitCodes.Success);
+        }
+
+        if (!string.IsNullOrWhiteSpace(Device))
+        {
+            try
+            {
+                var res = _agentControlPlane.DisconnectDevice(context.Paths.DataDirectory, Device.Trim(), Revoke);
+                EmitAgentActionResult(context, res);
+                return Task.FromResult(ExitCodes.Success);
+            }
+            catch (TrustStoreException ex)
+            {
+                context.Output.WriteError($"[mirror:{ex.ErrorCode}] {ex.Message}");
+                if (context.Format == OutputFormat.Json)
+                {
+                    context.Output.WriteJson(new
+                    {
+                        SchemaVersion = ControlPlaneSchema.CurrentVersion,
+                        Ok = false,
+                        ErrorCode = ex.ErrorCode,
+                        Message = ex.Message,
+                    });
+                }
+
+                return Task.FromResult(ExitCodes.RuntimeError);
+            }
+        }
+
+        if (StopAgent)
+        {
+            var res = _agentControlPlane.StopAgent(context.Paths.DataDirectory);
+            EmitAgentActionResult(context, res);
+            return Task.FromResult(ExitCodes.Success);
+        }
+
+        // Client-side --host <selector>
+        var hostResult = _clientControlPlane.DisconnectHost(
+            context.Paths.DataDirectory,
+            context.ActiveProfile,
+            Host!.Trim(),
+            context.Secrets);
+
+        if (!hostResult.Removed || hostResult.Host is null)
+        {
+            var msg = $"No paired host found matching '{Host!.Trim()}'.";
+            context.Output.WriteError($"[mirror:{MirrorErrorCodes.DeviceNotTrusted}] {msg}");
+            if (context.Format == OutputFormat.Json)
+            {
+                context.Output.WriteJson(new
+                {
+                    SchemaVersion = ControlPlaneSchema.CurrentVersion,
+                    Ok = false,
+                    Action = "disconnect_host",
+                    Removed = false,
+                    ErrorCode = MirrorErrorCodes.DeviceNotTrusted,
+                    Message = msg,
+                });
+            }
+
+            return Task.FromResult(ExitCodes.RuntimeError);
+        }
+
+        if (context.Format == OutputFormat.Json)
+        {
+            context.Output.WriteJson(new
+            {
+                SchemaVersion = ControlPlaneSchema.CurrentVersion,
+                Ok = true,
+                Action = "disconnect_host",
+                Removed = true,
+                hostResult.Host.AgentId,
+                hostResult.Host.Alias,
+                hostResult.Host.RelayUrl,
+                hostResult.GrantTokenCleared,
+                hostResult.DefaultTargetCleared,
+            });
+        }
+        else
+        {
+            var aliasPart = string.IsNullOrWhiteSpace(hostResult.Host.Alias) ? string.Empty : $" (alias '{hostResult.Host.Alias}')";
+            context.Output.WriteResultLine($"Disconnected client host '{hostResult.Host.AgentId}'{aliasPart} and cleared cached token.");
+        }
+
+        return Task.FromResult(ExitCodes.Success);
+    }
+
+    private static void EmitAgentActionResult(ICommandContext context, AgentControlActionResult res)
+    {
+        if (context.Format == OutputFormat.Json)
+        {
+            context.Output.WriteJson(new
+            {
+                res.SchemaVersion,
+                res.Ok,
+                res.Action,
+                res.AgentWasAlive,
+                CommandId = res.Command?.Id,
+                StreamId = res.Command?.StreamId,
+                DeviceOrGrantId = res.Command?.DeviceOrGrantId,
+                Revoked = res.RevokeResult is not null,
+                res.Message,
+            });
+        }
+        else
+        {
+            context.Output.WriteResultLine(res.Message);
+        }
+    }
+}

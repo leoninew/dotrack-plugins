@@ -6,6 +6,7 @@ using Dotrack.Plugin.Mirror.Agent;
 using Dotrack.Plugin.Mirror.Aliases;
 using Dotrack.Plugin.Mirror.Commands;
 using Dotrack.Plugin.Mirror.Configuration;
+using Dotrack.Plugin.Mirror.ControlPlane;
 using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Exec;
 using Dotrack.Plugin.Mirror.Policy;
@@ -35,6 +36,14 @@ public sealed class MirrorPluginRegistrationTests
         plugin.Configure(builder);
 
         Assert.Contains(typeof(MirrorRootCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorUpCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorJoinCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorHostsCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorHostsRenameCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorHostsRemoveCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorUseCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorStatusCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorDisconnectCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorSetupCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorSetupAgentCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorSetupClientCommand), builder.RegisteredCommands);
@@ -97,6 +106,10 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorPairingService));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorPingService));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(AliasStore));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(AgentRuntimeStateStore));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(AgentControlCommandStore));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(IAgentControlPlane));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(IClientControlPlane));
 
         var setupAttr = typeof(MirrorSetupCommand).GetCustomAttribute<CommandAttribute>();
         Assert.NotNull(setupAttr);

@@ -87,10 +87,9 @@ public abstract class MirrorJobsSubcommandBase : CommandBase<MirrorJobsCommand>
 
         var authMode = MirrorAuthModeParser.Parse(AuthMode, commandName);
         var settings = MirrorSettings.FromContext(context);
-        var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, commandName);
-
-        var rawTarget = !string.IsNullOrWhiteSpace(Target) ? Target : settings.DefaultTarget;
-        var targetAgentId = AgentIdValidator.ValidateOrThrow(rawTarget, commandName, "--target");
+        var resolvedTarget = MirrorTargetResolver.Resolve(context, settings, _trustStore, Target, Relay, commandName);
+        var relayBaseUri = resolvedTarget.RelayBaseUri;
+        var targetAgentId = resolvedTarget.AgentId;
 
         var callerToken = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.CallerToken, targetAgentId);
         var allowCleartextFallback = AllowCleartextFallback || settings.AllowCleartextSecretFallback;
@@ -98,7 +97,7 @@ public abstract class MirrorJobsSubcommandBase : CommandBase<MirrorJobsCommand>
         var identity = _identityStore.TryGet(context.Paths.DataDirectory);
         var deviceSeed = _identityStore.TryGetPrivateKeySeed(context.Secrets);
         var hasLocalDevice = identity is not null && !string.IsNullOrEmpty(deviceSeed);
-        var isTargetPaired = hasLocalDevice && _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId) is not null;
+        var isTargetPaired = hasLocalDevice && (resolvedTarget.PairedTarget is not null || _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId) is not null);
 
         bool useDeviceAuth;
         switch (authMode)

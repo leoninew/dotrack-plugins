@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Threading.Channels;
+using Dotrack.Plugin.Mirror.ControlPlane;
 using Dotrack.Plugin.Mirror.Policy;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Security;
@@ -125,6 +126,72 @@ public sealed class AgentFileTransferHandler : IAsyncDisposable
     }
 
     /// <summary>
+    /// Returns non-secret snapshots of all currently active file transfer streams.
+    /// </summary>
+    public IReadOnlyList<ActiveSessionSnapshot> GetActiveSessionSnapshots()
+    {
+        var list = new List<ActiveSessionSnapshot>();
+        foreach (var kvp in _transfers)
+        {
+            if (kvp.Value.IsSessionActive)
+            {
+                list.Add(kvp.Value.ToSnapshot());
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// Attempts to immediately abort a single active file transfer stream by <paramref name="streamId"/>.
+    /// </summary>
+    public bool TryAbortStream(
+        uint streamId,
+        string errorCode = MirrorErrorCodes.TransferAborted,
+        string reason = "Disconnected by operator.")
+    {
+        if (_transfers.TryGetValue(streamId, out var transfer))
+        {
+            SendResetControl(streamId, errorCode, reason);
+            transfer.AbortFromRevocation(errorCode, reason);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Immediately aborts all active file transfer streams matching <paramref name="deviceOrGrantId"/>
+    /// (by <c>ClientDeviceId</c> or <c>GrantId</c>).
+    /// </summary>
+    public int AbortStreamsByDeviceOrGrant(
+        string deviceOrGrantId,
+        string errorCode = MirrorErrorCodes.TransferAborted,
+        string reason = "Disconnected by operator.")
+    {
+        if (string.IsNullOrWhiteSpace(deviceOrGrantId))
+        {
+            return 0;
+        }
+
+        var selector = deviceOrGrantId.Trim();
+        var abortedCount = 0;
+        foreach (var kvp in _transfers)
+        {
+            var transfer = kvp.Value;
+            if (string.Equals(transfer.GrantId, selector, StringComparison.Ordinal) ||
+                string.Equals(transfer.ClientDeviceId, selector, StringComparison.Ordinal))
+            {
+                abortedCount++;
+                SendResetControl(transfer.StreamId, errorCode, reason);
+                transfer.AbortFromRevocation(errorCode, reason);
+            }
+        }
+
+        return abortedCount;
+    }
+
+    /// <summary>
     /// Immediately aborts every active file transfer bound to <paramref name="grantId"/> (live revocation),
     /// releasing file handles (preserving <c>.part</c> for future resume) and sending <c>STREAM_RESET</c>.
     /// </summary>
@@ -208,6 +275,7 @@ public sealed class AgentFileTransferHandler : IAsyncDisposable
         var direction = open.Direction?.Trim().ToLowerInvariant() ?? string.Empty;
         var actionName = direction == MirrorProtocolConstants.FileDirectionDownload ? "file_download" : "file_upload";
         var acquiredGate = false;
+        ActiveSessionSnapshot? startedSnapshot = null;
 
         try
         {
@@ -236,7 +304,19 @@ public sealed class AgentFileTransferHandler : IAsyncDisposable
                 return;
             }
 
-            active.SetAuthContext(auth.ClientDeviceId, auth.GrantId, auth.AuthMethod);
+            var summaryLeaf = !string.IsNullOrWhiteSpace(open.RemotePath)
+                ? Path.GetFileName(open.RemotePath.Trim().TrimEnd('/', '\\'))
+                : actionName;
+            active.SetAuthContext(auth.ClientDeviceId, auth.GrantId, auth.AuthMethod, actionName, open.E2ee is not null, summaryLeaf);
+            startedSnapshot = active.ToSnapshot();
+            try
+            {
+                _options.OnSessionStarted?.Invoke(startedSnapshot);
+            }
+            catch
+            {
+                // Ignore observer failures.
+            }
 
             // 2. Concurrency limit
             if (!_concurrencyGate.Wait(0))
@@ -444,6 +524,18 @@ public sealed class AgentFileTransferHandler : IAsyncDisposable
         }
         finally
         {
+            if (startedSnapshot is not null)
+            {
+                try
+                {
+                    _options.OnSessionEnded?.Invoke(startedSnapshot);
+                }
+                catch
+                {
+                    // Ignore observer failures.
+                }
+            }
+
             _transfers.TryRemove(streamId, out _);
             if (acquiredGate)
             {
@@ -1970,6 +2062,7 @@ public sealed class AgentFileTransferHandler : IAsyncDisposable
         public ActiveFileTransfer(uint streamId, CancellationToken sessionToken)
         {
             StreamId = streamId;
+            StartedAtIso = DateTimeOffset.UtcNow.ToString("O");
             _abortCts = CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
             _inboundChannel = Channel.CreateUnbounded<MirrorFrame>(new UnboundedChannelOptions
             {
@@ -1980,6 +2073,16 @@ public sealed class AgentFileTransferHandler : IAsyncDisposable
         }
 
         public uint StreamId { get; }
+
+        public string StartedAtIso { get; }
+
+        public bool IsSessionActive { get; private set; }
+
+        public string Kind { get; private set; } = "file_upload";
+
+        public bool E2ee { get; private set; }
+
+        public string? Summary { get; private set; }
 
         public string? ClientDeviceId { get; private set; }
 
@@ -1997,12 +2100,33 @@ public sealed class AgentFileTransferHandler : IAsyncDisposable
 
         public Task? CompletionTask { get; set; }
 
-        public void SetAuthContext(string? clientDeviceId, string? grantId, string? authMethod)
+        public void SetAuthContext(
+            string? clientDeviceId,
+            string? grantId,
+            string? authMethod,
+            string kind = "file_upload",
+            bool e2ee = false,
+            string? summary = null)
         {
             ClientDeviceId = clientDeviceId;
             GrantId = grantId;
             AuthMethod = authMethod;
+            Kind = kind;
+            E2ee = e2ee;
+            Summary = summary;
+            IsSessionActive = true;
         }
+
+        public ActiveSessionSnapshot ToSnapshot() => new()
+        {
+            StreamId = StreamId,
+            Kind = Kind,
+            ClientDeviceId = ClientDeviceId,
+            GrantId = GrantId,
+            E2ee = E2ee,
+            Summary = Summary,
+            StartedAt = StartedAtIso,
+        };
 
         public StreamSendWindow InitializeSendWindow(int windowBytes)
         {

@@ -17,6 +17,9 @@ public static class MirrorSecretKeys
     /// <summary>Optional environment variable providing a one-time join code for non-interactive client pairing.</summary>
     public const string EnvJoinCode = "DOTRACK_MIRROR_JOIN_CODE";
 
+    /// <summary>Optional environment variable providing a self-contained <c>dmj1_...</c> join token for non-interactive <c>mirror join</c>.</summary>
+    public const string EnvJoinToken = "DOTRACK_MIRROR_JOIN_TOKEN";
+
     /// <summary>Default <c>ISecretStore</c> key for the caller token.</summary>
     public const string DefaultCallerTokenKey = "caller-token";
 

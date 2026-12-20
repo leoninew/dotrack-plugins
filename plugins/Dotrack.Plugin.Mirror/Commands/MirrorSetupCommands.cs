@@ -306,7 +306,7 @@ public sealed class MirrorSetupAgentCommand : CommandBase<MirrorSetupCommand>
             : $"dotrack mirror setup client -r {normalizedRelayUrl} -t {validatedAgentId}";
 
         var configWarnings = MirrorSetupConfigShadowDetector.DetectOverrides(
-            context.Configuration,
+            context,
             profileName,
             savedRelayUrl: normalizedRelayUrl,
             savedDefaultTarget: null,
@@ -908,7 +908,7 @@ public sealed class MirrorSetupClientCommand : CommandBase<MirrorSetupCommand>
         const string nextExecCommand = "dotrack mirror exec -- <cmd>";
 
         var configWarnings = MirrorSetupConfigShadowDetector.DetectOverrides(
-            context.Configuration,
+            context,
             profileName,
             savedRelayUrl: normalizedRelayUrl,
             savedDefaultTarget: targetAgentId,
@@ -1039,30 +1039,31 @@ public sealed class MirrorSetupClientCommand : CommandBase<MirrorSetupCommand>
 internal static class MirrorSetupConfigShadowDetector
 {
     public static IReadOnlyList<string> DetectOverrides(
-        Microsoft.Extensions.Configuration.IConfiguration configuration,
+        ICommandContext context,
         string profileName,
         string? savedRelayUrl,
         string? savedDefaultTarget,
         string? savedAgentId)
     {
+        ArgumentNullException.ThrowIfNull(context);
         var warnings = new List<string>();
 
-        CheckKey(
-            configuration,
+        CheckEnvironmentOverride(
+            context,
             MirrorConfigurationKeys.RelayUrl,
             savedRelayUrl,
             profileName,
             normalizeUrl: true,
             warnings);
-        CheckKey(
-            configuration,
+        CheckEnvironmentOverride(
+            context,
             MirrorConfigurationKeys.DefaultTarget,
             savedDefaultTarget,
             profileName,
             normalizeUrl: false,
             warnings);
-        CheckKey(
-            configuration,
+        CheckEnvironmentOverride(
+            context,
             MirrorConfigurationKeys.AgentId,
             savedAgentId,
             profileName,
@@ -1072,8 +1073,8 @@ internal static class MirrorSetupConfigShadowDetector
         return warnings;
     }
 
-    private static void CheckKey(
-        Microsoft.Extensions.Configuration.IConfiguration configuration,
+    private static void CheckEnvironmentOverride(
+        ICommandContext context,
         string key,
         string? savedValue,
         string profileName,
@@ -1085,20 +1086,21 @@ internal static class MirrorSetupConfigShadowDetector
             return;
         }
 
-        var hostRaw = configuration[key];
-        if (string.IsNullOrWhiteSpace(hostRaw))
+        var envRaw = MirrorSettings.TryGetEnvironmentOverride(context, key);
+        if (string.IsNullOrWhiteSpace(envRaw))
         {
             return;
         }
 
-        var hostTrimmed = normalizeUrl ? hostRaw.Trim().TrimEnd('/') : hostRaw.Trim();
+        var envTrimmed = normalizeUrl ? envRaw.Trim().TrimEnd('/') : envRaw.Trim();
         var savedTrimmed = normalizeUrl ? savedValue.Trim().TrimEnd('/') : savedValue.Trim();
         var comparison = normalizeUrl ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-        if (!string.Equals(hostTrimmed, savedTrimmed, comparison))
+        if (!string.Equals(envTrimmed, savedTrimmed, comparison))
         {
+            var envName = MirrorSettings.GetEnvironmentVariableName(key);
             warnings.Add(
-                $"Host configuration '{key}' ('{hostTrimmed}') overrides profile '{profileName}' value ('{savedTrimmed}'). Run 'dotrack config unset {key}' (or remove the overriding environment variable) so zero-argument commands use '{savedTrimmed}'.");
+                $"Environment variable '{envName}' ('{envTrimmed}') overrides profile '{profileName}' value ('{savedTrimmed}'). Unset '{envName}' so zero-argument commands use '{savedTrimmed}'.");
         }
     }
 }

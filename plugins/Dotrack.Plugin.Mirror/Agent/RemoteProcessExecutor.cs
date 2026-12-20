@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Threading.Channels;
 using Dotrack.Plugin.Mirror.Configuration;
+using Dotrack.Plugin.Mirror.ControlPlane;
 using Dotrack.Plugin.Mirror.Policy;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Security;
@@ -78,6 +79,12 @@ public sealed record AgentExecutionOptions
 
     /// <summary>Optional test hook overriding available free disk space checks for file uploads.</summary>
     internal Func<string, long?>? FreeSpaceProvider { get; init; }
+
+    /// <summary>Optional callback invoked when an authenticated stream enters active execution.</summary>
+    internal Action<ActiveSessionSnapshot>? OnSessionStarted { get; init; }
+
+    /// <summary>Optional callback invoked when an active stream completes or aborts.</summary>
+    internal Action<ActiveSessionSnapshot>? OnSessionEnded { get; init; }
 }
 
 /// <summary>
@@ -217,6 +224,71 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
         {
             stream.AbortFromPeer(payload?.Code ?? MirrorErrorCodes.TunnelDisconnected, payload?.Reason ?? "Stream reset");
         }
+    }
+
+    /// <summary>
+    /// Returns non-secret snapshots of all currently active execution streams.
+    /// </summary>
+    public IReadOnlyList<ActiveSessionSnapshot> GetActiveSessionSnapshots()
+    {
+        var list = new List<ActiveSessionSnapshot>();
+        foreach (var kvp in _streams)
+        {
+            if (kvp.Value.IsSessionActive)
+            {
+                list.Add(kvp.Value.ToSnapshot());
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// Attempts to immediately abort a single active execution stream by <paramref name="streamId"/>.
+    /// </summary>
+    public bool TryAbortStream(
+        uint streamId,
+        string errorCode = MirrorErrorCodes.TransferAborted,
+        string reason = "Disconnected by operator.")
+    {
+        if (_streams.TryGetValue(streamId, out var stream))
+        {
+            SendResetControl(streamId, errorCode, reason);
+            stream.AbortFromPeer(errorCode, reason);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Immediately aborts all active execution streams matching <paramref name="deviceOrGrantId"/>
+    /// (by <c>ClientDeviceId</c> or <c>GrantId</c>), sending <c>STREAM_RESET</c> and killing their process trees.
+    /// </summary>
+    public int AbortStreamsByDeviceOrGrant(
+        string deviceOrGrantId,
+        string errorCode = MirrorErrorCodes.TransferAborted,
+        string reason = "Disconnected by operator.")
+    {
+        if (string.IsNullOrWhiteSpace(deviceOrGrantId))
+        {
+            return 0;
+        }
+
+        var selector = deviceOrGrantId.Trim();
+        var abortedCount = 0;
+        foreach (var kvp in _streams)
+        {
+            if (string.Equals(kvp.Value.GrantId, selector, StringComparison.Ordinal) ||
+                string.Equals(kvp.Value.ClientDeviceId, selector, StringComparison.Ordinal))
+            {
+                SendResetControl(kvp.Key, errorCode, reason);
+                kvp.Value.AbortFromPeer(errorCode, reason);
+                abortedCount++;
+            }
+        }
+
+        return abortedCount;
     }
 
     /// <summary>
@@ -652,20 +724,52 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
         }
 
         // 5. Bind authorization & E2EE metadata to the already-registered active stream
+        var summary = open.Argv is { Count: > 0 } && !string.IsNullOrWhiteSpace(open.Argv[0])
+            ? Path.GetFileName(open.Argv[0].Trim())
+            : "exec";
         active.ConfigureSession(
             auth.GrantId,
             auth.ClientDeviceId,
             auth.AuthMethod,
             e2eeSession,
-            agentE2eeHandshake);
+            agentE2eeHandshake,
+            summary);
 
         if (active.WasAborted || _sessionCts.IsCancellationRequested)
         {
             return;
         }
 
-        await RunProcessForStreamAsync(active, open, requestId, effectiveWorkDir, envKeys, startedTimestamp)
-            .ConfigureAwait(false);
+        var sessionSnapshot = active.ToSnapshot();
+        var notifiedStart = true;
+        try
+        {
+            _options.OnSessionStarted?.Invoke(sessionSnapshot);
+        }
+        catch
+        {
+            // Ignore observer failures.
+        }
+
+        try
+        {
+            await RunProcessForStreamAsync(active, open, requestId, effectiveWorkDir, envKeys, startedTimestamp)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            if (notifiedStart)
+            {
+                try
+                {
+                    _options.OnSessionEnded?.Invoke(sessionSnapshot);
+                }
+                catch
+                {
+                    // Ignore observer failures.
+                }
+            }
+        }
         }
         finally
         {
@@ -1487,6 +1591,8 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
         private string? _grantId;
         private string? _clientDeviceId;
         private string? _authMethod;
+        private string? _summary;
+        private int _sessionActive;
         private MirrorE2eeSession? _e2eeSession;
         private E2eeHandshakePayload? _agentE2eeHandshake;
         private int _timedOut;
@@ -1508,6 +1614,7 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
             E2eeHandshakePayload? agentE2eeHandshake = null)
         {
             StreamId = streamId;
+            StartedAtIso = DateTimeOffset.UtcNow.ToString("O");
             _grantId = grantId;
             _clientDeviceId = clientDeviceId;
             _authMethod = authMethod;
@@ -1526,6 +1633,10 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
 
         public uint StreamId { get; }
 
+        public string StartedAtIso { get; }
+
+        public bool IsSessionActive => Volatile.Read(ref _sessionActive) != 0;
+
         public string? GrantId => Volatile.Read(ref _grantId);
 
         public string? ClientDeviceId => Volatile.Read(ref _clientDeviceId);
@@ -1536,17 +1647,31 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
 
         public E2eeHandshakePayload? AgentE2eeHandshake => Volatile.Read(ref _agentE2eeHandshake);
 
+        public ActiveSessionSnapshot ToSnapshot() => new()
+        {
+            StreamId = StreamId,
+            Kind = "exec",
+            ClientDeviceId = ClientDeviceId,
+            GrantId = GrantId,
+            E2ee = E2eeSession is not null,
+            Summary = Volatile.Read(ref _summary),
+            StartedAt = StartedAtIso,
+        };
+
         public void ConfigureSession(
             string? grantId,
             string? clientDeviceId,
             string? authMethod,
             MirrorE2eeSession? e2eeSession,
-            E2eeHandshakePayload? agentE2eeHandshake)
+            E2eeHandshakePayload? agentE2eeHandshake,
+            string? summary = null)
         {
             Volatile.Write(ref _grantId, grantId);
             Volatile.Write(ref _clientDeviceId, clientDeviceId);
             Volatile.Write(ref _authMethod, authMethod);
             Volatile.Write(ref _agentE2eeHandshake, agentE2eeHandshake);
+            Volatile.Write(ref _summary, summary);
+            Volatile.Write(ref _sessionActive, 1);
 
             if (Volatile.Read(ref _disposed) != 0)
             {

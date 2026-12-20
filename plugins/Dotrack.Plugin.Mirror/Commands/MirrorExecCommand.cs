@@ -112,10 +112,9 @@ public sealed class MirrorExecCommand : CommandBase<MirrorRootCommand>
         var authMode = MirrorAuthModeParser.Parse(AuthMode, "mirror exec");
         var settings = MirrorSettings.FromContext(context);
         var effectiveUseE2ee = E2ee || (!NoE2ee && !Detach && settings.DefaultE2ee);
-        var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror exec");
-
-        var rawTarget = !string.IsNullOrWhiteSpace(Target) ? Target : settings.DefaultTarget;
-        var targetAgentId = AgentIdValidator.ValidateOrThrow(rawTarget, "mirror exec", "--target");
+        var resolvedTarget = MirrorTargetResolver.Resolve(context, settings, _trustStore, Target, Relay, "mirror exec");
+        var relayBaseUri = resolvedTarget.RelayBaseUri;
+        var targetAgentId = resolvedTarget.AgentId;
 
         var argv = ExtractRemoteArgv(context.UnmatchedTokens);
         if (argv.Count == 0 || string.IsNullOrWhiteSpace(argv[0]))
@@ -133,7 +132,7 @@ public sealed class MirrorExecCommand : CommandBase<MirrorRootCommand>
         var identity = _identityStore.TryGet(context.Paths.DataDirectory);
         var deviceSeed = _identityStore.TryGetPrivateKeySeed(context.Secrets);
         var hasLocalDevice = identity is not null && !string.IsNullOrEmpty(deviceSeed);
-        var pairedTarget = _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId);
+        var pairedTarget = resolvedTarget.PairedTarget ?? _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId);
         var isTargetPaired = hasLocalDevice && pairedTarget is not null;
 
         bool useDeviceAuth;

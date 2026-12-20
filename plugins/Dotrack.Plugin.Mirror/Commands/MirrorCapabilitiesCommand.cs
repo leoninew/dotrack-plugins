@@ -22,6 +22,7 @@ public sealed class MirrorCapabilitiesCommand : CommandBase<MirrorRootCommand>
     private readonly IRelayHttpClient _relayHttpClient;
     private readonly MirrorCredentialResolver _credentialResolver;
     private readonly DeviceIdentityStore _identityStore;
+    private readonly TrustedDeviceStore _trustStore;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorCapabilitiesCommand"/> class for DI activation.
@@ -30,20 +31,33 @@ public sealed class MirrorCapabilitiesCommand : CommandBase<MirrorRootCommand>
     public MirrorCapabilitiesCommand(
         IRelayHttpClient relayHttpClient,
         MirrorCredentialResolver credentialResolver,
-        DeviceIdentityStore identityStore)
+        DeviceIdentityStore identityStore,
+        TrustedDeviceStore trustStore)
     {
         _relayHttpClient = relayHttpClient ?? throw new ArgumentNullException(nameof(relayHttpClient));
         _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
         _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
+        _trustStore = trustStore ?? throw new ArgumentNullException(nameof(trustStore));
     }
 
     /// <summary>
-    /// Convenience constructor using the default <see cref="DeviceIdentityStore"/>.
+    /// Compatibility constructor using the default <see cref="TrustedDeviceStore"/>.
+    /// </summary>
+    public MirrorCapabilitiesCommand(
+        IRelayHttpClient relayHttpClient,
+        MirrorCredentialResolver credentialResolver,
+        DeviceIdentityStore identityStore)
+        : this(relayHttpClient, credentialResolver, identityStore, new TrustedDeviceStore())
+    {
+    }
+
+    /// <summary>
+    /// Convenience constructor using default stores.
     /// </summary>
     public MirrorCapabilitiesCommand(
         IRelayHttpClient relayHttpClient,
         MirrorCredentialResolver credentialResolver)
-        : this(relayHttpClient, credentialResolver, new DeviceIdentityStore())
+        : this(relayHttpClient, credentialResolver, new DeviceIdentityStore(), new TrustedDeviceStore())
     {
     }
 
@@ -79,12 +93,19 @@ public sealed class MirrorCapabilitiesCommand : CommandBase<MirrorRootCommand>
         }
 
         var settings = MirrorSettings.FromContext(context);
-        var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror capabilities");
-
         var rawExplicitTarget = !string.IsNullOrWhiteSpace(Target) ? Target : TargetArgument;
-        var validatedTarget = !string.IsNullOrWhiteSpace(rawExplicitTarget)
-            ? AgentIdValidator.ValidateOrThrow(rawExplicitTarget, "mirror capabilities", "--target")
-            : null;
+        Uri relayBaseUri;
+        string? validatedTarget = null;
+        if (!string.IsNullOrWhiteSpace(rawExplicitTarget))
+        {
+            var resolvedTarget = MirrorTargetResolver.Resolve(context, settings, _trustStore, rawExplicitTarget, Relay, "mirror capabilities");
+            validatedTarget = resolvedTarget.AgentId;
+            relayBaseUri = resolvedTarget.RelayBaseUri;
+        }
+        else
+        {
+            relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror capabilities");
+        }
 
         var bearer = _credentialResolver.ResolveRelayHttpBearerToken(
             context.Secrets,
