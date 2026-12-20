@@ -574,7 +574,7 @@ public sealed class Stage3IntegrationTests : IDisposable
                 Tags = ["linux", "gpu"],
                 Policy = new AgentPolicyConfig
                 {
-                    AllowedCommands = [OperatingSystem.IsWindows() ? "cmd" : "sh"],
+                    AllowedCommands = [OperatingSystem.IsWindows() ? "cmd" : "/bin/sh"],
                     AllowShell = true,
                 },
             },

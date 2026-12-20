@@ -1462,6 +1462,8 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
         }
     }
 
+    private readonly record struct UnixProcessSnapshot(int Pid, long? StartTime);
+
     private static void TrySendPosixSignal(int pid, string signal)
     {
         if (OperatingSystem.IsWindows())
@@ -1473,6 +1475,7 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
         {
             MirrorProtocolConstants.SignalInt => "-INT",
             MirrorProtocolConstants.SignalTerm => "-TERM",
+            MirrorProtocolConstants.SignalKill => "-KILL",
             _ => "-TERM",
         };
 
@@ -1492,6 +1495,187 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
         catch
         {
             // Fallback to Process.Kill(entireProcessTree: true) after grace period.
+        }
+    }
+
+    private static IReadOnlyList<UnixProcessSnapshot> SnapshotUnixDescendants(int rootPid)
+    {
+        if (OperatingSystem.IsWindows() || rootPid <= 0)
+        {
+            return [];
+        }
+
+        return OperatingSystem.IsLinux() && Directory.Exists("/proc")
+            ? SnapshotLinuxDescendants(rootPid)
+            : SnapshotUnixDescendantsViaPs(rootPid);
+    }
+
+    private static List<UnixProcessSnapshot> SnapshotLinuxDescendants(int rootPid)
+    {
+        var childrenByParent = new Dictionary<int, List<UnixProcessSnapshot>>();
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories("/proc"))
+            {
+                var name = Path.GetFileName(dir);
+                if (!int.TryParse(name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var pid))
+                {
+                    continue;
+                }
+
+                if (!TryReadLinuxProcStat(pid, out var ppid, out var startTime, out var state) || state == 'Z')
+                {
+                    continue;
+                }
+
+                if (!childrenByParent.TryGetValue(ppid, out var list))
+                {
+                    list = [];
+                    childrenByParent[ppid] = list;
+                }
+
+                list.Add(new UnixProcessSnapshot(pid, startTime));
+            }
+        }
+        catch
+        {
+            return [];
+        }
+
+        return CollectDescendantsBfs(rootPid, childrenByParent);
+    }
+
+    private static bool TryReadLinuxProcStat(int pid, out int ppid, out long startTime, out char state)
+    {
+        ppid = 0;
+        startTime = 0;
+        state = '\0';
+
+        try
+        {
+            var stat = File.ReadAllText($"/proc/{pid}/stat");
+            var closeParen = stat.LastIndexOf(')');
+            if (closeParen < 0 || closeParen + 2 >= stat.Length)
+            {
+                return false;
+            }
+
+            var fields = stat[(closeParen + 2)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (fields.Length <= 19 || fields[0].Length == 0)
+            {
+                return false;
+            }
+
+            state = fields[0][0];
+            return int.TryParse(fields[1], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out ppid)
+                && long.TryParse(fields[19], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out startTime);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static List<UnixProcessSnapshot> SnapshotUnixDescendantsViaPs(int rootPid)
+    {
+        var childrenByParent = new Dictionary<int, List<UnixProcessSnapshot>>();
+        try
+        {
+            using var ps = Process.Start(new ProcessStartInfo
+            {
+                FileName = "/bin/ps",
+                ArgumentList = { "-eo", "pid=,ppid=" },
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            });
+            if (ps is null)
+            {
+                return [];
+            }
+
+            var output = ps.StandardOutput.ReadToEnd();
+            ps.WaitForExit(1000);
+
+            foreach (var rawLine in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = rawLine.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length < 2
+                    || !int.TryParse(parts[0], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var pid)
+                    || !int.TryParse(parts[1], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var ppid))
+                {
+                    continue;
+                }
+
+                if (!childrenByParent.TryGetValue(ppid, out var list))
+                {
+                    list = [];
+                    childrenByParent[ppid] = list;
+                }
+
+                list.Add(new UnixProcessSnapshot(pid, null));
+            }
+        }
+        catch
+        {
+            return [];
+        }
+
+        return CollectDescendantsBfs(rootPid, childrenByParent);
+    }
+
+    private static List<UnixProcessSnapshot> CollectDescendantsBfs(
+        int rootPid,
+        Dictionary<int, List<UnixProcessSnapshot>> childrenByParent)
+    {
+        var result = new List<UnixProcessSnapshot>();
+        var visited = new HashSet<int> { rootPid };
+        var queue = new Queue<int>();
+        queue.Enqueue(rootPid);
+
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            if (!childrenByParent.TryGetValue(current, out var children))
+            {
+                continue;
+            }
+
+            foreach (var child in children)
+            {
+                if (visited.Add(child.Pid))
+                {
+                    result.Add(child);
+                    queue.Enqueue(child.Pid);
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static void TryKillUnixDescendants(IReadOnlyList<UnixProcessSnapshot> descendants)
+    {
+        if (OperatingSystem.IsWindows() || descendants.Count == 0)
+        {
+            return;
+        }
+
+        for (var i = descendants.Count - 1; i >= 0; i--)
+        {
+            var desc = descendants[i];
+            if (OperatingSystem.IsLinux() && desc.StartTime.HasValue)
+            {
+                if (!TryReadLinuxProcStat(desc.Pid, out _, out var currentStartTime, out var state)
+                    || state == 'Z'
+                    || currentStartTime != desc.StartTime.Value)
+                {
+                    continue;
+                }
+            }
+
+            TrySendPosixSignal(desc.Pid, MirrorProtocolConstants.SignalKill);
         }
     }
 
@@ -1750,12 +1934,20 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
                 }
             }
 
+            // Snapshot Unix descendants BEFORE signalling pid so background grandchildren
+            // reparented to PID 1 when a parent shell exits on SIGINT/SIGTERM are still cleaned up.
+            var descendants = SnapshotUnixDescendants(pid);
+
             // On Unix, attempt graceful SIGINT/SIGTERM first, then escalate to Kill(entireProcessTree: true) after grace period.
             _ = Task.Run(async () =>
             {
                 try
                 {
                     TrySendPosixSignal(pid, normalized);
+                    for (var i = descendants.Count - 1; i >= 0; i--)
+                    {
+                        TrySendPosixSignal(descendants[i].Pid, normalized);
+                    }
                 }
                 catch
                 {
@@ -1775,6 +1967,8 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
                 {
                     TryKillProcessTree(_process);
                 }
+
+                TryKillUnixDescendants(descendants);
             });
         }
 
