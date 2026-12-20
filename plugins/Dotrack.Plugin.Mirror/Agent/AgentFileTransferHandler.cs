@@ -1883,7 +1883,7 @@ public sealed class AgentFileTransferHandler : IAsyncDisposable
 
             return null;
         }
-        catch (OperationCanceledException) when (!active.AbortedToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (idleCts.IsCancellationRequested && !active.AbortedToken.IsCancellationRequested)
         {
             active.MarkTimedOut();
             return null;
@@ -1906,7 +1906,7 @@ public sealed class AgentFileTransferHandler : IAsyncDisposable
         {
             return await sendWindow.AcquireAtLeastAsync(minBytes, maxBytes, idleCts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!active.AbortedToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (idleCts.IsCancellationRequested && !active.AbortedToken.IsCancellationRequested)
         {
             active.MarkTimedOut();
             throw;
@@ -1921,7 +1921,7 @@ public sealed class AgentFileTransferHandler : IAsyncDisposable
         {
             await _sender.EnqueueDataAsync(frame, idleCts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!active.AbortedToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (idleCts.IsCancellationRequested && !active.AbortedToken.IsCancellationRequested)
         {
             active.MarkTimedOut();
             throw;

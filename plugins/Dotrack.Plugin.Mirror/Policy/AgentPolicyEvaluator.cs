@@ -344,6 +344,25 @@ public sealed class AgentPolicyEvaluator
     /// </summary>
     public static string ResolvePathWithSymlinks(string fullPath)
     {
+        const int maxPasses = 16;
+        var current = Path.GetFullPath(fullPath);
+
+        for (var pass = 0; pass < maxPasses; pass++)
+        {
+            var resolved = ResolvePathWithSymlinksSinglePass(current);
+            if (string.Equals(resolved, current, StringComparison.Ordinal))
+            {
+                return resolved;
+            }
+
+            current = resolved;
+        }
+
+        return current;
+    }
+
+    private static string ResolvePathWithSymlinksSinglePass(string fullPath)
+    {
         var normalized = Path.GetFullPath(fullPath);
         var root = Path.GetPathRoot(normalized);
         if (string.IsNullOrEmpty(root))

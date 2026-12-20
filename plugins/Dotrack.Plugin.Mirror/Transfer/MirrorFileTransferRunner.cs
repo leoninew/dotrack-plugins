@@ -823,8 +823,8 @@ public sealed class MirrorFileTransferRunner
                             remoteReset = frame.Value.Payload.IsEmpty
                                 ? new StreamResetPayload { Code = MirrorErrorCodes.TransferAborted, Reason = "Upload reset by peer." }
                                 : frame.Value.DecodeJsonPayload<StreamResetPayload>();
-                            sendWindow.Abort();
                             await transferCts.CancelAsync().ConfigureAwait(false);
+                            sendWindow.Abort();
                             agentDoneTcs.TrySetResult(false);
                             break;
                         }
@@ -843,6 +843,7 @@ public sealed class MirrorFileTransferRunner
                 catch (Exception ex)
                 {
                     receiveError = ex;
+                    await transferCts.CancelAsync().ConfigureAwait(false);
                     sendWindow.Abort();
                 }
                 finally
@@ -2297,8 +2298,8 @@ public sealed class MirrorFileTransferRunner
                             ? new StreamResetPayload { Code = MirrorErrorCodes.TransferAborted, Reason = "Upload reset by peer." }
                             : frame.Value.DecodeJsonPayload<StreamResetPayload>();
                         onReset(reset);
-                        sendWindow.Abort();
                         await transferCts.CancelAsync().ConfigureAwait(false);
+                        sendWindow.Abort();
                         agentDoneTcs.TrySetResult(false);
                         break;
                     }
@@ -2317,6 +2318,7 @@ public sealed class MirrorFileTransferRunner
             catch (Exception ex)
             {
                 onError(ex);
+                await transferCts.CancelAsync().ConfigureAwait(false);
                 sendWindow.Abort();
             }
             finally
@@ -2531,7 +2533,7 @@ public sealed class MirrorFileTransferRunner
         {
             return await channel.ReceiveFrameAsync(idleCts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (idleCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException($"Transfer idle timeout after {idleTimeout.TotalSeconds:0}s.");
         }
@@ -2550,7 +2552,7 @@ public sealed class MirrorFileTransferRunner
         {
             return await sendWindow.AcquireAtLeastAsync(minBytes, maxBytes, idleCts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (idleCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException($"Upload send-window idle timeout after {idleTimeout.TotalSeconds:0}s.");
         }
@@ -2568,7 +2570,7 @@ public sealed class MirrorFileTransferRunner
         {
             await sender.EnqueueDataAsync(frame, idleCts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (idleCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException($"Upload outbound queue idle timeout after {idleTimeout.TotalSeconds:0}s.");
         }
