@@ -9,7 +9,7 @@
     <AnalysisLevel>latest</AnalysisLevel>
     <Deterministic>true</Deterministic>
 
-    <VersionPrefix>0.2.1</VersionPrefix>
+    <VersionPrefix>0.2.2</VersionPrefix>
     <Authors>Dotrack</Authors>
     <Copyright>Copyright (c) 2026 leoninew</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
