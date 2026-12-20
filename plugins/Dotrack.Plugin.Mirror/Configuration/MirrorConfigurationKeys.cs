@@ -30,9 +30,6 @@ public static class MirrorConfigurationKeys
     /// <summary>Whether <c>mirror exec</c> enables Stage 3 end-to-end encryption by default.</summary>
     public const string DefaultE2ee = "mirror:defaultE2ee";
 
-    /// <summary>Default caller authorization mode (<c>auto</c>, <c>device</c>, or <c>token</c>).</summary>
-    public const string AuthMode = "mirror:authMode";
-
     /// <summary>GitHub repository (<c>owner/repo</c>) hosting <c>mirror-relay</c> release binaries.</summary>
     public const string RelayRepo = "mirror:relayRepo";
 

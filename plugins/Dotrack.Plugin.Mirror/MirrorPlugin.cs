@@ -101,10 +101,6 @@ public sealed class MirrorPlugin : IDotrackPlugin
         builder.AddCommand<MirrorShortcutUninstallCommand>();
         builder.AddCommand<MirrorShortcutStatusCommand>();
 
-        builder.AddCommand<MirrorSetupCommand>();
-        builder.AddCommand<MirrorSetupAgentCommand>();
-        builder.AddCommand<MirrorSetupClientCommand>();
-
         builder.AddCommand<MirrorRelayCommand>();
         builder.AddCommand<MirrorRelayDownloadCommand>();
         builder.AddCommand<MirrorRelayPathCommand>();
@@ -121,14 +117,8 @@ public sealed class MirrorPlugin : IDotrackPlugin
         builder.AddCommand<MirrorDeviceShowCommand>();
         builder.AddCommand<MirrorDeviceRotateCommand>();
 
-        builder.AddCommand<MirrorPairCommand>();
-        builder.AddCommand<MirrorInviteCommand>();
-
         builder.AddCommand<MirrorTrustCommand>();
         builder.AddCommand<MirrorTrustListCommand>();
-        builder.AddCommand<MirrorTrustPendingCommand>();
-        builder.AddCommand<MirrorTrustApproveCommand>();
-        builder.AddCommand<MirrorTrustRejectCommand>();
         builder.AddCommand<MirrorTrustRevokeCommand>();
 
         builder.AddCommand<MirrorAliasCommand>();
@@ -147,7 +137,6 @@ public sealed class MirrorPlugin : IDotrackPlugin
         builder.AddCommand<MirrorJobsLogsCommand>();
         builder.AddCommand<MirrorJobsCancelCommand>();
         builder.AddCommand<MirrorPingCommand>();
-        builder.AddCommand<MirrorAgentCommand>();
         builder.AddCommand<MirrorExecCommand>();
         builder.AddCommand<MirrorPushCommand>();
         builder.AddCommand<MirrorPullCommand>();

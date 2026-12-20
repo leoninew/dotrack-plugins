@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.RegularExpressions;
 using Dotrack.Abstractions.Commands;
 using Dotrack.Plugin.Mirror.Protocol;
@@ -7,26 +6,20 @@ using Dotrack.Plugin.Mirror.Security;
 namespace Dotrack.Plugin.Mirror.Device;
 
 /// <summary>
-/// Multi-process-safe atomic storage for trusted client devices, pending pairing requests,
-/// operator pairing decisions, grant revocation events, and client-side paired targets under
-/// <c>&lt;DataDir&gt;/mirror/</c>. Shared by <c>mirror trust</c>, <c>mirror pair</c>, <c>mirror agent</c>, and <c>mirror exec</c>.
+/// Multi-process-safe atomic storage for trusted client devices, grant revocation events,
+/// and client-side paired targets under <c>&lt;DataDir&gt;/mirror/</c>.
+/// Shared by <c>mirror trust</c>, <c>mirror join</c>, <c>mirror up</c>, <c>mirror hosts</c>, and <c>mirror exec</c>.
 /// </summary>
 public sealed class TrustedDeviceStore
 {
-    /// <summary>Error code used when no pending pairing matches the supplied code or request ID.</summary>
-    public const string ErrorPairingNotFound = "pairing_not_found";
+    /// <summary>Regular expression pattern for valid paired host alias values (1-64 chars).</summary>
+    public const string HostAliasPattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$";
+
+    private static readonly Regex HostAliasRegex = new(HostAliasPattern, RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>Returns the path to <c>&lt;DataDir&gt;/mirror/trusted-devices.json</c>.</summary>
     public static string GetTrustedDevicesPath(string dataDirectory) =>
         Path.Combine(ValidateDataDirectory(dataDirectory), "mirror", "trusted-devices.json");
-
-    /// <summary>Returns the path to <c>&lt;DataDir&gt;/mirror/pending-pairings.json</c>.</summary>
-    public static string GetPendingPairingsPath(string dataDirectory) =>
-        Path.Combine(ValidateDataDirectory(dataDirectory), "mirror", "pending-pairings.json");
-
-    /// <summary>Returns the path to <c>&lt;DataDir&gt;/mirror/pair-decisions.json</c>.</summary>
-    public static string GetPairDecisionsPath(string dataDirectory) =>
-        Path.Combine(ValidateDataDirectory(dataDirectory), "mirror", "pair-decisions.json");
 
     /// <summary>Returns the path to <c>&lt;DataDir&gt;/mirror/revocations.json</c>.</summary>
     public static string GetRevocationsPath(string dataDirectory) =>
@@ -83,166 +76,7 @@ public sealed class TrustedDeviceStore
     }
 
     /// <summary>
-    /// Persists or updates a pending pairing request in <c>pending-pairings.json</c> while pruning expired entries.
-    /// </summary>
-    public void AddOrUpdatePendingPairing(
-        string dataDirectory,
-        PendingPairingRecord record,
-        DateTimeOffset? now = null)
-    {
-        ArgumentNullException.ThrowIfNull(record);
-
-        var path = GetPendingPairingsPath(dataDirectory);
-        var currentTime = now ?? DateTimeOffset.UtcNow;
-
-        AtomicJsonFileStore.ExecuteWithFileLock(path, () =>
-        {
-            var doc = AtomicJsonFileStore.ReadOrDefault<PendingPairingsDocument>(path) ?? new PendingPairingsDocument();
-            var retained = doc.Pending
-                .Where(p => !string.Equals(p.RequestId, record.RequestId, StringComparison.Ordinal) &&
-                            !IsExpired(p.ExpiresAt, currentTime))
-                .ToList();
-
-            retained.Add(record);
-            AtomicJsonFileStore.WriteAtomic(path, new PendingPairingsDocument { Pending = retained });
-            return true;
-        });
-    }
-
-    /// <summary>
-    /// Lists pending pairing requests from <c>pending-pairings.json</c>, filtering out expired requests by default.
-    /// </summary>
-    public IReadOnlyList<PendingPairingRecord> ListPendingPairings(
-        string dataDirectory,
-        bool includeExpired = false,
-        DateTimeOffset? now = null)
-    {
-        var path = GetPendingPairingsPath(dataDirectory);
-        var currentTime = now ?? DateTimeOffset.UtcNow;
-        var doc = AtomicJsonFileStore.ReadOrDefault<PendingPairingsDocument>(path);
-        if (doc?.Pending is null || doc.Pending.Count == 0)
-        {
-            return [];
-        }
-
-        return doc.Pending
-            .Where(p => includeExpired || !IsExpired(p.ExpiresAt, currentTime))
-            .OrderBy(static p => p.ReceivedAt, StringComparer.Ordinal)
-            .ThenBy(static p => p.RequestId, StringComparer.Ordinal)
-            .ToArray();
-    }
-
-    /// <summary>
-    /// Approves a pending pairing matched by <c>confirmCode</c> or <c>requestId</c>:
-    /// verifies it has not expired, generates a <c>grt_&lt;24hex&gt;</c> grant ID,
-    /// writes the trusted device to <c>trusted-devices.json</c>, removes it from <c>pending-pairings.json</c>,
-    /// and appends an approval decision to <c>pair-decisions.json</c> for online <c>mirror agent</c> delivery.
-    /// </summary>
-    public TrustApproveResult ApprovePairing(
-        string dataDirectory,
-        string codeOrRequestId,
-        DateTimeOffset? now = null)
-    {
-        if (string.IsNullOrWhiteSpace(codeOrRequestId))
-        {
-            throw new TrustStoreException(ErrorPairingNotFound, "Confirmation code or request ID is required.");
-        }
-
-        var selector = codeOrRequestId.Trim();
-        var currentTime = now ?? DateTimeOffset.UtcNow;
-        var pendingPath = GetPendingPairingsPath(dataDirectory);
-        var trustedPath = GetTrustedDevicesPath(dataDirectory);
-        var decisionsPath = GetPairDecisionsPath(dataDirectory);
-
-        PendingPairingRecord? matched = null;
-        var matchedExpired = false;
-
-        AtomicJsonFileStore.ExecuteWithFileLock(pendingPath, () =>
-        {
-            var doc = AtomicJsonFileStore.ReadOrDefault<PendingPairingsDocument>(pendingPath) ?? new PendingPairingsDocument();
-            var remaining = new List<PendingPairingRecord>(doc.Pending.Count);
-
-            foreach (var item in doc.Pending)
-            {
-                if (matched is null && MatchesPendingSelector(item, selector))
-                {
-                    matched = item;
-                    matchedExpired = IsExpired(item.ExpiresAt, currentTime);
-                    // Remove matched item from pending queue either way (approved or expired cleanup).
-                    continue;
-                }
-
-                if (!IsExpired(item.ExpiresAt, currentTime))
-                {
-                    remaining.Add(item);
-                }
-            }
-
-            if (matched is not null || remaining.Count != doc.Pending.Count)
-            {
-                AtomicJsonFileStore.WriteAtomic(pendingPath, new PendingPairingsDocument { Pending = remaining });
-            }
-
-            return true;
-        });
-
-        if (matched is null)
-        {
-            throw new TrustStoreException(
-                ErrorPairingNotFound,
-                $"No pending pairing found matching '{selector}'.");
-        }
-
-        if (matchedExpired)
-        {
-            throw new TrustStoreException(
-                MirrorErrorCodes.PairingExpired,
-                $"Pairing request '{matched.RequestId}' (code {matched.ConfirmCode}) expired at {matched.ExpiresAt}.");
-        }
-
-        var approvedAt = currentTime.ToString("O");
-        var grantId = Ed25519DeviceCrypto.GenerateGrantId();
-
-        var trustedRecord = new TrustedDeviceRecord
-        {
-            DeviceId = matched.ClientDeviceId,
-            GrantId = grantId,
-            Label = matched.DeviceLabel,
-            KeyAlgorithm = matched.ClientKeyAlgorithm,
-            PublicKey = matched.ClientPublicKey,
-            Fingerprint = matched.ClientFingerprint,
-            ApprovedAt = approvedAt,
-            Revoked = false,
-            RevokedAt = null,
-        };
-
-        AtomicJsonFileStore.ExecuteWithFileLock(trustedPath, () =>
-        {
-            var doc = AtomicJsonFileStore.ReadOrDefault<TrustedDevicesDocument>(trustedPath) ?? new TrustedDevicesDocument();
-            var devices = doc.Devices
-                .Where(d => !string.Equals(d.DeviceId, trustedRecord.DeviceId, StringComparison.Ordinal))
-                .ToList();
-            devices.Add(trustedRecord);
-            AtomicJsonFileStore.WriteAtomic(trustedPath, new TrustedDevicesDocument { Devices = devices });
-            return true;
-        });
-
-        AppendDecision(decisionsPath, new PairDecisionRecord
-        {
-            RequestId = matched.RequestId,
-            Approved = true,
-            GrantId = grantId,
-            ClientDeviceId = matched.ClientDeviceId,
-            Reason = null,
-            DecidedAt = approvedAt,
-        });
-
-        return new TrustApproveResult(matched.RequestId, matched.ConfirmCode, trustedRecord);
-    }
-
-    /// <summary>
-    /// Directly approves a verified client device (for example, via a valid one-time join code proof)
-    /// without going through <c>pending-pairings.json</c> or <c>pair-decisions.json</c>,
+    /// Directly approves a verified client device (via a valid one-time join code proof),
     /// immediately issuing a fresh <c>grt_&lt;24hex&gt;</c> and writing to <c>trusted-devices.json</c>.
     /// </summary>
     public TrustedDeviceRecord ApproveDirect(
@@ -294,89 +128,9 @@ public sealed class TrustedDeviceStore
     }
 
     /// <summary>
-    /// Rejects a pending pairing matched by <c>confirmCode</c> or <c>requestId</c>, removing it from
-    /// <c>pending-pairings.json</c> and queueing a rejection decision in <c>pair-decisions.json</c>.
-    /// </summary>
-    public TrustRejectResult RejectPairing(
-        string dataDirectory,
-        string codeOrRequestId,
-        string? reason = null,
-        DateTimeOffset? now = null)
-    {
-        if (string.IsNullOrWhiteSpace(codeOrRequestId))
-        {
-            throw new TrustStoreException(ErrorPairingNotFound, "Confirmation code or request ID is required.");
-        }
-
-        var selector = codeOrRequestId.Trim();
-        var currentTime = now ?? DateTimeOffset.UtcNow;
-        var pendingPath = GetPendingPairingsPath(dataDirectory);
-        var decisionsPath = GetPairDecisionsPath(dataDirectory);
-
-        PendingPairingRecord? matched = null;
-        var matchedExpired = false;
-
-        AtomicJsonFileStore.ExecuteWithFileLock(pendingPath, () =>
-        {
-            var doc = AtomicJsonFileStore.ReadOrDefault<PendingPairingsDocument>(pendingPath) ?? new PendingPairingsDocument();
-            var remaining = new List<PendingPairingRecord>(doc.Pending.Count);
-
-            foreach (var item in doc.Pending)
-            {
-                if (matched is null && MatchesPendingSelector(item, selector))
-                {
-                    matched = item;
-                    matchedExpired = IsExpired(item.ExpiresAt, currentTime);
-                    continue;
-                }
-
-                if (!IsExpired(item.ExpiresAt, currentTime))
-                {
-                    remaining.Add(item);
-                }
-            }
-
-            if (matched is not null || remaining.Count != doc.Pending.Count)
-            {
-                AtomicJsonFileStore.WriteAtomic(pendingPath, new PendingPairingsDocument { Pending = remaining });
-            }
-
-            return true;
-        });
-
-        if (matched is null)
-        {
-            throw new TrustStoreException(
-                ErrorPairingNotFound,
-                $"No pending pairing found matching '{selector}'.");
-        }
-
-        if (matchedExpired)
-        {
-            throw new TrustStoreException(
-                MirrorErrorCodes.PairingExpired,
-                $"Pairing request '{matched.RequestId}' (code {matched.ConfirmCode}) expired at {matched.ExpiresAt}.");
-        }
-
-        var effectiveReason = string.IsNullOrWhiteSpace(reason) ? "Rejected by operator" : reason.Trim();
-
-        AppendDecision(decisionsPath, new PairDecisionRecord
-        {
-            RequestId = matched.RequestId,
-            Approved = false,
-            GrantId = null,
-            ClientDeviceId = matched.ClientDeviceId,
-            Reason = effectiveReason,
-            DecidedAt = currentTime.ToString("O"),
-        });
-
-        return new TrustRejectResult(matched.RequestId, matched.ConfirmCode, matched.ClientDeviceId, effectiveReason);
-    }
-
-    /// <summary>
     /// Revokes a trusted device matched by <c>deviceId</c> or <c>grantId</c>.
     /// Marks <c>revoked: true</c> atomically in <c>trusted-devices.json</c> (effective offline and across restarts)
-    /// AND queues a revocation event in <c>revocations.json</c> so an online <c>mirror agent</c> immediately
+    /// AND queues a revocation event in <c>revocations.json</c> so an online agent immediately
     /// sends <c>GRANT_REVOKED</c> and kills active process trees bound to that grant.
     /// </summary>
     public TrustRevokeResult RevokeDevice(
@@ -435,7 +189,6 @@ public sealed class TrustedDeviceStore
                 $"No trusted device found matching '{selector}'.");
         }
 
-        // Queue revocation event for online mirror agent pickup (even if already revoked, re-emit ensures relay sync).
         AppendRevocation(revocationsPath, new GrantRevocationRecord
         {
             GrantId = updatedRecord.GrantId,
@@ -447,31 +200,7 @@ public sealed class TrustedDeviceStore
     }
 
     /// <summary>
-    /// Atomically drains all queued pairing decisions from <c>pair-decisions.json</c> (consumed by <c>mirror agent</c>).
-    /// </summary>
-    public IReadOnlyList<PairDecisionRecord> DrainPendingDecisions(string dataDirectory)
-    {
-        var path = GetPairDecisionsPath(dataDirectory);
-        if (!File.Exists(path))
-        {
-            return [];
-        }
-
-        return AtomicJsonFileStore.ExecuteWithFileLock<IReadOnlyList<PairDecisionRecord>>(path, () =>
-        {
-            var doc = AtomicJsonFileStore.ReadOrDefault<PairDecisionsDocument>(path);
-            if (doc?.Decisions is null || doc.Decisions.Count == 0)
-            {
-                return [];
-            }
-
-            AtomicJsonFileStore.WriteAtomic(path, new PairDecisionsDocument { Decisions = [] });
-            return doc.Decisions.ToArray();
-        });
-    }
-
-    /// <summary>
-    /// Atomically drains all queued grant revocation events from <c>revocations.json</c> (consumed by <c>mirror agent</c>).
+    /// Atomically drains all queued grant revocation events from <c>revocations.json</c>.
     /// </summary>
     public IReadOnlyList<GrantRevocationRecord> DrainPendingRevocations(string dataDirectory)
     {
@@ -493,11 +222,6 @@ public sealed class TrustedDeviceStore
             return doc.Revocations.ToArray();
         });
     }
-
-    /// <summary>Regular expression pattern for valid paired host alias values (1-64 chars).</summary>
-    public const string HostAliasPattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$";
-
-    private static readonly Regex HostAliasRegex = new(HostAliasPattern, RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
     /// Returns <see langword="true"/> when <paramref name="alias"/> matches <see cref="HostAliasPattern"/>.
@@ -882,20 +606,6 @@ public sealed class TrustedDeviceStore
         return result.Count == 0 ? null : result;
     }
 
-    private static void AppendDecision(string decisionsPath, PairDecisionRecord decision)
-    {
-        AtomicJsonFileStore.ExecuteWithFileLock(decisionsPath, () =>
-        {
-            var doc = AtomicJsonFileStore.ReadOrDefault<PairDecisionsDocument>(decisionsPath) ?? new PairDecisionsDocument();
-            var list = doc.Decisions
-                .Where(d => !string.Equals(d.RequestId, decision.RequestId, StringComparison.Ordinal))
-                .ToList();
-            list.Add(decision);
-            AtomicJsonFileStore.WriteAtomic(decisionsPath, new PairDecisionsDocument { Decisions = list });
-            return true;
-        });
-    }
-
     private static void AppendRevocation(string revocationsPath, GrantRevocationRecord revocation)
     {
         AtomicJsonFileStore.ExecuteWithFileLock(revocationsPath, () =>
@@ -910,27 +620,6 @@ public sealed class TrustedDeviceStore
         });
     }
 
-    private static bool MatchesPendingSelector(PendingPairingRecord item, string selector)
-    {
-        return string.Equals(item.ConfirmCode, selector, StringComparison.Ordinal) ||
-               string.Equals(item.RequestId, selector, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool IsExpired(string? expiresAtIso, DateTimeOffset now)
-    {
-        if (string.IsNullOrWhiteSpace(expiresAtIso))
-        {
-            return true;
-        }
-
-        return !DateTimeOffset.TryParse(
-                   expiresAtIso,
-                   CultureInfo.InvariantCulture,
-                   DateTimeStyles.RoundtripKind,
-                   out var expiresAt) ||
-               expiresAt <= now;
-    }
-
     private static string ValidateDataDirectory(string dataDirectory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
@@ -940,16 +629,6 @@ public sealed class TrustedDeviceStore
     private sealed record TrustedDevicesDocument
     {
         public IReadOnlyList<TrustedDeviceRecord> Devices { get; init; } = [];
-    }
-
-    private sealed record PendingPairingsDocument
-    {
-        public IReadOnlyList<PendingPairingRecord> Pending { get; init; } = [];
-    }
-
-    private sealed record PairDecisionsDocument
-    {
-        public IReadOnlyList<PairDecisionRecord> Decisions { get; init; } = [];
     }
 
     private sealed record RevocationsDocument

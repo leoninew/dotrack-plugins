@@ -2,7 +2,7 @@
 
 Cross-network CLI command mirroring plugin for [Dotrack](https://github.com/leoninew/dotrack) (`HostApiVersion 0.2`, dual-target `net8.0` / `net10.0`).
 
-Execute CLI tools across NAT and firewalls via a lightweight Go relay (`dotrack-plugin-mirror-relay`) with unified Ed25519 device identity, interactive/join-code pairing, instant revocation, command allowlist policies, optional end-to-end encryption (`--e2ee`), local command aliases/shims, streaming file/directory transfers (`push`/`pull`/`cp`), and detached background jobs.
+Execute CLI tools and stream files/directories across NAT and firewalls via a lightweight Go relay (`dotrack-plugin-mirror-relay`) with unified Ed25519 device identity, self-contained one-time `dmj1_...` join tokens, instant revocation, command allowlist policies, end-to-end encryption (`--e2ee`, enabled by default after `join`), 1-to-N multi-host inventory (`hosts`/`use`), user-level background services (`service`), cross-platform `dm` shortcuts (`shortcut`), and detached background jobs.
 
 ## Installation
 
@@ -13,46 +13,43 @@ dotrack plugin info dotrack-plugin-mirror
 
 ## Quick Start
 
-1. **Start or point to a `dotrack-plugin-mirror-relay` instance** (default release repository `leoninew/dotrack-plugins`, tag prefix `dotrack-plugin-mirror-relay-v`):
+1. **Bring a remote host online (Environment A)**:
 
 ```bash
-dotrack mirror relay download
-dotrack mirror relay start --listen 127.0.0.1:8080 --allow-insecure-http
+# Default: installs & starts user-level background service and prints a 15-minute dmj1_... join token
+dotrack m up --relay https://relay.example.com
+
+# Or attach in the foreground (interactive hotkeys: i / s / q)
+dotrack m up --foreground --relay https://relay.example.com
+
+# Reconnect without issuing a new join token, or manage active codes
+dotrack m up --no-join-code
+dotrack m up --list-codes
+dotrack m up --clear-codes
 ```
 
-2. **Connect a remote agent (Environment A)**:
+2. **Join from a controller machine (Environment B)**:
 
 ```bash
-dotrack mirror agent --relay http://127.0.0.1:8080
+dotrack m join <dmj1_...> --as prod
 ```
 
-3. **Pair a caller device (Environment B) and approve on Environment A**:
+3. **Execute commands, transfer files/directories, or manage multiple hosts**:
 
 ```bash
-# Environment B
-dotrack mirror pair --target <agent-id> --relay http://127.0.0.1:8080
-
-# Environment A
-dotrack mirror trust approve <6-digit-code>
+dotrack m hosts --probe
+dotrack m use prod
+dotrack m x -- uname -a
+dotrack m cp ./dist prod:./dist -R -z
+dotrack m status
+dotrack m shortcut install   # installs dm / dm.cmd -> dm uname -a | dm @prod hostname
 ```
 
-4. **Execute commands, inspect capabilities, or manage detached jobs**:
+## Command Groups (`dotrack mirror` / `dotrack m`)
 
-```bash
-dotrack mirror targets --relay http://127.0.0.1:8080
-dotrack mirror exec --target <agent-id> --relay http://127.0.0.1:8080 -- uname -a
-dotrack mirror exec --target <agent-id> --relay http://127.0.0.1:8080 --e2ee -- git status
-dotrack mirror capabilities --target <agent-id> --relay http://127.0.0.1:8080
-dotrack mirror jobs list --target <agent-id> --relay http://127.0.0.1:8080
-```
-
-## Command Groups
-
-- `dotrack mirror relay <download|path|start|status>`
-- `dotrack mirror device <init|show|rotate>`
-- `dotrack mirror agent` / `dotrack mirror pair` / `dotrack mirror trust <list|pending|approve|reject|revoke>`
-- `dotrack mirror exec` / `dotrack mirror run` / `dotrack mirror alias <set|list|show|remove|export-shims>`
-- `dotrack mirror targets` / `dotrack mirror capabilities` / `dotrack mirror jobs <list|status|logs|cancel>` / `dotrack mirror ping` / `dotrack mirror auth <set|show|clear>`
+- **Core**: `up` (`-f|--foreground`, `--no-join-code`, `--list-codes`, `--clear-codes`) / `join` / `hosts` (`ls`, `rename`, `remove`/`rm`) / `use` / `exec` (`x`) / `cp` / `push` / `pull` / `ping`
+- **Control Plane & Operations**: `status` / `disconnect` / `service <install|uninstall|start|stop|status|logs>` / `shortcut <install|uninstall|status>`
+- **Security & Administration**: `trust <list|revoke>` / `device <init|show|rotate>` / `auth <set|show|clear>` (`relay-api-token`) / `alias <set|list|show|remove|export-shims>` / `run` / `jobs <list|status|logs|cancel>` / `targets` / `capabilities` (`caps`) / `relay <download|path|start|status>`
 
 ## Source & Documentation
 

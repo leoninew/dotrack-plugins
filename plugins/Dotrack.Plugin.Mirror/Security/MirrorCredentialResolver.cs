@@ -4,8 +4,8 @@ using Dotrack.Plugin.Mirror.Protocol;
 namespace Dotrack.Plugin.Mirror.Security;
 
 /// <summary>
-/// Resolves <c>Dotrack.Plugin.Mirror</c> credentials following the strict priority order:
-/// explicit CLI value (when allowed) -&gt; environment variable -&gt; node-scoped <see cref="ISecretStore"/> key -&gt; default <see cref="ISecretStore"/> key.
+/// Resolves optional relay HTTP management credentials following the priority order:
+/// explicit CLI value -&gt; environment variable (<c>DOTRACK_MIRROR_RELAY_API_TOKEN</c>) -&gt; <see cref="ISecretStore"/> key (<c>relay-api-token</c>).
 /// </summary>
 public sealed class MirrorCredentialResolver
 {
@@ -27,7 +27,6 @@ public sealed class MirrorCredentialResolver
     public ResolvedSecret Resolve(
         ISecretStore secretStore,
         MirrorSecretKind kind,
-        string? agentId = null,
         string? explicitOverride = null)
     {
         ArgumentNullException.ThrowIfNull(secretStore);
@@ -45,16 +44,6 @@ public sealed class MirrorCredentialResolver
         }
 
         var baseKey = MirrorSecretKeys.GetCanonicalName(kind);
-        if (kind != MirrorSecretKind.RelayApiToken && !string.IsNullOrWhiteSpace(agentId))
-        {
-            var nodeKey = $"{baseKey}:{agentId.Trim()}";
-            var nodeValue = secretStore.TryGetSecret(MirrorProtocolConstants.SecretStoreScope, nodeKey);
-            if (!string.IsNullOrEmpty(nodeValue))
-            {
-                return new ResolvedSecret(nodeValue, SecretSource.SecretStoreAgent, nodeKey);
-            }
-        }
-
         var defaultValue = secretStore.TryGetSecret(MirrorProtocolConstants.SecretStoreScope, baseKey);
         if (!string.IsNullOrEmpty(defaultValue))
         {
@@ -67,7 +56,7 @@ public sealed class MirrorCredentialResolver
     /// <summary>
     /// Resolves the optional global bearer token used to call relay management endpoints:
     /// explicit override -&gt; <see cref="MirrorSecretKind.RelayApiToken"/>.
-    /// When empty, callers fall back to Stage 4 Ed25519 device request signing.
+    /// When empty, callers fall back to Ed25519 device request signing.
     /// </summary>
     public ResolvedSecret ResolveRelayHttpBearerToken(
         ISecretStore secretStore,

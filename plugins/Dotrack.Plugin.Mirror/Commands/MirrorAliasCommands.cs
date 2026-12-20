@@ -52,10 +52,7 @@ public sealed class MirrorAliasSetCommand(AliasStore aliasStore) : CommandBase<M
     [Option("-e|--env", Description = "Default environment variables in KEY=VALUE format (repeatable).")]
     public string[]? Env { get; set; }
 
-    [Option("--auth-mode", Description = "Default authentication mode: auto, device, or token.")]
-    public string? AuthMode { get; set; }
-
-    [Option("--e2ee", Description = "Enable Stage 3 end-to-end encryption by default for this alias.")]
+    [Option("--e2ee", Description = "Enable end-to-end encryption by default for this alias.")]
     public bool E2ee { get; set; }
 
     /// <inheritdoc />
@@ -78,12 +75,6 @@ public sealed class MirrorAliasSetCommand(AliasStore aliasStore) : CommandBase<M
         if (!string.IsNullOrWhiteSpace(Relay))
         {
             validatedRelay = MirrorRelayEndpoint.ParseBaseUri(Relay, "mirror alias set").ToString().TrimEnd('/');
-        }
-
-        string? normalizedAuthMode = null;
-        if (!string.IsNullOrWhiteSpace(AuthMode))
-        {
-            normalizedAuthMode = MirrorAuthModeParser.Parse(AuthMode, "mirror alias set").ToString().ToLowerInvariant();
         }
 
         var argv = ExtractBaseArgv(context.UnmatchedTokens);
@@ -110,7 +101,6 @@ public sealed class MirrorAliasSetCommand(AliasStore aliasStore) : CommandBase<M
                 Raw = Raw,
                 NoStdin = NoStdin,
                 Env = envMap,
-                AuthMode = normalizedAuthMode,
                 E2ee = E2ee,
             });
 

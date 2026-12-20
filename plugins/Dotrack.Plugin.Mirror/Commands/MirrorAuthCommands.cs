@@ -8,24 +8,21 @@ using Dotrack.Plugin.Mirror.Security;
 namespace Dotrack.Plugin.Mirror.Commands;
 
 /// <summary>
-/// Command group for managing <c>dotrack.mirror</c> credentials via <see cref="ISecretStore"/> (<c>dotrack mirror auth</c>).
+/// Command group for managing optional relay API bearer credentials via <see cref="ISecretStore"/> (<c>dotrack mirror auth</c>).
 /// </summary>
-[Command("auth", Description = "Manage mirror credentials securely via Dotrack ISecretStore.")]
+[Command("auth", Description = "Manage optional relay API bearer credentials securely via Dotrack ISecretStore.")]
 public sealed class MirrorAuthCommand : CommandBase<MirrorRootCommand>
 {
 }
 
 /// <summary>
-/// Stores or updates a credential under the <c>dotrack.mirror</c> secret scope.
+/// Stores or updates <c>relay-api-token</c> under the <c>dotrack.mirror</c> secret scope.
 /// </summary>
-[Command("set", Description = "Store a credential in ISecretStore under scope 'dotrack.mirror'.")]
+[Command("set", Description = "Store 'relay-api-token' in ISecretStore under scope 'dotrack.mirror'.")]
 public sealed class MirrorAuthSetCommand : CommandBase<MirrorAuthCommand>
 {
-    [Argument(0, "kind", Description = "Credential kind: caller-token or relay-api-token.", Required = true)]
+    [Argument(0, "kind", Description = "Credential kind: relay-api-token.", Required = true)]
     public string Kind { get; set; } = string.Empty;
-
-    [Option("-a|--agent-id", Description = "Optional target agent ID for node-scoped credentials.")]
-    public string? AgentId { get; set; }
 
     [Option("--value", Description = "Secret value to persist (prefer --token-stdin to avoid shell history).")]
     public string? Value { get; set; }
@@ -42,7 +39,7 @@ public sealed class MirrorAuthSetCommand : CommandBase<MirrorAuthCommand>
         ArgumentNullException.ThrowIfNull(context);
 
         var parsedKind = MirrorSecretKeys.ParseKind(Kind, "mirror auth set");
-        var storeKey = MirrorSecretKeys.BuildStoreKey(parsedKind, AgentId, "mirror auth set");
+        var storeKey = MirrorSecretKeys.BuildStoreKey(parsedKind);
 
         if (TokenStdin && Value is not null)
         {
@@ -112,8 +109,6 @@ public sealed class MirrorAuthSetCommand : CommandBase<MirrorAuthCommand>
             return ExitCodes.RuntimeError;
         }
 
-        var normalizedAgentId = string.IsNullOrWhiteSpace(AgentId) ? null : AgentId.Trim();
-
         if (context.Format == OutputFormat.Json)
         {
             context.Output.WriteJson(new
@@ -122,7 +117,6 @@ public sealed class MirrorAuthSetCommand : CommandBase<MirrorAuthCommand>
                 Scope = MirrorProtocolConstants.SecretStoreScope,
                 Kind = MirrorSecretKeys.GetCanonicalName(parsedKind),
                 Key = storeKey,
-                AgentId = normalizedAgentId,
             });
         }
         else
@@ -142,26 +136,16 @@ public sealed class MirrorAuthShowCommand(MirrorCredentialResolver credentialRes
 {
     private readonly MirrorCredentialResolver _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
 
-    [Option("-a|--agent-id", Description = "Optional agent ID to inspect effective node-scoped credential resolution.")]
-    public string? AgentId { get; set; }
-
     /// <inheritdoc />
     public override Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var validatedAgentId = string.IsNullOrWhiteSpace(AgentId)
-            ? null
-            : AgentIdValidator.ValidateOrThrow(AgentId, "mirror auth show", "--agent-id");
-
         var storedKeys = context.Secrets.ListKeys(MirrorProtocolConstants.SecretStoreScope);
-
-        var callerToken = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.CallerToken, validatedAgentId);
         var relayApiToken = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.RelayApiToken);
 
         var effective = new[]
         {
-            BuildEffectiveView(MirrorSecretKeys.DefaultCallerTokenKey, callerToken),
             BuildEffectiveView(MirrorSecretKeys.DefaultRelayApiTokenKey, relayApiToken),
         };
 
@@ -170,7 +154,6 @@ public sealed class MirrorAuthShowCommand(MirrorCredentialResolver credentialRes
             context.Output.WriteJson(new
             {
                 Scope = MirrorProtocolConstants.SecretStoreScope,
-                AgentId = validatedAgentId,
                 StoredKeys = storedKeys,
                 Effective = effective,
             });
@@ -178,11 +161,6 @@ public sealed class MirrorAuthShowCommand(MirrorCredentialResolver credentialRes
         else
         {
             context.Output.WriteResultLine($"Scope: {MirrorProtocolConstants.SecretStoreScope}");
-            if (validatedAgentId is not null)
-            {
-                context.Output.WriteResultLine($"Agent ID: {validatedAgentId}");
-            }
-
             context.Output.WriteResultLine($"Stored keys ({storedKeys.Count}): {(storedKeys.Count == 0 ? "(none)" : string.Join(", ", storedKeys))}");
             foreach (var entry in effective)
             {
@@ -213,16 +191,13 @@ public sealed class MirrorAuthShowCommand(MirrorCredentialResolver credentialRes
 }
 
 /// <summary>
-/// Deletes one or all credentials stored under the <c>dotrack.mirror</c> secret scope.
+/// Deletes <c>relay-api-token</c> or all credentials stored under the <c>dotrack.mirror</c> secret scope.
 /// </summary>
 [Command("clear", Description = "Remove stored mirror credentials from ISecretStore.")]
 public sealed class MirrorAuthClearCommand : CommandBase<MirrorAuthCommand>
 {
-    [Argument(0, "kind", Description = "Credential kind to delete (caller-token or relay-api-token), or omit with --all.", Required = false)]
+    [Argument(0, "kind", Description = "Credential kind to delete (relay-api-token), or omit with --all.", Required = false)]
     public string? Kind { get; set; }
-
-    [Option("-a|--agent-id", Description = "Optional agent ID for deleting a node-scoped credential.")]
-    public string? AgentId { get; set; }
 
     [Option("--all", Description = "Delete all credentials stored in the dotrack.mirror scope.")]
     public bool All { get; set; }
@@ -234,10 +209,10 @@ public sealed class MirrorAuthClearCommand : CommandBase<MirrorAuthCommand>
 
         if (All)
         {
-            if (!string.IsNullOrWhiteSpace(Kind) || !string.IsNullOrWhiteSpace(AgentId))
+            if (!string.IsNullOrWhiteSpace(Kind))
             {
                 throw new CommandUsageException(
-                    "Do not combine --all with a specific credential kind or --agent-id.",
+                    "Do not combine --all with a specific credential kind.",
                     "mirror auth clear",
                     "--all");
             }
@@ -274,13 +249,13 @@ public sealed class MirrorAuthClearCommand : CommandBase<MirrorAuthCommand>
         if (string.IsNullOrWhiteSpace(Kind))
         {
             throw new CommandUsageException(
-                "Specify a credential kind (caller-token or relay-api-token) or pass --all.",
+                "Specify credential kind 'relay-api-token' or pass --all.",
                 "mirror auth clear",
                 "kind");
         }
 
         var parsedKind = MirrorSecretKeys.ParseKind(Kind, "mirror auth clear");
-        var storeKey = MirrorSecretKeys.BuildStoreKey(parsedKind, AgentId, "mirror auth clear");
+        var storeKey = MirrorSecretKeys.BuildStoreKey(parsedKind);
         var deleted = context.Secrets.DeleteSecret(MirrorProtocolConstants.SecretStoreScope, storeKey);
 
         if (context.Format == OutputFormat.Json)

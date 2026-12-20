@@ -12,6 +12,7 @@ using Dotrack.Plugin.Mirror.Policy;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Relay;
 using Dotrack.Plugin.Mirror.Security;
+using Dotrack.Plugin.Mirror.Service;
 using Dotrack.Plugin.Mirror.Tests.TestHelpers;
 using Dotrack.Plugin.Mirror.Transfer;
 using Xunit;
@@ -177,38 +178,6 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
     }
 
     [Fact]
-    public async Task MirrorInviteCommand_OutputsSelfContainedJoinTokenWithFingerprint()
-    {
-        var joinCodeStore = new JoinCodeStore();
-        var profileStore = new MirrorProfileSettingsStore();
-        var identityStore = new DeviceIdentityStore();
-        var ctx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
-        var identity = identityStore.EnsureInitialized(ctx.Paths.DataDirectory, ctx.Secrets, new DeviceInitOptions { AllowCleartextFallback = true }).Identity;
-
-        profileStore.Save(ctx.Paths.DataDirectory, "default", new MirrorProfileSettings
-        {
-            RelayUrl = "https://relay.example.com",
-            AgentId = "office-pc",
-        });
-
-        var cmd = new MirrorInviteCommand(joinCodeStore, profileStore, identityStore);
-        Assert.Equal(ExitCodes.Success, await cmd.ExecuteAsync(ctx));
-
-        using var doc = JsonDocument.Parse(ctx.OutputWriter.StdoutText);
-        var token = doc.RootElement.GetProperty("joinToken").GetString();
-        Assert.NotNull(token);
-        Assert.StartsWith(MirrorProtocolConstants.JoinTokenPrefix, token, StringComparison.Ordinal);
-        Assert.Equal($"dotrack mirror join {token}", doc.RootElement.GetProperty("joinCommand").GetString());
-
-        Assert.True(JoinTokenCodec.TryParse(token, out var parsed, out _));
-        Assert.NotNull(parsed);
-        Assert.Equal("https://relay.example.com", parsed.RelayUrl);
-        Assert.Equal("office-pc", parsed.AgentId);
-        Assert.Equal(identity.Fingerprint, parsed.AgentFingerprint);
-        Assert.Equal(doc.RootElement.GetProperty("joinCode").GetString(), parsed.JoinCode);
-    }
-
-    [Fact]
     public async Task MirrorUpCommand_WhenSameAgentAlreadyAlive_ReusesTunnelAndIssuesFresh15MinJoinToken()
     {
         var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static pid => pid == 4242);
@@ -218,6 +187,7 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         var identityStore = new DeviceIdentityStore();
         var profileStore = new MirrorProfileSettingsStore();
         var controlPlane = new AgentControlPlane(runtimeStore, controlStore, trustStore, joinCodeStore);
+        var serviceManager = new AgentServiceManager(new SystemServiceProcessRunner(), new SystemServicePlatformProvider(new FakeEnvironmentVariableProvider()), controlPlane);
 
         var ctx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
         var identity = identityStore.EnsureInitialized(ctx.Paths.DataDirectory, ctx.Secrets, new DeviceInitOptions { AllowCleartextFallback = true }).Identity;
@@ -253,10 +223,11 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
             identityStore,
             profileStore,
             agentRunner,
-            new MirrorCredentialResolver(ctx.EnvironmentProvider),
             new ToolCapabilityProber(),
             controlPlane,
-            runtimeStore)
+            runtimeStore,
+            serviceManager,
+            joinCodeStore)
         {
             AgentId = "dev-workstation",
         };
@@ -287,6 +258,7 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         var identityStore = new DeviceIdentityStore();
         var profileStore = new MirrorProfileSettingsStore();
         var controlPlane = new AgentControlPlane(runtimeStore, controlStore, trustStore, joinCodeStore);
+        var serviceManager = new AgentServiceManager(new SystemServiceProcessRunner(), new SystemServicePlatformProvider(new FakeEnvironmentVariableProvider()), controlPlane);
 
         using var httpClient = new HttpClient();
 
@@ -305,13 +277,15 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
             identityStore,
             profileStore,
             agentRunner,
-            new MirrorCredentialResolver(hotkeyCtx.EnvironmentProvider),
             new ToolCapabilityProber(),
             controlPlane,
-            runtimeStore)
+            runtimeStore,
+            serviceManager,
+            joinCodeStore)
         {
             Relay = "http://127.0.0.1:18080",
             AgentId = "hotkey-box",
+            Foreground = true,
             SkipProbe = true,
             AllowCleartextFallback = true,
         };
@@ -337,13 +311,15 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
             identityStore,
             profileStore,
             eofRunner,
-            new MirrorCredentialResolver(eofCtx.EnvironmentProvider),
             new ToolCapabilityProber(),
             controlPlane,
-            runtimeStore)
+            runtimeStore,
+            serviceManager,
+            joinCodeStore)
         {
             Relay = "http://127.0.0.1:18080",
             AgentId = "eof-box",
+            Foreground = true,
             SkipProbe = true,
             AllowCleartextFallback = true,
         };
@@ -520,15 +496,14 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         var cpLocalFile = Path.Combine(_tempRoot, "hello.txt");
         File.WriteAllText(cpLocalFile, "hello world");
         var cpCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        TestDeviceAuthHelper.SeedClientIdentity(cpCtx, identityStore, trustStore, "agent-gpu-01", "http://relay-a.local:18080");
         var cpCmd = new MirrorCpCommand(
             new MirrorFileTransferRunner(cpConnector, new RelayHttpClient(httpClient)),
-            new MirrorCredentialResolver(cpCtx.EnvironmentProvider),
             identityStore,
             trustStore)
         {
             Source = cpLocalFile,
             Destination = "gpu:remote.txt",
-            AuthMode = "token",
             NoProgress = true,
         };
         _ = await cpCmd.ExecuteAsync(cpCtx);
@@ -574,24 +549,15 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         var agentKey = Ed25519DeviceCrypto.GenerateKeyPair();
         var clientKey = Ed25519DeviceCrypto.GenerateKeyPair();
         var clientDeviceId = "dev-client-ctrl-01";
-        var secretCallerToken = "super-secret-caller-token-never-in-runtime-state";
 
-        // Pre-trust client device via pending + approve
-        trustStore.AddOrUpdatePendingPairing(dataDir, new PendingPairingRecord
-        {
-            RequestId = "pair_ctrl_01",
-            AgentId = "ctrl-agent",
-            DeviceLabel = "Client",
-            ConfirmCode = "654321",
-            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O"),
-            ClientDeviceId = clientDeviceId,
-            ClientKeyAlgorithm = MirrorProtocolConstants.DeviceKeyAlgorithmEd25519,
-            ClientPublicKey = clientKey.PublicKeyBase64Url,
-            ClientFingerprint = clientKey.Fingerprint,
-            ReceivedAt = DateTimeOffset.UtcNow.ToString("O"),
-        });
-        _ = trustStore.ApprovePairing(dataDir, "654321");
-        _ = trustStore.DrainPendingDecisions(dataDir);
+        // Pre-trust client device directly
+        _ = trustStore.ApproveDirect(
+            dataDir,
+            clientDeviceId: clientDeviceId,
+            deviceLabel: "Client",
+            keyAlgorithm: MirrorProtocolConstants.DeviceKeyAlgorithmEd25519,
+            clientPublicKey: clientKey.PublicKeyBase64Url,
+            clientFingerprint: clientKey.Fingerprint);
 
         // Bridge WebSocket pair so test drives relay side of tunnel directly
         var (agentWs, relayWs) = InMemoryWebSocket.CreatePair();
@@ -617,8 +583,6 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
                 AgentFingerprint = agentKey.Fingerprint,
                 AgentPrivateKeySeed = agentKey.SeedBase64Url,
                 WorkDir = _tempRoot,
-                ExpectedCallerToken = secretCallerToken,
-                AuthMode = MirrorAuthMode.Auto,
                 DataDirectory = dataDir,
                 ControlPollInterval = TimeSpan.FromMilliseconds(30),
                 EventSink = eventSink,
@@ -705,7 +669,6 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         // 1. Verify runtime-state.json contains active session and ZERO secrets
         var runtimeRawJson = File.ReadAllText(AgentRuntimeStateStore.GetRuntimeStatePath(dataDir));
         Assert.DoesNotContain(agentKey.SeedBase64Url, runtimeRawJson, StringComparison.Ordinal);
-        Assert.DoesNotContain(secretCallerToken, runtimeRawJson, StringComparison.Ordinal);
         Assert.DoesNotContain(deviceToken, runtimeRawJson, StringComparison.Ordinal);
 
         // 2. Verify dotrack mirror status --output json

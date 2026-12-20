@@ -38,38 +38,25 @@ public sealed class MirrorFileTransferExtE2ETests(MirrorE2EFixture fixture)
         await using var agentProc = fixture.StartDotrackBackground(
             agentHome,
             [
-                "mirror", "setup", "agent",
+                "mirror", "up", "--foreground",
                 "-r", relay.BaseUrl,
                 "-a", agentId,
                 "--workdir", workDir,
                 "--allow-cleartext-fallback",
-                "--start",
             ]);
 
-        var joinCodeLine = await agentProc.WaitForStderrMatchAsync(
-            static line => line.Contains("One-time join code:", StringComparison.Ordinal),
+        var joinTokenLine = await agentProc.WaitForStderrMatchAsync(
+            static line => line.Contains("dmj1_", StringComparison.Ordinal),
             TimeSpan.FromSeconds(20));
-        var joinCode = Regex.Match(joinCodeLine, @"One-time join code:\s*([A-Z2-9]{4}-[A-Z2-9]{4})").Groups[1].Value;
+        var joinToken = MirrorE2EFixture.ExtractJoinToken(joinTokenLine);
 
         await agentProc.WaitForStderrMatchAsync(
             static line => line.Contains("[mirror:connected]", StringComparison.Ordinal),
             TimeSpan.FromSeconds(20));
 
-        var setupClient = await fixture.RunDotrackAsync(
-            clientHome,
-            [
-                "mirror", "setup", "client",
-                "-r", relay.BaseUrl,
-                "-t", agentId,
-                "--label", "FileExtClient",
-                "--join-code", joinCode,
-                "--allow-cleartext-fallback",
-                "--timeout", "30",
-                "--output", "json",
-            ]);
-        Assert.True(
-            setupClient.ExitCode == ExitCodes.Success,
-            $"setup client failed:\nSTDOUT:\n{setupClient.Stdout}\nSTDERR:\n{setupClient.Stderr}");
+        using (await fixture.JoinWithTokenAsync(clientHome, joinToken, label: "FileExtClient"))
+        {
+        }
 
         // Build multi-level local directory with nested files, empty dir, compressible log, and excluded entries.
         var srcDir = Path.Combine(localRoot, "project");

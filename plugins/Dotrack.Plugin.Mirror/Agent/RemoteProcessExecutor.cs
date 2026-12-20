@@ -26,12 +26,6 @@ public sealed record AgentExecutionOptions
     /// <summary>Default working directory when <c>EXEC_OPEN.cwd</c> is omitted.</summary>
     public string DefaultWorkDir { get; init; } = Environment.CurrentDirectory;
 
-    /// <summary>Expected caller token verified locally via constant-time SHA-256 comparison.</summary>
-    public string? ExpectedCallerToken { get; init; }
-
-    /// <summary>When <see langword="true"/>, allows execution requests without caller token verification.</summary>
-    public bool AllowNoCallerToken { get; init; }
-
     /// <summary>Maximum number of concurrently executing remote processes.</summary>
     public int MaxConcurrentStreams { get; init; } = 8;
 
@@ -50,10 +44,7 @@ public sealed record AgentExecutionOptions
     /// <summary>Grace period before escalating soft signals to <c>Process.Kill(entireProcessTree: true)</c>.</summary>
     public TimeSpan SignalGracePeriod { get; init; } = TimeSpan.FromMilliseconds(1500);
 
-    /// <summary>Authentication mode (<c>auto</c>, <c>device</c>, or <c>token</c>).</summary>
-    public MirrorAuthMode AuthMode { get; init; } = MirrorAuthMode.Auto;
-
-    /// <summary>Optional Stage 2 device authentication service for verifying bound device tokens.</summary>
+    /// <summary>Ed25519 device authentication service for verifying bound device tokens.</summary>
     public DeviceAuthService? DeviceAuthService { get; init; }
 
     /// <summary>Optional Stage 3 policy evaluator controlling commands, cwds, env keys, shell, and E2EE.</summary>
@@ -1504,74 +1495,44 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
         }
     }
 
-    internal ExecAuthOutcome AuthorizeCredentials(string? callerToken, string? clientDeviceId, string? deviceAuthToken)
+    internal ExecAuthOutcome AuthorizeCredentials(string? clientDeviceId, string? deviceAuthToken)
     {
-        var hasDeviceCreds = !string.IsNullOrWhiteSpace(deviceAuthToken) ||
-                             !string.IsNullOrWhiteSpace(clientDeviceId);
-
-        switch (_options.AuthMode)
+        if (_options.DeviceAuthService is null)
         {
-            case MirrorAuthMode.Device:
-                if (_options.DeviceAuthService is null)
-                {
-                    return new ExecAuthOutcome(false, MirrorErrorCodes.DeviceNotTrusted, "Device authentication service is not configured.", null, clientDeviceId, "device");
-                }
-
-                if (!hasDeviceCreds)
-                {
-                    return new ExecAuthOutcome(false, MirrorErrorCodes.DeviceNotTrusted, "Device authentication is required by this agent (--auth-mode device).", null, null, "device");
-                }
-
-                var devOnly = _options.DeviceAuthService.ValidateDeviceAuthToken(clientDeviceId, deviceAuthToken);
-                return devOnly.IsValid
-                    ? new ExecAuthOutcome(true, null, null, devOnly.GrantId, devOnly.ClientDeviceId, "device")
-                    : new ExecAuthOutcome(false, devOnly.ErrorCode ?? MirrorErrorCodes.InvalidDeviceAuth, $"Device authorization rejected ({devOnly.ErrorCode}).", devOnly.GrantId, devOnly.ClientDeviceId, "device");
-
-            case MirrorAuthMode.Token:
-                if (_options.AllowNoCallerToken)
-                {
-                    return new ExecAuthOutcome(true, null, null, null, null, "none");
-                }
-
-                return MirrorSecretHasher.FixedTimeEqualsSecret(callerToken, _options.ExpectedCallerToken)
-                    ? new ExecAuthOutcome(true, null, null, null, null, "token")
-                    : new ExecAuthOutcome(false, MirrorErrorCodes.CallerAuthFailed, "Invalid or missing caller token.", null, null, "token");
-
-            case MirrorAuthMode.Auto:
-            default:
-                if (hasDeviceCreds && _options.DeviceAuthService is not null)
-                {
-                    var devAuto = _options.DeviceAuthService.ValidateDeviceAuthToken(clientDeviceId, deviceAuthToken);
-                    if (devAuto.IsValid)
-                    {
-                        return new ExecAuthOutcome(true, null, null, devAuto.GrantId, devAuto.ClientDeviceId, "device");
-                    }
-
-                    return new ExecAuthOutcome(false, devAuto.ErrorCode ?? MirrorErrorCodes.InvalidDeviceAuth, $"Device authorization rejected ({devAuto.ErrorCode}).", devAuto.GrantId, devAuto.ClientDeviceId, "device");
-                }
-
-                if (!string.IsNullOrEmpty(_options.ExpectedCallerToken) &&
-                    MirrorSecretHasher.FixedTimeEqualsSecret(callerToken, _options.ExpectedCallerToken))
-                {
-                    return new ExecAuthOutcome(true, null, null, null, null, "token");
-                }
-
-                if (_options.AllowNoCallerToken)
-                {
-                    return new ExecAuthOutcome(true, null, null, null, null, "none");
-                }
-
-                if (!string.IsNullOrEmpty(callerToken) || !string.IsNullOrEmpty(_options.ExpectedCallerToken))
-                {
-                    return new ExecAuthOutcome(false, MirrorErrorCodes.CallerAuthFailed, "Invalid or missing caller token.", null, null, "token");
-                }
-
-                return new ExecAuthOutcome(false, MirrorErrorCodes.DeviceNotTrusted, "Device authentication or valid caller token is required.", null, clientDeviceId, "device");
+            return new ExecAuthOutcome(
+                false,
+                MirrorErrorCodes.DeviceNotTrusted,
+                "Device authentication service is not configured.",
+                null,
+                clientDeviceId,
+                "device");
         }
+
+        if (string.IsNullOrWhiteSpace(clientDeviceId) || string.IsNullOrWhiteSpace(deviceAuthToken))
+        {
+            return new ExecAuthOutcome(
+                false,
+                MirrorErrorCodes.DeviceNotTrusted,
+                "Ed25519 device authentication is required. Pair this client with 'dotrack mirror join <dmj1_...>'.",
+                null,
+                clientDeviceId,
+                "device");
+        }
+
+        var validated = _options.DeviceAuthService.ValidateDeviceAuthToken(clientDeviceId, deviceAuthToken);
+        return validated.IsValid
+            ? new ExecAuthOutcome(true, null, null, validated.GrantId, validated.ClientDeviceId, "device")
+            : new ExecAuthOutcome(
+                false,
+                validated.ErrorCode ?? MirrorErrorCodes.InvalidDeviceAuth,
+                $"Device authorization rejected ({validated.ErrorCode}).",
+                validated.GrantId,
+                validated.ClientDeviceId,
+                "device");
     }
 
     private ExecAuthOutcome AuthorizeExecOpen(ExecOpenPayload open) =>
-        AuthorizeCredentials(open.CallerToken, open.ClientDeviceId, open.DeviceAuthToken);
+        AuthorizeCredentials(open.ClientDeviceId, open.DeviceAuthToken);
 
     internal readonly record struct ExecAuthOutcome(
         bool IsAuthorized,

@@ -72,12 +72,11 @@ public sealed class FileTransferExtTests : IDisposable
         File.SetLastWriteTimeUtc(Path.Combine(clientSrcDir, "README.md"), knownMtime);
 
         var agentKeys = Ed25519DeviceCrypto.GenerateKeyPair();
-        const string callerToken = "tok_ft_ext_dir_roundtrip";
-        await using var harness = new InMemoryFileTransferExtHarness(agentWorkDir, callerToken, agentKeys);
+        await using var harness = new InMemoryFileTransferExtHarness(agentWorkDir, agentKeys);
         var runner = new MirrorFileTransferRunner(harness.Connector);
 
         // 1. Recursive upload with --compress + --e2ee + --exclude
-        var pushCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        var pushCtx = harness.CreateClientContext(_tempRoot);
         var pushExit = await runner.ExecuteAsync(
             new MirrorFileTransferOptions
             {
@@ -86,7 +85,8 @@ public sealed class FileTransferExtTests : IDisposable
                 Direction = MirrorProtocolConstants.FileDirectionUpload,
                 LocalPath = clientSrcDir,
                 RemotePath = "deployed/app",
-                CallerToken = callerToken,
+                ClientDeviceId = harness.ClientDeviceId,
+                DevicePrivateKeySeed = harness.ClientPrivateKeySeed,
                 Recursive = true,
                 Compress = true,
                 Excludes = [".git", "node_modules/**", "*.tmp"],
@@ -138,7 +138,7 @@ public sealed class FileTransferExtTests : IDisposable
         }
 
         // 2. Recursive download back with remote --exclude "*.log" + gzip + E2EE
-        var pullCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        var pullCtx = harness.CreateClientContext(_tempRoot);
         var pullExit = await runner.ExecuteAsync(
             new MirrorFileTransferOptions
             {
@@ -147,7 +147,8 @@ public sealed class FileTransferExtTests : IDisposable
                 Direction = MirrorProtocolConstants.FileDirectionDownload,
                 LocalPath = clientPullDir,
                 RemotePath = "deployed/app",
-                CallerToken = callerToken,
+                ClientDeviceId = harness.ClientDeviceId,
+                DevicePrivateKeySeed = harness.ClientPrivateKeySeed,
                 Recursive = true,
                 Compress = true,
                 Excludes = ["*.log"],
@@ -270,12 +271,11 @@ public sealed class FileTransferExtTests : IDisposable
         await File.WriteAllTextAsync(localFile, "{\"v\":1}", Encoding.UTF8);
 
         var agentKeys = Ed25519DeviceCrypto.GenerateKeyPair();
-        const string callerToken = "tok_ft_ext_overwrite";
-        await using var harness = new InMemoryFileTransferExtHarness(agentWorkDir, callerToken, agentKeys);
+        await using var harness = new InMemoryFileTransferExtHarness(agentWorkDir, agentKeys);
         var runner = new MirrorFileTransferRunner(harness.Connector);
 
         // Initial upload succeeds
-        var ctx1 = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        var ctx1 = harness.CreateClientContext(_tempRoot);
         Assert.Equal(
             ExitCodes.Success,
             await runner.ExecuteAsync(
@@ -286,7 +286,8 @@ public sealed class FileTransferExtTests : IDisposable
                     Direction = MirrorProtocolConstants.FileDirectionUpload,
                     LocalPath = clientSrcDir,
                     RemotePath = "cfg",
-                    CallerToken = callerToken,
+                    ClientDeviceId = harness.ClientDeviceId,
+                    DevicePrivateKeySeed = harness.ClientPrivateKeySeed,
                     Recursive = true,
                     Overwrite = false,
                     ProgressMode = TransferProgressMode.Disabled,
@@ -295,7 +296,7 @@ public sealed class FileTransferExtTests : IDisposable
 
         // Update local content and re-upload without --overwrite -> rejected with file_exists
         await File.WriteAllTextAsync(localFile, "{\"v\":2}", Encoding.UTF8);
-        var ctx2 = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        var ctx2 = harness.CreateClientContext(_tempRoot);
         var exit2 = await runner.ExecuteAsync(
             new MirrorFileTransferOptions
             {
@@ -304,7 +305,8 @@ public sealed class FileTransferExtTests : IDisposable
                 Direction = MirrorProtocolConstants.FileDirectionUpload,
                 LocalPath = clientSrcDir,
                 RemotePath = "cfg",
-                CallerToken = callerToken,
+                ClientDeviceId = harness.ClientDeviceId,
+                DevicePrivateKeySeed = harness.ClientPrivateKeySeed,
                 Recursive = true,
                 Overwrite = false,
                 ProgressMode = TransferProgressMode.Disabled,
@@ -323,7 +325,7 @@ public sealed class FileTransferExtTests : IDisposable
         Assert.Equal("{\"v\":1}", await File.ReadAllTextAsync(remoteFile, Encoding.UTF8));
 
         // Re-upload with --overwrite -> succeeds and updates file
-        var ctx3 = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        var ctx3 = harness.CreateClientContext(_tempRoot);
         Assert.Equal(
             ExitCodes.Success,
             await runner.ExecuteAsync(
@@ -334,7 +336,8 @@ public sealed class FileTransferExtTests : IDisposable
                     Direction = MirrorProtocolConstants.FileDirectionUpload,
                     LocalPath = clientSrcDir,
                     RemotePath = "cfg",
-                    CallerToken = callerToken,
+                    ClientDeviceId = harness.ClientDeviceId,
+                    DevicePrivateKeySeed = harness.ClientPrivateKeySeed,
                     Recursive = true,
                     Overwrite = true,
                     ProgressMode = TransferProgressMode.Disabled,
@@ -365,12 +368,11 @@ public sealed class FileTransferExtTests : IDisposable
         await File.WriteAllBytesAsync(localZip, zipBytes);
 
         var agentKeys = Ed25519DeviceCrypto.GenerateKeyPair();
-        const string callerToken = "tok_ft_ext_gzip";
-        await using var harness = new InMemoryFileTransferExtHarness(agentWorkDir, callerToken, agentKeys);
+        await using var harness = new InMemoryFileTransferExtHarness(agentWorkDir, agentKeys);
         var runner = new MirrorFileTransferRunner(harness.Connector);
 
         // 1. Upload compressible .log with --compress + --e2ee
-        var pushLogCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        var pushLogCtx = harness.CreateClientContext(_tempRoot);
         Assert.Equal(
             ExitCodes.Success,
             await runner.ExecuteAsync(
@@ -381,7 +383,8 @@ public sealed class FileTransferExtTests : IDisposable
                     Direction = MirrorProtocolConstants.FileDirectionUpload,
                     LocalPath = localLog,
                     RemotePath = "service.log",
-                    CallerToken = callerToken,
+                    ClientDeviceId = harness.ClientDeviceId,
+                    DevicePrivateKeySeed = harness.ClientPrivateKeySeed,
                     Compress = true,
                     UseE2ee = true,
                     PinnedAgentPublicKey = agentKeys.PublicKeyBase64Url,
@@ -404,7 +407,7 @@ public sealed class FileTransferExtTests : IDisposable
 
         // 2. Download .log back with --compress + --e2ee
         var downloadedLog = Path.Combine(clientWorkDir, "service-downloaded.log");
-        var pullLogCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        var pullLogCtx = harness.CreateClientContext(_tempRoot);
         Assert.Equal(
             ExitCodes.Success,
             await runner.ExecuteAsync(
@@ -415,7 +418,8 @@ public sealed class FileTransferExtTests : IDisposable
                     Direction = MirrorProtocolConstants.FileDirectionDownload,
                     LocalPath = downloadedLog,
                     RemotePath = "service.log",
-                    CallerToken = callerToken,
+                    ClientDeviceId = harness.ClientDeviceId,
+                    DevicePrivateKeySeed = harness.ClientPrivateKeySeed,
                     Compress = true,
                     UseE2ee = true,
                     PinnedAgentPublicKey = agentKeys.PublicKeyBase64Url,
@@ -434,7 +438,7 @@ public sealed class FileTransferExtTests : IDisposable
         }
 
         // 3. Upload .zip with --compress (without --compress-force) -> auto-downgrades to compression="none"
-        var pushZipSkipCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        var pushZipSkipCtx = harness.CreateClientContext(_tempRoot);
         Assert.Equal(
             ExitCodes.Success,
             await runner.ExecuteAsync(
@@ -445,7 +449,8 @@ public sealed class FileTransferExtTests : IDisposable
                     Direction = MirrorProtocolConstants.FileDirectionUpload,
                     LocalPath = localZip,
                     RemotePath = "bundle-skip.zip",
-                    CallerToken = callerToken,
+                    ClientDeviceId = harness.ClientDeviceId,
+                    DevicePrivateKeySeed = harness.ClientPrivateKeySeed,
                     Compress = true,
                     CompressForce = false,
                     ProgressMode = TransferProgressMode.Disabled,
@@ -460,7 +465,7 @@ public sealed class FileTransferExtTests : IDisposable
         }
 
         // 4. Upload .zip with --compress-force -> forces compression="gzip"
-        var pushZipForceCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        var pushZipForceCtx = harness.CreateClientContext(_tempRoot);
         Assert.Equal(
             ExitCodes.Success,
             await runner.ExecuteAsync(
@@ -471,7 +476,8 @@ public sealed class FileTransferExtTests : IDisposable
                     Direction = MirrorProtocolConstants.FileDirectionUpload,
                     LocalPath = localZip,
                     RemotePath = "bundle-forced.zip",
-                    CallerToken = callerToken,
+                    ClientDeviceId = harness.ClientDeviceId,
+                    DevicePrivateKeySeed = harness.ClientPrivateKeySeed,
                     Compress = true,
                     CompressForce = true,
                     ProgressMode = TransferProgressMode.Disabled,
@@ -523,25 +529,31 @@ public sealed class FileTransferExtTests : IDisposable
         Directory.CreateDirectory(localSrcDir);
         await File.WriteAllTextAsync(Path.Combine(localSrcDir, "hello.txt"), "hello-from-cp", Encoding.UTF8);
 
-        var agentKeys = Ed25519DeviceCrypto.GenerateKeyPair();
-        const string callerToken = "tok_ft_ext_cp";
-        await using var harness = new InMemoryFileTransferExtHarness(agentWorkDir, callerToken, agentKeys);
-        var runner = new MirrorFileTransferRunner(harness.Connector);
-        var env = new FakeEnvironmentVariableProvider();
-        var resolver = new MirrorCredentialResolver(env);
         var identityStore = new DeviceIdentityStore();
         var trustStore = new TrustedDeviceStore();
-
         var ctxUp = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
-        ctxUp.SecretStore.SetSecret(MirrorProtocolConstants.SecretStoreScope, MirrorSecretKeys.DefaultCallerTokenKey, callerToken);
-        var cpUpload = new MirrorCpCommand(runner, resolver, identityStore, trustStore)
+        var clientId = identityStore.EnsureInitialized(ctxUp.Paths.DataDirectory, ctxUp.Secrets, new DeviceInitOptions { AllowCleartextFallback = true }).Identity;
+        var clientKeys = Ed25519DeviceCrypto.FromSeedBase64Url(identityStore.TryGetPrivateKeySeed(ctxUp.Secrets)!);
+
+        var agentKeys = Ed25519DeviceCrypto.GenerateKeyPair();
+        await using var harness = new InMemoryFileTransferExtHarness(
+            agentWorkDir,
+            agentKeys,
+            clientDeviceId: clientId.DeviceId,
+            clientKeys: clientKeys);
+        var runner = new MirrorFileTransferRunner(harness.Connector);
+        ctxUp.SecretStore.SetSecret(
+            MirrorProtocolConstants.SecretStoreScope,
+            MirrorSecretKeys.BuildDeviceGrantTokenKey("ft-agent"),
+            harness.DeviceToken);
+
+        var cpUpload = new MirrorCpCommand(runner, identityStore, trustStore)
         {
             Source = localSrcDir,
             Destination = "ft-agent:cp-remote",
             Relay = "http://127.0.0.1:18080",
             Recursive = true,
             Compress = true,
-            AuthMode = "token",
             NoE2ee = true,
             NoProgress = true,
         };
@@ -549,14 +561,13 @@ public sealed class FileTransferExtTests : IDisposable
         Assert.Equal("hello-from-cp", await File.ReadAllTextAsync(Path.Combine(agentWorkDir, "cp-remote", "hello.txt"), Encoding.UTF8));
 
         var ctxDown = new FakeCommandContext(OutputFormat.Json, secretStore: ctxUp.SecretStore, tempRoot: _tempRoot);
-        var cpDownload = new MirrorCpCommand(runner, resolver, identityStore, trustStore)
+        var cpDownload = new MirrorCpCommand(runner, identityStore, trustStore)
         {
             Source = "ft-agent:cp-remote",
             Destination = localDstDir,
             Relay = "http://127.0.0.1:18080",
             Recursive = true,
             Compress = true,
-            AuthMode = "token",
             NoE2ee = true,
             NoProgress = true,
         };
@@ -625,25 +636,50 @@ public sealed class FileTransferExtTests : IDisposable
     private sealed class InMemoryFileTransferExtHarness : IAsyncDisposable
     {
         private readonly string _agentWorkDir;
-        private readonly string _callerToken;
         private readonly Ed25519DeviceKeyPair _agentKeys;
+        private readonly TestAuthorizedDeviceFixture _auth;
         private readonly AgentPolicyConfig? _policy;
         private readonly List<IAsyncDisposable> _disposables = [];
 
         public InMemoryFileTransferExtHarness(
             string agentWorkDir,
-            string callerToken,
             Ed25519DeviceKeyPair agentKeys,
-            AgentPolicyConfig? policy = null)
+            AgentPolicyConfig? policy = null,
+            string? clientDeviceId = null,
+            Ed25519DeviceKeyPair? clientKeys = null)
         {
             _agentWorkDir = agentWorkDir;
-            _callerToken = callerToken;
             _agentKeys = agentKeys;
             _policy = policy;
+            var authDataDir = Path.Combine(agentWorkDir, ".test-auth-data");
+            Directory.CreateDirectory(authDataDir);
+            _auth = TestDeviceAuthHelper.CreateAuthorizedDevice(
+                authDataDir,
+                "ft-agent",
+                clientDeviceId: clientDeviceId ?? "dev-ftextclient01",
+                agentDeviceId: "dev-ft-agent",
+                agentKeys: agentKeys,
+                clientKeys: clientKeys);
             Connector = new FakeWebSocketConnector(ConnectAsync);
         }
 
         public IMirrorWebSocketConnector Connector { get; }
+
+        public string ClientDeviceId => _auth.ClientDeviceId;
+
+        public string ClientPrivateKeySeed => _auth.ClientKeys.SeedBase64Url;
+
+        public string DeviceToken => _auth.DeviceToken;
+
+        public FakeCommandContext CreateClientContext(string tempRoot)
+        {
+            var ctx = new FakeCommandContext(OutputFormat.Json, tempRoot: tempRoot);
+            ctx.SecretStore.SetSecret(
+                MirrorProtocolConstants.SecretStoreScope,
+                MirrorSecretKeys.BuildDeviceGrantTokenKey("ft-agent"),
+                _auth.DeviceToken);
+            return ctx;
+        }
 
         private Task<MirrorWebSocketFrameChannel> ConnectAsync(Uri uri, CancellationToken cancellationToken)
         {
@@ -659,8 +695,7 @@ public sealed class FileTransferExtTests : IDisposable
                 AgentId = "ft-agent",
                 Generation = 1,
                 DefaultWorkDir = _agentWorkDir,
-                ExpectedCallerToken = _callerToken,
-                AuthMode = MirrorAuthMode.Token,
+                DeviceAuthService = _auth.DeviceAuth,
                 PolicyEvaluator = new AgentPolicyEvaluator(_policy),
                 AgentDeviceId = "dev-ft-agent",
                 AgentPublicKey = _agentKeys.PublicKeyBase64Url,

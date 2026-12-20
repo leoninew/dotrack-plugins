@@ -48,14 +48,44 @@ public sealed record AgentServiceInstallOptions
     /// <summary>Optional explicit path to the <c>dotrack</c> executable.</summary>
     public string? DotrackExecutableOverride { get; init; }
 
-    /// <summary>Optional relay URL explicitly passed to <c>mirror agent</c>.</summary>
+    /// <summary>Optional relay URL explicitly passed to <c>mirror up --foreground</c>.</summary>
     public string? RelayUrl { get; init; }
 
-    /// <summary>Optional agent ID explicitly passed to <c>mirror agent</c>.</summary>
+    /// <summary>Optional agent ID explicitly passed to <c>mirror up --foreground</c>.</summary>
     public string? AgentId { get; init; }
 
-    /// <summary>Optional working directory explicitly passed to <c>mirror agent</c>.</summary>
+    /// <summary>Optional working directory explicitly passed to <c>mirror up --foreground</c>.</summary>
     public string? WorkDir { get; init; }
+
+    /// <summary>Optional Stage 3 execution policy file path.</summary>
+    public string? PolicyFile { get; init; }
+
+    /// <summary>Whether to pass <c>--require-e2ee</c> to the background agent.</summary>
+    public bool RequireE2ee { get; init; }
+
+    /// <summary>Whether to pass <c>--no-shell</c> to the background agent.</summary>
+    public bool NoShell { get; init; }
+
+    /// <summary>Whether to pass <c>--allow-cleartext-fallback</c> to the background agent.</summary>
+    public bool AllowCleartextFallback { get; init; }
+
+    /// <summary>Optional capability/routing tags forwarded via <c>--tag</c>.</summary>
+    public IReadOnlyList<string>? Tags { get; init; }
+
+    /// <summary>Optional exposed tool names forwarded via <c>--expose</c>.</summary>
+    public IReadOnlyList<string>? ExposeTools { get; init; }
+
+    /// <summary>Optional allowlisted commands forwarded via <c>--allow</c>.</summary>
+    public IReadOnlyList<string>? AllowCommands { get; init; }
+
+    /// <summary>Optional denied commands forwarded via <c>--deny</c>.</summary>
+    public IReadOnlyList<string>? DenyCommands { get; init; }
+
+    /// <summary>Optional allowed working directories forwarded via <c>--allow-cwd</c>.</summary>
+    public IReadOnlyList<string>? AllowCwds { get; init; }
+
+    /// <summary>Optional allowed environment variable keys forwarded via <c>--allow-env</c>.</summary>
+    public IReadOnlyList<string>? AllowEnvKeys { get; init; }
 
     /// <summary>Whether to start the service immediately after installation (default: <see langword="true"/>).</summary>
     public bool StartImmediately { get; init; } = true;

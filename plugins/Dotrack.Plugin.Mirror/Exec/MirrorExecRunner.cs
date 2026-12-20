@@ -23,13 +23,7 @@ public sealed record MirrorExecOptions
     /// <summary>Validated target <c>agentId</c>.</summary>
     public required string TargetAgentId { get; init; }
 
-    /// <summary>Optional caller authentication token forwarded opaquely to the target agent (Stage 1).</summary>
-    public string? CallerToken { get; init; }
-
-    /// <summary>When <see langword="true"/>, authenticates using Stage 2 Ed25519 device auth and cached grant tokens.</summary>
-    public bool UseDeviceAuth { get; init; }
-
-    /// <summary>Local client device identifier used when <see cref="UseDeviceAuth"/> is <see langword="true"/>.</summary>
+    /// <summary>Local client device identifier used for Ed25519 device authentication.</summary>
     public string? ClientDeviceId { get; init; }
 
     /// <summary>Local Ed25519 private key seed (unpadded base64url) used for silent challenge signing.</summary>
@@ -172,22 +166,7 @@ public sealed class MirrorExecRunner
         var jsonMode = context.Format == OutputFormat.Json && !options.RawMode;
         var startedTimestamp = Stopwatch.GetTimestamp();
 
-        if (!options.UseDeviceAuth)
-        {
-            var singleOutcome = await ExecuteSingleAttemptAsync(
-                options,
-                context,
-                requestId,
-                jsonMode,
-                startedTimestamp,
-                clientDeviceId: null,
-                deviceAuthToken: null,
-                allowSilentRetryOnAuthExpiry: false,
-                cancellationToken).ConfigureAwait(false);
-            return singleOutcome.ExitCode;
-        }
-
-        // Stage 2 silent device authentication flow: reuse cached grant token or challenge+exchange.
+        // Ed25519 device authentication flow: reuse cached grant token or challenge+exchange.
         var cacheKey = MirrorSecretKeys.BuildDeviceGrantTokenKey(options.TargetAgentId);
         var cachedToken = context.Secrets.TryGetSecret(MirrorProtocolConstants.SecretStoreScope, cacheKey);
         var usedCachedToken = !string.IsNullOrEmpty(cachedToken);
@@ -525,9 +504,8 @@ public sealed class MirrorExecRunner
                     {
                         AgentId = options.TargetAgentId,
                         RequestId = requestId,
-                        CallerToken = options.UseDeviceAuth || string.IsNullOrEmpty(options.CallerToken) ? null : options.CallerToken,
-                        ClientDeviceId = options.UseDeviceAuth ? clientDeviceId : null,
-                        DeviceAuthToken = options.UseDeviceAuth ? deviceAuthToken : null,
+                        ClientDeviceId = clientDeviceId,
+                        DeviceAuthToken = deviceAuthToken,
                         Argv = options.Argv,
                         Shell = options.Shell,
                         Cwd = string.IsNullOrWhiteSpace(options.Cwd) ? null : options.Cwd.Trim(),
@@ -894,8 +872,7 @@ public sealed class MirrorExecRunner
                     return ExecAttemptOutcome.RefreshAndRetry();
                 }
 
-                var shouldClearCache = options.UseDeviceAuth &&
-                    (IsPermanentTrustFailure(effectiveErrorCode) || IsRetryableDeviceTokenError(effectiveErrorCode));
+                var shouldClearCache = IsPermanentTrustFailure(effectiveErrorCode) || IsRetryableDeviceTokenError(effectiveErrorCode);
 
                 var errExit = EmitTransportError(
                     context,

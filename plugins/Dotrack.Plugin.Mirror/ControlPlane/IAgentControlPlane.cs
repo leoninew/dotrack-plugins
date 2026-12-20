@@ -19,9 +19,6 @@ public sealed record AgentControlPlaneStatus
     /// <summary>Number of non-revoked trusted client devices.</summary>
     public int TrustedDeviceCount { get; init; }
 
-    /// <summary>Number of non-expired pending pairing requests.</summary>
-    public int PendingPairingCount { get; init; }
-
     /// <summary>Number of currently active (non-expired, non-exhausted) one-time join codes.</summary>
     public int ActiveJoinCodeCount { get; init; }
 

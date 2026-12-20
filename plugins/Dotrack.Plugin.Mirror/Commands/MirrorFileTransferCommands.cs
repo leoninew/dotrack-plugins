@@ -16,7 +16,6 @@ namespace Dotrack.Plugin.Mirror.Commands;
 public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootCommand>
 {
     private readonly MirrorFileTransferRunner _transferRunner;
-    private readonly MirrorCredentialResolver _credentialResolver;
     private readonly DeviceIdentityStore _identityStore;
     private readonly TrustedDeviceStore _trustStore;
 
@@ -25,12 +24,10 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
     /// </summary>
     protected MirrorFileTransferCommandBase(
         MirrorFileTransferRunner transferRunner,
-        MirrorCredentialResolver credentialResolver,
         DeviceIdentityStore identityStore,
         TrustedDeviceStore trustStore)
     {
         _transferRunner = transferRunner ?? throw new ArgumentNullException(nameof(transferRunner));
-        _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
         _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
         _trustStore = trustStore ?? throw new ArgumentNullException(nameof(trustStore));
     }
@@ -83,9 +80,6 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
     [Option("--progress-json", Description = "Emit NDJSON progress events to stderr.")]
     public bool ProgressJson { get; set; }
 
-    [Option("--auth-mode", Description = "Authentication mode: auto (default), device, or token.")]
-    public string? AuthMode { get; set; }
-
     [Option("--allow-cleartext-fallback", Description = "Allow 0600 file fallback when caching device grant tokens on headless Unix hosts.")]
     public bool AllowCleartextFallback { get; set; }
 
@@ -137,7 +131,6 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
             "--window-size");
 
         var excludes = FileTransferHelpers.ParseExcludePatterns(Exclude, CommandName);
-        var authMode = MirrorAuthModeParser.Parse(AuthMode, CommandName);
         var settings = MirrorSettings.FromContext(context);
         var plan = ResolveTransferPlan(context, settings, _trustStore);
         var resolvedTarget = MirrorTargetResolver.Resolve(context, settings, _trustStore, plan.TargetAgentId, Relay, CommandName);
@@ -156,50 +149,30 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
                 ? TransferProgressMode.Json
                 : TransferProgressMode.Auto;
 
-        var callerToken = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.CallerToken, targetAgentId);
         var identity = _identityStore.TryGet(context.Paths.DataDirectory);
         var deviceSeed = _identityStore.TryGetPrivateKeySeed(context.Secrets);
-        var hasLocalDevice = identity is not null && !string.IsNullOrEmpty(deviceSeed);
-        var pairedTarget = resolvedTarget.PairedTarget ?? _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId);
-        var isTargetPaired = hasLocalDevice && pairedTarget is not null;
-
-        bool useDeviceAuth;
-        switch (authMode)
+        if (identity is null || string.IsNullOrEmpty(deviceSeed))
         {
-            case MirrorAuthMode.Token:
-                useDeviceAuth = false;
-                break;
-
-            case MirrorAuthMode.Device:
-                if (!hasLocalDevice)
+            const string message = "Local Ed25519 device identity is not initialized. Pair with a host using 'dotrack mirror join <dmj1_...>'.";
+            context.Output.WriteError($"[mirror:{MirrorErrorCodes.DeviceNotTrusted}] {message}");
+            if (context.Format == OutputFormat.Json)
+            {
+                context.Output.WriteJson(new MirrorFileTransferJsonResult
                 {
-                    const string message = "Local device identity is not initialized. Run 'dotrack mirror device init' and 'dotrack mirror pair'.";
-                    context.Output.WriteError($"[mirror:{MirrorErrorCodes.DeviceNotTrusted}] {message}");
-                    if (context.Format == OutputFormat.Json)
-                    {
-                        context.Output.WriteJson(new MirrorFileTransferJsonResult
-                        {
-                            TransportOk = false,
-                            AgentId = targetAgentId,
-                            Direction = direction,
-                            LocalPath = localPath,
-                            RemotePath = remotePath,
-                            ErrorCode = MirrorErrorCodes.DeviceNotTrusted,
-                            ErrorMessage = message,
-                        });
-                    }
+                    TransportOk = false,
+                    AgentId = targetAgentId,
+                    Direction = direction,
+                    LocalPath = localPath,
+                    RemotePath = remotePath,
+                    ErrorCode = MirrorErrorCodes.DeviceNotTrusted,
+                    ErrorMessage = message,
+                });
+            }
 
-                    return MirrorProtocolConstants.ExitCodeTransportError;
-                }
-
-                useDeviceAuth = true;
-                break;
-
-            case MirrorAuthMode.Auto:
-            default:
-                useDeviceAuth = hasLocalDevice && (isTargetPaired || !callerToken.HasValue);
-                break;
+            return MirrorProtocolConstants.ExitCodeTransportError;
         }
+
+        var pairedTarget = resolvedTarget.PairedTarget ?? _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId);
 
         var options = new MirrorFileTransferOptions
         {
@@ -208,10 +181,8 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
             Direction = direction,
             LocalPath = localPath,
             RemotePath = remotePath,
-            CallerToken = useDeviceAuth ? null : callerToken.Value,
-            UseDeviceAuth = useDeviceAuth,
-            ClientDeviceId = useDeviceAuth ? identity!.DeviceId : null,
-            DevicePrivateKeySeed = useDeviceAuth ? deviceSeed : null,
+            ClientDeviceId = identity.DeviceId,
+            DevicePrivateKeySeed = deviceSeed,
             AllowCleartextSecretFallback = allowCleartextFallback,
             Resume = effectiveResume,
             Overwrite = Overwrite,
@@ -246,10 +217,9 @@ public sealed class MirrorPushCommand : MirrorFileTransferCommandBase
     [ActivatorUtilitiesConstructor]
     public MirrorPushCommand(
         MirrorFileTransferRunner transferRunner,
-        MirrorCredentialResolver credentialResolver,
         DeviceIdentityStore identityStore,
         TrustedDeviceStore trustStore)
-        : base(transferRunner, credentialResolver, identityStore, trustStore)
+        : base(transferRunner, identityStore, trustStore)
     {
     }
 
@@ -311,10 +281,9 @@ public sealed class MirrorPullCommand : MirrorFileTransferCommandBase
     [ActivatorUtilitiesConstructor]
     public MirrorPullCommand(
         MirrorFileTransferRunner transferRunner,
-        MirrorCredentialResolver credentialResolver,
         DeviceIdentityStore identityStore,
         TrustedDeviceStore trustStore)
-        : base(transferRunner, credentialResolver, identityStore, trustStore)
+        : base(transferRunner, identityStore, trustStore)
     {
     }
 

@@ -33,16 +33,6 @@ public sealed class MirrorTargetsCommand : CommandBase<MirrorRootCommand>
         _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
     }
 
-    /// <summary>
-    /// Convenience constructor using the default <see cref="DeviceIdentityStore"/>.
-    /// </summary>
-    public MirrorTargetsCommand(
-        IRelayHttpClient relayHttpClient,
-        MirrorCredentialResolver credentialResolver)
-        : this(relayHttpClient, credentialResolver, new DeviceIdentityStore())
-    {
-    }
-
     [Option("-r|--relay", Description = "Relay base URL (overrides mirror:relayUrl).")]
     public string? Relay { get; set; }
 

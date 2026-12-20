@@ -101,7 +101,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         var cmdContent = File.ReadAllText(spec.DefinitionPath);
         Assert.Contains("\r\n", cmdContent, StringComparison.Ordinal);
         Assert.Contains("set \"DOTRACK_HOME=C:\\Custom\\DotrackHome\"", cmdContent, StringComparison.Ordinal);
-        Assert.Contains("\"C:\\Tools\\Dotrack\\dotrack.exe\" --profile office mirror agent --relay https://relay.example.com --agent-id win-office", cmdContent, StringComparison.Ordinal);
+        Assert.Contains("\"C:\\Tools\\Dotrack\\dotrack.exe\" --profile office mirror up --foreground --no-join-code --skip-probe --relay https://relay.example.com --agent-id win-office", cmdContent, StringComparison.Ordinal);
         Assert.Contains(">> \"", cmdContent, StringComparison.Ordinal);
 
         Assert.Equal(2, calls.Count);
@@ -187,6 +187,9 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             ProfileName = "prod",
             RelayUrl = "https://relay.example.com",
             AgentId = "linux-node-01",
+            RequireE2ee = true,
+            NoShell = true,
+            Tags = ["gpu", "linux"],
             StartImmediately = true,
         });
 
@@ -199,7 +202,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         Assert.DoesNotContain("\r", unitText, StringComparison.Ordinal);
         Assert.Contains("[Unit]", unitText, StringComparison.Ordinal);
         Assert.Contains("Environment=\"DOTRACK_HOME=/srv/dotrack-home\"", unitText, StringComparison.Ordinal);
-        Assert.Contains("ExecStart=\"/usr/local/bin/dotrack\" \"--profile\" \"prod\" \"mirror\" \"agent\" \"--relay\" \"https://relay.example.com\" \"--agent-id\" \"linux-node-01\"", unitText, StringComparison.Ordinal);
+        Assert.Contains("ExecStart=\"/usr/local/bin/dotrack\" \"--profile\" \"prod\" \"mirror\" \"up\" \"--foreground\" \"--no-join-code\" \"--skip-probe\" \"--relay\" \"https://relay.example.com\" \"--agent-id\" \"linux-node-01\" \"--require-e2ee\" \"--no-shell\" \"--tag\" \"gpu\" \"--tag\" \"linux\"", unitText, StringComparison.Ordinal);
         Assert.Contains("WantedBy=default.target", unitText, StringComparison.Ordinal);
 
         Assert.Equal(2, calls.Count);
@@ -265,6 +268,10 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         Assert.Equal("plist", xml.Root?.Name.LocalName);
         Assert.Contains("io.dotrack.mirror.agent.macbook", plistText, StringComparison.Ordinal);
         Assert.Contains("/opt/dotrack/dotrack", plistText, StringComparison.Ordinal);
+        Assert.Contains("<string>up</string>", plistText, StringComparison.Ordinal);
+        Assert.Contains("<string>--foreground</string>", plistText, StringComparison.Ordinal);
+        Assert.Contains("<string>--no-join-code</string>", plistText, StringComparison.Ordinal);
+        Assert.Contains("<string>--skip-probe</string>", plistText, StringComparison.Ordinal);
         Assert.Contains("<key>RunAtLoad</key>", plistText, StringComparison.Ordinal);
 
         Assert.Contains(calls, static c => c.FileName == "launchctl" && c.Args[0] == "load" && c.Args[1] == "-w");
@@ -314,7 +321,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
     }
 
     [Fact]
-    public async Task MirrorUpCommand_BackgroundFlag_InstallsServiceIssues15MinJoinTokenAndExitsImmediately()
+    public async Task MirrorUpCommand_DefaultBackgroundMode_InstallsServiceIssues15MinJoinTokenAndExitsImmediately_AndShowsForegroundTipOnFailure()
     {
         var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => false);
         var controlStore = new AgentControlCommandStore();
@@ -324,10 +331,16 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         var profileStore = new MirrorProfileSettingsStore();
         var controlPlane = new AgentControlPlane(runtimeStore, controlStore, trustStore, joinCodeStore);
 
+        var failServiceInstall = false;
         var serviceCalls = new List<(string FileName, IReadOnlyList<string> Args)>();
         var serviceRunner = new FakeServiceProcessRunner((file, args) =>
         {
             serviceCalls.Add((file, args.ToArray()));
+            if (failServiceInstall)
+            {
+                return new ServiceProcessResult(1, string.Empty, "Failed to connect to bus: No medium found");
+            }
+
             return new ServiceProcessResult(0, "OK", string.Empty);
         });
         var platform = new FakeServicePlatformProvider
@@ -344,7 +357,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             new FakeWebSocketConnector((_, _) =>
             {
                 Interlocked.Increment(ref foregroundConnectCalls);
-                throw new InvalidOperationException("Foreground runner must not be invoked in --background mode.");
+                throw new InvalidOperationException("Foreground runner must not be invoked in default background mode.");
             }),
             trustStore: trustStore,
             joinCodeStore: joinCodeStore,
@@ -358,39 +371,103 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             identityStore,
             profileStore,
             agentRunner,
-            new MirrorCredentialResolver(ctx.EnvironmentProvider),
             new ToolCapabilityProber(),
             controlPlane,
             runtimeStore,
-            serviceManager)
+            serviceManager,
+            joinCodeStore)
         {
             Relay = "https://relay.example.com",
             AgentId = "bg-agent-01",
             SkipProbe = true,
             AllowCleartextFallback = true,
-            Background = true,
         };
 
         Assert.Equal(ExitCodes.Success, await cmd.ExecuteAsync(ctx));
         Assert.Equal(0, foregroundConnectCalls);
         Assert.Contains(serviceCalls, static c => c.FileName == "systemctl" && c.Args.Contains("enable") && c.Args.Contains("--now"));
 
-        using var doc = JsonDocument.Parse(ctx.OutputWriter.StdoutText);
-        Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
-        Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
-        Assert.True(doc.RootElement.GetProperty("background").GetBoolean());
-        Assert.False(doc.RootElement.GetProperty("alreadyRunning").GetBoolean());
-        Assert.Equal("dotrack-mirror-agent-bg-prof.service", doc.RootElement.GetProperty("serviceName").GetString());
-        var token = doc.RootElement.GetProperty("joinToken").GetString();
-        Assert.NotNull(token);
-        Assert.True(JoinTokenCodec.TryParse(token, out var parsed, out _));
-        Assert.Equal("bg-agent-01", parsed!.AgentId);
-        Assert.Equal("https://relay.example.com", parsed.RelayUrl);
+        using (var doc = JsonDocument.Parse(ctx.OutputWriter.StdoutText))
+        {
+            Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.True(doc.RootElement.GetProperty("background").GetBoolean());
+            Assert.False(doc.RootElement.GetProperty("alreadyRunning").GetBoolean());
+            Assert.Equal("dotrack-mirror-agent-bg-prof.service", doc.RootElement.GetProperty("serviceName").GetString());
+            var token = doc.RootElement.GetProperty("joinToken").GetString();
+            Assert.NotNull(token);
+            Assert.True(JoinTokenCodec.TryParse(token, out var parsed, out _));
+            Assert.Equal("bg-agent-01", parsed!.AgentId);
+            Assert.Equal("https://relay.example.com", parsed.RelayUrl);
+        }
+
+        // Verify --no-join-code skips token issuance while still installing/starting background service
+        var noCodeCtx = new FakeCommandContext(OutputFormat.Json, secretStore: ctx.SecretStore, tempRoot: _tempRoot) { ActiveProfile = "bg-prof" };
+        var noCodeCmd = new MirrorUpCommand(
+            new RelayHttpClient(httpClient),
+            identityStore,
+            profileStore,
+            agentRunner,
+            new ToolCapabilityProber(),
+            controlPlane,
+            runtimeStore,
+            serviceManager,
+            joinCodeStore)
+        {
+            Relay = "https://relay.example.com",
+            AgentId = "bg-agent-01",
+            SkipProbe = true,
+            NoJoinCode = true,
+            AllowCleartextFallback = true,
+        };
+        Assert.Equal(ExitCodes.Success, await noCodeCmd.ExecuteAsync(noCodeCtx));
+        using (var noCodeDoc = JsonDocument.Parse(noCodeCtx.OutputWriter.StdoutText))
+        {
+            Assert.True(noCodeDoc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.True(noCodeDoc.RootElement.GetProperty("background").GetBoolean());
+            Assert.False(noCodeDoc.RootElement.TryGetProperty("joinToken", out var jt) && jt.ValueKind == JsonValueKind.String);
+        }
+
+        // Verify background service failure returns RuntimeError with actionable --foreground tip
+        failServiceInstall = true;
+        var failCtx = new FakeCommandContext(OutputFormat.Text, secretStore: ctx.SecretStore, tempRoot: _tempRoot) { ActiveProfile = "bg-prof" };
+        var failCmd = new MirrorUpCommand(
+            new RelayHttpClient(httpClient),
+            identityStore,
+            profileStore,
+            agentRunner,
+            new ToolCapabilityProber(),
+            controlPlane,
+            runtimeStore,
+            serviceManager,
+            joinCodeStore)
+        {
+            Relay = "https://relay.example.com",
+            AgentId = "bg-agent-01",
+            SkipProbe = true,
+            AllowCleartextFallback = true,
+        };
+        Assert.Equal(ExitCodes.RuntimeError, await failCmd.ExecuteAsync(failCtx));
+        Assert.Contains("Tip: run 'dotrack mirror up --foreground' (or '-f')", failCtx.OutputWriter.StderrText, StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task MirrorShortcutManager_ValidatesNamesGeneratesCrossPlatformShimsAndRoutesWindowsCmdAccurately()
     {
+        // 0. KnownSubcommands excludes deleted legacy subcommands
+        Assert.Contains("up", MirrorShortcutManager.KnownSubcommands);
+        Assert.Contains("join", MirrorShortcutManager.KnownSubcommands);
+        Assert.Contains("hosts", MirrorShortcutManager.KnownSubcommands);
+        Assert.Contains("exec", MirrorShortcutManager.KnownSubcommands);
+        Assert.Contains("cp", MirrorShortcutManager.KnownSubcommands);
+        Assert.Contains("service", MirrorShortcutManager.KnownSubcommands);
+        Assert.Contains("shortcut", MirrorShortcutManager.KnownSubcommands);
+        Assert.DoesNotContain("invite", MirrorShortcutManager.KnownSubcommands);
+        Assert.DoesNotContain("setup", MirrorShortcutManager.KnownSubcommands);
+        Assert.DoesNotContain("init", MirrorShortcutManager.KnownSubcommands);
+        Assert.DoesNotContain("agent", MirrorShortcutManager.KnownSubcommands);
+        Assert.DoesNotContain("pair", MirrorShortcutManager.KnownSubcommands);
+
         // 1. Path traversal and invalid shortcut names rejected with CommandUsageException (exit 2)
         Assert.Throws<CommandUsageException>(() => MirrorShortcutManager.ValidateShortcutNameOrThrow("../evil"));
         Assert.Throws<CommandUsageException>(() => MirrorShortcutManager.ValidateShortcutNameOrThrow("sub/dm"));

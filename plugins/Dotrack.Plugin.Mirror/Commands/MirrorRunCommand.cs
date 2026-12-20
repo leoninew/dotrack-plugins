@@ -21,7 +21,6 @@ public sealed class MirrorRunCommand : CommandBase<MirrorRootCommand>
 {
     private readonly AliasStore _aliasStore;
     private readonly MirrorExecRunner _execRunner;
-    private readonly MirrorCredentialResolver _credentialResolver;
     private readonly DeviceIdentityStore _identityStore;
     private readonly TrustedDeviceStore _trustStore;
 
@@ -32,13 +31,11 @@ public sealed class MirrorRunCommand : CommandBase<MirrorRootCommand>
     public MirrorRunCommand(
         AliasStore aliasStore,
         MirrorExecRunner execRunner,
-        MirrorCredentialResolver credentialResolver,
         DeviceIdentityStore identityStore,
         TrustedDeviceStore trustStore)
     {
         _aliasStore = aliasStore ?? throw new ArgumentNullException(nameof(aliasStore));
         _execRunner = execRunner ?? throw new ArgumentNullException(nameof(execRunner));
-        _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
         _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
         _trustStore = trustStore ?? throw new ArgumentNullException(nameof(trustStore));
     }
@@ -54,9 +51,6 @@ public sealed class MirrorRunCommand : CommandBase<MirrorRootCommand>
 
     [Option("--timeout", Description = "Optional timeout in seconds overriding the alias default.")]
     public int? TimeoutSeconds { get; set; }
-
-    [Option("--auth-mode", Description = "Optional authentication mode overriding the alias default (auto|device|token).")]
-    public string? AuthMode { get; set; }
 
     [Option("--allow-cleartext-fallback", Description = "Allow 0600 file fallback when caching device grant tokens on headless Unix hosts.")]
     public bool AllowCleartextFallback { get; set; }
@@ -98,68 +92,43 @@ public sealed class MirrorRunCommand : CommandBase<MirrorRootCommand>
         var relayBaseUri = resolvedTarget.RelayBaseUri;
         var targetAgentId = resolvedTarget.AgentId;
 
-        var effectiveAuthModeRaw = !string.IsNullOrWhiteSpace(AuthMode) ? AuthMode : alias.AuthMode;
-        var authMode = MirrorAuthModeParser.Parse(effectiveAuthModeRaw, "mirror run");
-
         var extraTokens = ExtractExtraArgs(context.UnmatchedTokens);
         var combinedArgv = new List<string>(alias.Argv.Count + extraTokens.Count);
         combinedArgv.AddRange(alias.Argv);
         combinedArgv.AddRange(extraTokens);
 
-        var callerToken = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.CallerToken, targetAgentId);
         var hasStdin = !alias.NoStdin && context.Streams.IsInputRedirected;
         var allowCleartextFallback = AllowCleartextFallback || settings.AllowCleartextSecretFallback;
 
         var identity = _identityStore.TryGet(context.Paths.DataDirectory);
         var deviceSeed = _identityStore.TryGetPrivateKeySeed(context.Secrets);
-        var hasLocalDevice = identity is not null && !string.IsNullOrEmpty(deviceSeed);
-        var pairedTarget = resolvedTarget.PairedTarget ?? _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId);
-        var isTargetPaired = hasLocalDevice && pairedTarget is not null;
-
-        bool useDeviceAuth;
-        switch (authMode)
+        if (identity is null || string.IsNullOrEmpty(deviceSeed))
         {
-            case MirrorAuthMode.Token:
-                useDeviceAuth = false;
-                break;
-
-            case MirrorAuthMode.Device:
-                if (!hasLocalDevice)
+            const string message = "Local Ed25519 device identity is not initialized. Pair with a host using 'dotrack mirror join <dmj1_...>'.";
+            context.Output.WriteError($"[mirror:{MirrorErrorCodes.DeviceNotTrusted}] {message}");
+            if (context.Format == OutputFormat.Json && !alias.Raw)
+            {
+                context.Output.WriteJson(new MirrorExecJsonResult
                 {
-                    const string message = "Local device identity is not initialized. Run 'dotrack mirror device init' and 'dotrack mirror pair'.";
-                    context.Output.WriteError($"[mirror:{MirrorErrorCodes.DeviceNotTrusted}] {message}");
-                    if (context.Format == OutputFormat.Json && !alias.Raw)
-                    {
-                        context.Output.WriteJson(new MirrorExecJsonResult
-                        {
-                            TransportOk = false,
-                            AgentId = targetAgentId,
-                            RequestId = string.Empty,
-                            ErrorCode = MirrorErrorCodes.DeviceNotTrusted,
-                            ErrorMessage = message,
-                        });
-                    }
+                    TransportOk = false,
+                    AgentId = targetAgentId,
+                    RequestId = string.Empty,
+                    ErrorCode = MirrorErrorCodes.DeviceNotTrusted,
+                    ErrorMessage = message,
+                });
+            }
 
-                    return MirrorProtocolConstants.ExitCodeTransportError;
-                }
-
-                useDeviceAuth = true;
-                break;
-
-            case MirrorAuthMode.Auto:
-            default:
-                useDeviceAuth = hasLocalDevice && (isTargetPaired || !callerToken.HasValue);
-                break;
+            return MirrorProtocolConstants.ExitCodeTransportError;
         }
+
+        var pairedTarget = resolvedTarget.PairedTarget ?? _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId);
 
         var execOptions = new MirrorExecOptions
         {
             RelayBaseUri = relayBaseUri,
             TargetAgentId = targetAgentId,
-            CallerToken = useDeviceAuth ? null : callerToken.Value,
-            UseDeviceAuth = useDeviceAuth,
-            ClientDeviceId = useDeviceAuth ? identity!.DeviceId : null,
-            DevicePrivateKeySeed = useDeviceAuth ? deviceSeed : null,
+            ClientDeviceId = identity.DeviceId,
+            DevicePrivateKeySeed = deviceSeed,
             AllowCleartextSecretFallback = allowCleartextFallback,
             Argv = combinedArgv,
             Shell = alias.Shell,

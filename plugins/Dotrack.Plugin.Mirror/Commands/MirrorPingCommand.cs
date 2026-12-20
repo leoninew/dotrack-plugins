@@ -27,22 +27,6 @@ public sealed class MirrorPingCommand : CommandBase<MirrorRootCommand>
         _trustStore = trustStore ?? throw new ArgumentNullException(nameof(trustStore));
     }
 
-    /// <summary>
-    /// Compatibility constructor using a default <see cref="TrustedDeviceStore"/>.
-    /// </summary>
-    public MirrorPingCommand(MirrorPingService pingService)
-        : this(pingService, new TrustedDeviceStore())
-    {
-    }
-
-    /// <summary>
-    /// Compatibility constructor accepting <see cref="IMirrorWebSocketConnector"/> directly.
-    /// </summary>
-    internal MirrorPingCommand(IMirrorWebSocketConnector webSocketConnector)
-        : this(new MirrorPingService(webSocketConnector), new TrustedDeviceStore())
-    {
-    }
-
     [Argument(0, "target", Description = "Target agent ID (overrides --target and mirror:defaultTarget).", Required = false)]
     public string? TargetArgument { get; set; }
 

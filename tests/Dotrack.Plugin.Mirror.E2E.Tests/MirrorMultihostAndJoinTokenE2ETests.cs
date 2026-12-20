@@ -51,11 +51,11 @@ public sealed class MirrorMultihostAndJoinTokenE2ETests(MirrorE2EFixture fixture
             ["config", "set", "mirror:relayUrl", "http://127.0.0.1:9"]);
         Assert.Equal(ExitCodes.Success, seedBogus.ExitCode);
 
-        // 1. Launch Agent 1 (win-node on Relay 1) with --events-json, and Agent 2 (linux-node on Relay 2).
+        // 1. Launch Agent 1 (win-node on Relay 1) in foreground with --events-json, and Agent 2 (linux-node on Relay 2).
         await using var agent1Proc = fixture.StartDotrackBackground(
             agent1Home,
             [
-                "mirror", "up",
+                "mirror", "up", "--foreground",
                 "-r", relay1.BaseUrl,
                 "-a", "win-node",
                 "--workdir", agent1WorkDir,
@@ -81,7 +81,7 @@ public sealed class MirrorMultihostAndJoinTokenE2ETests(MirrorE2EFixture fixture
         await using var agent2Proc = fixture.StartDotrackBackground(
             agent2Home,
             [
-                "mirror", "up",
+                "mirror", "up", "--foreground",
                 "-r", relay2.BaseUrl,
                 "-a", "linux-node",
                 "--workdir", agent2WorkDir,

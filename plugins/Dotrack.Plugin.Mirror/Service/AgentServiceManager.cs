@@ -560,7 +560,10 @@ public sealed class AgentServiceManager
             "--profile",
             profile,
             "mirror",
-            "agent",
+            "up",
+            "--foreground",
+            "--no-join-code",
+            "--skip-probe",
         };
 
         if (!string.IsNullOrWhiteSpace(options.RelayUrl))
@@ -581,7 +584,52 @@ public sealed class AgentServiceManager
             args.Add(options.WorkDir.Trim());
         }
 
+        if (!string.IsNullOrWhiteSpace(options.PolicyFile))
+        {
+            args.Add("--policy-file");
+            args.Add(options.PolicyFile.Trim());
+        }
+
+        if (options.RequireE2ee)
+        {
+            args.Add("--require-e2ee");
+        }
+
+        if (options.NoShell)
+        {
+            args.Add("--no-shell");
+        }
+
+        if (options.AllowCleartextFallback)
+        {
+            args.Add("--allow-cleartext-fallback");
+        }
+
+        AppendRepeatedOption(args, "--allow", options.AllowCommands);
+        AppendRepeatedOption(args, "--deny", options.DenyCommands);
+        AppendRepeatedOption(args, "--allow-cwd", options.AllowCwds);
+        AppendRepeatedOption(args, "--allow-env", options.AllowEnvKeys);
+        AppendRepeatedOption(args, "--tag", options.Tags);
+        AppendRepeatedOption(args, "--expose", options.ExposeTools);
+
         return args;
+    }
+
+    private static void AppendRepeatedOption(List<string> args, string optionName, IReadOnlyList<string>? values)
+    {
+        if (values is null || values.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                args.Add(optionName);
+                args.Add(value.Trim());
+            }
+        }
     }
 
     private static string RenderWindowsLauncher(

@@ -1,5 +1,5 @@
+using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Dotrack.Abstractions.Commands;
 using Dotrack.Plugin.Mirror.Protocol;
 using Xunit;
@@ -7,20 +7,20 @@ using Xunit;
 namespace Dotrack.Plugin.Mirror.E2E.Tests;
 
 /// <summary>
-/// Real cross-process E2E verification for zero-approval one-time join code onboarding (<c>mirror-join-code</c>):
-/// 1. <c>dotrack mirror setup agent --start</c> automatically emits a single-use join code and copy-paste command;
-/// 2. Client 1 runs <c>dotrack mirror setup client --join-code &lt;code&gt;</c> and completes zero-approval pairing,
-///    public key pinning, end-to-end PING, and default E2EE remote execution without any <c>mirror trust approve</c>;
-/// 3. Reusing the consumed single-use join code from Client 2 fails fast with <c>[mirror:join_code_invalid]</c> (exit 255);
-/// 4. Running <c>dotrack mirror invite</c> on the agent host issues a fresh join code while the agent is online,
-///    <c>invite --list</c> hides plaintext codes, Client 2 pairs automatically with the new code, and <c>invite --clear</c>
-///    clears active join codes.
+/// Real cross-process E2E verification for zero-approval one-time join token onboarding (<c>mirror up</c> + <c>mirror join</c>):
+/// 1. <c>dotrack mirror up --foreground</c> automatically emits a single-use self-contained <c>dmj1_...</c> join token;
+/// 2. Client 1 runs <c>dotrack mirror join &lt;dmj1_...&gt;</c> and completes zero-approval pairing,
+///    public key pinning, end-to-end PING, and default E2EE remote execution;
+/// 3. Reusing the consumed single-use join token from Client 2 fails fast with <c>[mirror:join_code_invalid]</c> (exit 255);
+/// 4. Running <c>dotrack mirror up</c> on the running agent host reuses the live tunnel to issue a fresh <c>dmj1_...</c>,
+///    <c>up --list-codes</c> hides plaintext codes, Client 2 pairs via stdin <c>mirror join -</c>, and <c>up --clear-codes</c>
+///    clears remaining active join codes.
 /// </summary>
 [Collection("MirrorE2E")]
 public sealed class MirrorJoinCodeE2ETests(MirrorE2EFixture fixture)
 {
     [Fact]
-    public async Task SetupAgentAutoJoinCode_AndMirrorInvite_ZeroApprovalPairingAndE2eeExec_WorkEndToEnd()
+    public async Task MirrorUpAutoJoinToken_SmartReuseAndCodeManagement_ZeroApprovalPairingAndE2eeExec_WorkEndToEnd()
     {
         var agentHome = await fixture.CreateIsolatedInstalledHomeAsync();
         var client1Home = await fixture.CreateIsolatedInstalledHomeAsync();
@@ -35,51 +35,45 @@ public sealed class MirrorJoinCodeE2ETests(MirrorE2EFixture fixture)
             apiToken: "api_joincode_secret_token_01",
             autoRegister: true);
 
-        // 1. Start `dotrack mirror setup agent --start` — automatically generates one-time join code and connects.
+        // 1. Start `dotrack mirror up --foreground` — automatically generates one-time dmj1_ join token and connects.
         await using var agentProc = fixture.StartDotrackBackground(
             agentHome,
             [
-                "mirror", "setup", "agent",
+                "mirror", "up", "--foreground",
                 "-r", relay.BaseUrl,
                 "-a", agentId,
                 "--workdir", workDir,
                 "--allow-cleartext-fallback",
-                "--start",
             ]);
 
-        var joinCodeLine = await agentProc.WaitForStderrMatchAsync(
-            static line => line.Contains("One-time join code:", StringComparison.Ordinal),
+        var joinTokenLine = await agentProc.WaitForStderrMatchAsync(
+            static line => line.Contains("dmj1_", StringComparison.Ordinal),
             TimeSpan.FromSeconds(20));
-        var codeMatch = Regex.Match(joinCodeLine, @"One-time join code:\s*([A-Z2-9]{4}-[A-Z2-9]{4})");
-        Assert.True(codeMatch.Success, $"Could not extract join code from stderr line: '{joinCodeLine}'");
-        var initialJoinCode = codeMatch.Groups[1].Value;
+        var initialJoinToken = MirrorE2EFixture.ExtractJoinToken(joinTokenLine);
 
         var connectedLine = await agentProc.WaitForStderrMatchAsync(
             static line => line.Contains("[mirror:connected]", StringComparison.Ordinal),
             TimeSpan.FromSeconds(20));
         Assert.Contains($"agentId={agentId}", connectedLine, StringComparison.Ordinal);
 
-        // 2. Client 1 runs `setup client --join-code <initialJoinCode>` — ZERO manual approval on agent!
-        var client1Setup = await fixture.RunDotrackAsync(
+        // 2. Client 1 runs `dotrack mirror join <initialJoinToken>` — ZERO manual approval on agent!
+        var client1Join = await fixture.RunDotrackAsync(
             client1Home,
             [
-                "mirror", "setup", "client",
-                "-r", relay.BaseUrl,
-                "-t", agentId,
+                "mirror", "join", initialJoinToken,
                 "--label", "JoinCodeClient1",
-                "--join-code", initialJoinCode.ToLowerInvariant(),
                 "--allow-cleartext-fallback",
                 "--timeout", "30",
                 "--output", "json",
             ]);
         Assert.True(
-            client1Setup.ExitCode == ExitCodes.Success,
-            $"Client 1 join-code setup failed (exit {client1Setup.ExitCode}):\nSTDOUT:\n{client1Setup.Stdout}\nSTDERR:\n{client1Setup.Stderr}");
-        Assert.DoesNotContain(initialJoinCode, client1Setup.Stdout, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain(initialJoinCode, client1Setup.Stderr, StringComparison.OrdinalIgnoreCase);
+            client1Join.ExitCode == ExitCodes.Success,
+            $"Client 1 join failed (exit {client1Join.ExitCode}):\nSTDOUT:\n{client1Join.Stdout}\nSTDERR:\n{client1Join.Stderr}");
+        Assert.DoesNotContain(initialJoinToken, client1Join.Stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain(initialJoinToken, client1Join.Stderr, StringComparison.Ordinal);
 
         string pinnedAgentFingerprint;
-        using (var doc = JsonDocument.Parse(client1Setup.Stdout))
+        using (var doc = JsonDocument.Parse(client1Join.Stdout))
         {
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
             Assert.True(doc.RootElement.GetProperty("paired").GetBoolean());
@@ -105,72 +99,78 @@ public sealed class MirrorJoinCodeE2ETests(MirrorE2EFixture fixture)
             Assert.Contains("JOIN_CODE_E2EE_OK", doc.RootElement.GetProperty("stdout").GetString()!, StringComparison.Ordinal);
         }
 
-        // 3. Client 2 attempting to reuse the already-consumed single-use join code fails fast with join_code_invalid (255).
+        // 3. Client 2 attempting to reuse the already-consumed single-use join token fails fast with join_code_invalid (255).
         var client2Reuse = await fixture.RunDotrackAsync(
             client2Home,
             [
-                "mirror", "setup", "client",
-                "-r", relay.BaseUrl,
-                "-t", agentId,
+                "mirror", "join", initialJoinToken,
                 "--label", "JoinCodeClient2",
-                "--join-code", initialJoinCode,
                 "--allow-cleartext-fallback",
                 "--timeout", "20",
             ]);
         Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, client2Reuse.ExitCode);
         Assert.Contains("[mirror:join_code_invalid]", client2Reuse.Stderr, StringComparison.Ordinal);
 
-        // 4. Issue a fresh one-time join code via `dotrack mirror invite` while the agent is running in another process.
-        var inviteRes = await fixture.RunDotrackAsync(
-            agentHome,
-            [
-                "mirror", "invite",
-                "--ttl", "180",
-                "--uses", "1",
-                "--label", "for-client-2",
-                "--output", "json",
-            ]);
-        Assert.True(inviteRes.ExitCode == ExitCodes.Success, $"mirror invite failed:\nSTDOUT:\n{inviteRes.Stdout}\nSTDERR:\n{inviteRes.Stderr}");
-
-        string freshJoinCode;
-        using (var doc = JsonDocument.Parse(inviteRes.Stdout))
+        // 4. Issue a fresh one-time join token via smart `dotrack mirror up` reuse while the agent is online.
+        var statePath = Path.Combine(agentHome, "data", "mirror", "runtime-state.json");
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(10);
+        while (DateTimeOffset.UtcNow < deadline &&
+               (!File.Exists(statePath) || !(await File.ReadAllTextAsync(statePath)).Contains("\"connected\"", StringComparison.Ordinal)))
         {
-            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
-            Assert.Equal("create", doc.RootElement.GetProperty("action").GetString());
-            Assert.Equal(agentId, doc.RootElement.GetProperty("agentId").GetString());
-            freshJoinCode = doc.RootElement.GetProperty("joinCode").GetString()!;
-            Assert.Matches("^[A-Z2-9]{4}-[A-Z2-9]{4}$", freshJoinCode);
-            Assert.Contains($"--join-code {freshJoinCode}", doc.RootElement.GetProperty("clientCommand").GetString()!, StringComparison.Ordinal);
+            await Task.Delay(100);
         }
 
-        // `mirror invite --list` reports metadata without exposing plaintext code.
-        var listRes = await fixture.RunDotrackAsync(agentHome, ["mirror", "invite", "--list", "--output", "json"]);
+        var reuseUp = await fixture.RunDotrackAsync(
+            agentHome,
+            [
+                "mirror", "up",
+                "--join-code-ttl", "180",
+                "--join-code-uses", "1",
+                "--output", "json",
+            ]);
+        Assert.True(reuseUp.ExitCode == ExitCodes.Success, $"mirror up reuse failed:\nSTDOUT:\n{reuseUp.Stdout}\nSTDERR:\n{reuseUp.Stderr}");
+
+        string freshJoinCode;
+        string freshJoinToken;
+        using (var doc = JsonDocument.Parse(reuseUp.Stdout))
+        {
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.True(doc.RootElement.GetProperty("alreadyRunning").GetBoolean());
+            Assert.Equal(agentId, doc.RootElement.GetProperty("agentId").GetString());
+            freshJoinCode = doc.RootElement.GetProperty("joinCode").GetString()!;
+            freshJoinToken = doc.RootElement.GetProperty("joinToken").GetString()!;
+            Assert.Matches("^[A-Z2-9]{4}-[A-Z2-9]{4}$", freshJoinCode);
+            Assert.StartsWith("dmj1_", freshJoinToken, StringComparison.Ordinal);
+            Assert.Contains($"dotrack mirror join {freshJoinToken}", doc.RootElement.GetProperty("joinCommand").GetString()!, StringComparison.Ordinal);
+        }
+
+        // `mirror up --list-codes` reports metadata without exposing plaintext code.
+        var listRes = await fixture.RunDotrackAsync(agentHome, ["mirror", "up", "--list-codes", "--output", "json"]);
         Assert.Equal(ExitCodes.Success, listRes.ExitCode);
         Assert.DoesNotContain(freshJoinCode, listRes.Stdout, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(freshJoinCode.Replace("-", string.Empty, StringComparison.Ordinal), listRes.Stdout, StringComparison.OrdinalIgnoreCase);
         using (var doc = JsonDocument.Parse(listRes.Stdout))
         {
+            Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal("list-codes", doc.RootElement.GetProperty("action").GetString());
             Assert.Equal(1, doc.RootElement.GetProperty("count").GetInt32());
         }
 
-        // 5. Client 2 pairs automatically via stdin `--join-code -` using the fresh invite code and executes remotely.
-        var client2Setup = await fixture.RunDotrackAsync(
+        // 5. Client 2 pairs automatically via stdin `mirror join -` using the fresh join token and executes remotely.
+        var client2Join = await fixture.RunDotrackAsync(
             client2Home,
             [
-                "mirror", "setup", "client",
-                "-r", relay.BaseUrl,
-                "-t", agentId,
+                "mirror", "join", "-",
                 "--label", "JoinCodeClient2",
-                "--join-code", "-",
                 "--allow-cleartext-fallback",
                 "--timeout", "30",
                 "--output", "json",
             ],
-            stdinBytes: System.Text.Encoding.UTF8.GetBytes(freshJoinCode + "\n"));
+            stdinBytes: Encoding.UTF8.GetBytes(freshJoinToken + "\n"));
         Assert.True(
-            client2Setup.ExitCode == ExitCodes.Success,
-            $"Client 2 invite setup failed (exit {client2Setup.ExitCode}):\nSTDOUT:\n{client2Setup.Stdout}\nSTDERR:\n{client2Setup.Stderr}");
-        using (var doc = JsonDocument.Parse(client2Setup.Stdout))
+            client2Join.ExitCode == ExitCodes.Success,
+            $"Client 2 stdin join failed (exit {client2Join.ExitCode}):\nSTDOUT:\n{client2Join.Stdout}\nSTDERR:\n{client2Join.Stderr}");
+        using (var doc = JsonDocument.Parse(client2Join.Stdout))
         {
             Assert.True(doc.RootElement.GetProperty("paired").GetBoolean());
             Assert.True(doc.RootElement.GetProperty("pingOk").GetBoolean());
@@ -179,18 +179,20 @@ public sealed class MirrorJoinCodeE2ETests(MirrorE2EFixture fixture)
 
         var exec2 = await fixture.RunDotrackAsync(
             client2Home,
-            ["mirror", "exec", "--", fixture.PythonExecutable, "-c", "print('CLIENT2_INVITE_OK')"]);
+            ["mirror", "exec", "--", fixture.PythonExecutable, "-c", "print('CLIENT2_JOIN_OK')"]);
         Assert.Equal(ExitCodes.Success, exec2.ExitCode);
-        Assert.Contains("CLIENT2_INVITE_OK", exec2.Stdout, StringComparison.Ordinal);
+        Assert.Contains("CLIENT2_JOIN_OK", exec2.Stdout, StringComparison.Ordinal);
 
-        // 6. Confirm `mirror invite --clear` succeeds cleanly.
-        var invite2 = await fixture.RunDotrackAsync(agentHome, ["mirror", "invite", "--output", "json"]);
-        Assert.Equal(ExitCodes.Success, invite2.ExitCode);
-        var clearRes = await fixture.RunDotrackAsync(agentHome, ["mirror", "invite", "--clear", "--output", "json"]);
+        // 6. Confirm `mirror up --clear-codes` clears active codes cleanly.
+        var reuseUp2 = await fixture.RunDotrackAsync(agentHome, ["mirror", "up", "--output", "json"]);
+        Assert.Equal(ExitCodes.Success, reuseUp2.ExitCode);
+        var clearRes = await fixture.RunDotrackAsync(agentHome, ["mirror", "up", "--clear-codes", "--output", "json"]);
         Assert.Equal(ExitCodes.Success, clearRes.ExitCode);
         using (var doc = JsonDocument.Parse(clearRes.Stdout))
         {
-            Assert.Equal(1, doc.RootElement.GetProperty("cleared").GetInt32());
+            Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal("clear-codes", doc.RootElement.GetProperty("action").GetString());
+            Assert.Equal(1, doc.RootElement.GetProperty("clearedCount").GetInt32());
         }
     }
 }

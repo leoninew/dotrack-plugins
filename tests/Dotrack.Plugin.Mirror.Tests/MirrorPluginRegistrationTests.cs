@@ -57,9 +57,6 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Contains(typeof(MirrorShortcutInstallCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorShortcutUninstallCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorShortcutStatusCommand), builder.RegisteredCommands);
-        Assert.Contains(typeof(MirrorSetupCommand), builder.RegisteredCommands);
-        Assert.Contains(typeof(MirrorSetupAgentCommand), builder.RegisteredCommands);
-        Assert.Contains(typeof(MirrorSetupClientCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorRelayCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorRelayDownloadCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorRelayPathCommand), builder.RegisteredCommands);
@@ -73,13 +70,8 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Contains(typeof(MirrorDeviceInitCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorDeviceShowCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorDeviceRotateCommand), builder.RegisteredCommands);
-        Assert.Contains(typeof(MirrorPairCommand), builder.RegisteredCommands);
-        Assert.Contains(typeof(MirrorInviteCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorTrustCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorTrustListCommand), builder.RegisteredCommands);
-        Assert.Contains(typeof(MirrorTrustPendingCommand), builder.RegisteredCommands);
-        Assert.Contains(typeof(MirrorTrustApproveCommand), builder.RegisteredCommands);
-        Assert.Contains(typeof(MirrorTrustRejectCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorTrustRevokeCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorTargetsCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorCapabilitiesCommand), builder.RegisteredCommands);
@@ -89,7 +81,6 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Contains(typeof(MirrorJobsLogsCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorJobsCancelCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorPingCommand), builder.RegisteredCommands);
-        Assert.Contains(typeof(MirrorAgentCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorExecCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorPushCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorPullCommand), builder.RegisteredCommands);
@@ -138,11 +129,19 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Equal("exec", execAttr.Name);
         Assert.Contains("x", execAttr.Aliases);
 
-        var setupAttr = typeof(MirrorSetupCommand).GetCustomAttribute<CommandAttribute>();
-        Assert.NotNull(setupAttr);
-        Assert.Equal("setup", setupAttr.Name);
-        Assert.Contains("init", setupAttr.Aliases);
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(ToolCapabilityProber));
+
+        // Guard against legacy/removed commands reappearing in plugin registrations
+        var registeredTypeNames = builder.RegisteredCommands.Select(static t => t.Name).ToHashSet(StringComparer.Ordinal);
+        Assert.DoesNotContain("MirrorSetupCommand", registeredTypeNames);
+        Assert.DoesNotContain("MirrorSetupAgentCommand", registeredTypeNames);
+        Assert.DoesNotContain("MirrorSetupClientCommand", registeredTypeNames);
+        Assert.DoesNotContain("MirrorInviteCommand", registeredTypeNames);
+        Assert.DoesNotContain("MirrorAgentCommand", registeredTypeNames);
+        Assert.DoesNotContain("MirrorPairCommand", registeredTypeNames);
+        Assert.DoesNotContain("MirrorTrustPendingCommand", registeredTypeNames);
+        Assert.DoesNotContain("MirrorTrustApproveCommand", registeredTypeNames);
+        Assert.DoesNotContain("MirrorTrustRejectCommand", registeredTypeNames);
 
         // Guard against short-option conflicts on file transfer commands (-r is --relay, -R is --recursive, -z is --compress)
         var relayOpt = typeof(MirrorFileTransferCommandBase).GetProperty(nameof(MirrorFileTransferCommandBase.Relay))!.GetCustomAttribute<OptionAttribute>();
@@ -152,16 +151,13 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Equal("-R|--recursive", recursiveOpt?.Template);
         Assert.Equal("-z|--compress", compressOpt?.Template);
 
-        // Guard against Microsoft.Extensions.DependencyInjection constructor ambiguity (multiple public constructors of equal max arity).
+        // Every registered command must expose strictly one public constructor (no compatibility/convenience overloads).
         foreach (var cmdType in builder.RegisteredCommands)
         {
             var publicCtors = cmdType.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
-            Assert.NotEmpty(publicCtors);
-            var maxArity = publicCtors.Max(static c => c.GetParameters().Length);
-            var maxCtors = publicCtors.Where(c => c.GetParameters().Length == maxArity).ToArray();
             Assert.True(
-                maxCtors.Length == 1,
-                $"Command '{cmdType.FullName}' has {maxCtors.Length} public constructors with max parameter count {maxArity}, which causes ServiceProvider ambiguity.");
+                publicCtors.Length == 1,
+                $"Command '{cmdType.FullName}' has {publicCtors.Length} public constructors; expected strictly 1.");
         }
     }
 

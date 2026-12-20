@@ -5,9 +5,6 @@ namespace Dotrack.Plugin.Mirror.Security;
 /// </summary>
 public enum MirrorSecretKind
 {
-    /// <summary>Caller execution token verified locally by the target agent (<c>caller-token</c>).</summary>
-    CallerToken,
-
     /// <summary>Relay HTTP management API bearer token (<c>relay-api-token</c>).</summary>
     RelayApiToken,
 }
@@ -26,10 +23,7 @@ public enum SecretSource
     /// <summary>Resolved from an environment variable.</summary>
     Environment,
 
-    /// <summary>Resolved from a node-scoped key in <c>ISecretStore</c>.</summary>
-    SecretStoreAgent,
-
-    /// <summary>Resolved from a default key in <c>ISecretStore</c>.</summary>
+    /// <summary>Resolved from a key in <c>ISecretStore</c>.</summary>
     SecretStoreDefault,
 }
 

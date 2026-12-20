@@ -271,6 +271,127 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
         return dir;
     }
 
+    public static string ExtractJoinToken(string text)
+    {
+        var match = Regex.Match(text, @"dmj1_[A-Za-z0-9_-]+");
+        if (!match.Success)
+        {
+            throw new InvalidOperationException($"Could not extract dmj1_ join token from: '{text}'");
+        }
+
+        return match.Value;
+    }
+
+    /// <summary>
+    /// Issues a fresh <c>dmj1_...</c> join token from an already-running local agent (smart reuse via <c>mirror up</c>)
+    /// and pairs <paramref name="clientHome"/> using <c>mirror join</c>.
+    /// </summary>
+    public async Task<JsonDocument> IssueAndJoinAsync(
+        string agentHome,
+        string clientHome,
+        string agentId,
+        string? label = null,
+        string? alias = null,
+        bool noE2ee = false,
+        bool forcePair = false,
+        bool skipProbe = false)
+    {
+        // Wait briefly for runtime-state.json to report connected so `mirror up` smart-reuses cleanly.
+        var statePath = Path.Combine(agentHome, "data", "mirror", "runtime-state.json");
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(15);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (File.Exists(statePath))
+            {
+                try
+                {
+                    var text = await File.ReadAllTextAsync(statePath).ConfigureAwait(false);
+                    if (text.Contains("\"connected\"", StringComparison.Ordinal))
+                    {
+                        break;
+                    }
+                }
+                catch (IOException)
+                {
+                    // Retry on concurrent atomic write.
+                }
+            }
+
+            await Task.Delay(100).ConfigureAwait(false);
+        }
+
+        var upRes = await RunDotrackAsync(
+            agentHome,
+            ["mirror", "up", "-a", agentId, "--output", "json"]).ConfigureAwait(false);
+        if (upRes.ExitCode != ExitCodes.Success)
+        {
+            throw new InvalidOperationException(
+                $"Smart mirror up failed for '{agentId}' (exit {upRes.ExitCode}):\nSTDOUT:\n{upRes.Stdout}\nSTDERR:\n{upRes.Stderr}");
+        }
+
+        string joinToken;
+        using (var upDoc = JsonDocument.Parse(upRes.Stdout))
+        {
+            joinToken = upDoc.RootElement.GetProperty("joinToken").GetString()
+                ?? throw new InvalidOperationException($"mirror up did not emit joinToken:\n{upRes.Stdout}");
+        }
+
+        return await JoinWithTokenAsync(clientHome, joinToken, label, alias, noE2ee, forcePair, skipProbe).ConfigureAwait(false);
+    }
+
+    public async Task<JsonDocument> JoinWithTokenAsync(
+        string clientHome,
+        string joinToken,
+        string? label = null,
+        string? alias = null,
+        bool noE2ee = false,
+        bool forcePair = false,
+        bool skipProbe = false)
+    {
+        var args = new List<string>
+        {
+            "mirror", "join", joinToken,
+            "--allow-cleartext-fallback",
+            "--timeout", "30",
+            "--output", "json",
+        };
+        if (!string.IsNullOrWhiteSpace(label))
+        {
+            args.Add("--label");
+            args.Add(label);
+        }
+
+        if (!string.IsNullOrWhiteSpace(alias))
+        {
+            args.Add("--as");
+            args.Add(alias);
+        }
+
+        if (noE2ee)
+        {
+            args.Add("--no-e2ee");
+        }
+
+        if (forcePair)
+        {
+            args.Add("--force-pair");
+        }
+
+        if (skipProbe)
+        {
+            args.Add("--skip-probe");
+        }
+
+        var joinRes = await RunDotrackAsync(clientHome, args).ConfigureAwait(false);
+        if (joinRes.ExitCode != ExitCodes.Success)
+        {
+            throw new InvalidOperationException(
+                $"mirror join failed (exit {joinRes.ExitCode}):\nSTDOUT:\n{joinRes.Stdout}\nSTDERR:\n{joinRes.Stderr}");
+        }
+
+        return JsonDocument.Parse(joinRes.Stdout);
+    }
+
     private ProcessStartInfo CreateDotrackStartInfo(
         string dotrackHome,
         IReadOnlyList<string> args,
@@ -297,8 +418,8 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
         psi.Environment["DOTRACK_HOME"] = dotrackHome;
         // Clear any ambient mirror env vars so tests are strictly deterministic and isolated.
         psi.Environment.Remove("DOTRACK_MIRROR_AGENT_SECRET");
-        psi.Environment.Remove("DOTRACK_MIRROR_CALLER_TOKEN");
         psi.Environment.Remove("DOTRACK_MIRROR_RELAY_API_TOKEN");
+        psi.Environment.Remove("DOTRACK_MIRROR_JOIN_TOKEN");
 
         if (extraEnv is not null)
         {

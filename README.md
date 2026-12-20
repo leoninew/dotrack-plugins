@@ -1,6 +1,6 @@
 # Dotrack Plugins
 
-基于 [Dotrack](https://github.com/leoninew/dotrack)（`v0.0.2` / `HostApiVersion 0.2`，双 LTS 目标 `net8.0` 与 `net10.0`）构建的官方多插件仓库，首批承载**命令行镜像（CLI Mirror）**插件（NuGet 包名 **`dotrack-plugin-mirror`**，顶层命令 `dotrack mirror`，短别名 `dotrack m`）：在被控机通过 `dotrack mirror up`（或 `--background` 用户级后台常驻）主动出站连接中继，控制机通过自包含 `dmj1_...` 令牌一步 `join` 并以本地别名跨中继一控多管理多台主机，内置统一双端 Ed25519 设备身份、防中继 MITM 的端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）、策略白名单、大文件/目录分片断点续传、后台异步任务、跨平台 `dm` 快捷垫片与 UI-Ready 控制面。
+基于 [Dotrack](https://github.com/leoninew/dotrack)（`v0.0.2` / `HostApiVersion 0.2`，双 LTS 目标 `net8.0` 与 `net10.0`）构建的官方多插件仓库，首批承载**命令行镜像（CLI Mirror）**插件（NuGet 包名 **`dotrack-plugin-mirror`**，顶层命令 `dotrack mirror`，短别名 `dotrack m`）：在被控机通过唯一入口 `dotrack mirror up`（默认用户级后台常驻并签发 15 分钟 `dmj1_...` 口令；调试/容器场景使用 `-f|--foreground`）主动出站连接中继，控制机通过 `dotrack mirror join <dmj1_...>` 一步完成 Ed25519 设备配对与公钥钉扎，并以本地别名跨中继一控多管理多台主机，内置防中继 MITM 的端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）、策略白名单、大文件/目录分片断点续传、后台异步任务、跨平台 `dm` 快捷垫片与 UI-Ready 控制面。
 
 本仓库采用多插件平级扩展结构，后续可在 `plugins/` 下继续承接其他 Dotrack 官方插件。
 
@@ -24,8 +24,7 @@ dotrack-plugins/
 ├── scripts/
 │   ├── build-bundle.sh                     # 通用绿色便携包打包脚本（内置自包含 dotrack + defaults/ + bundled-plugins/）
 │   ├── build-relay.sh                      # 5 平台中继二进制构建与 checksums.txt 生成
-│   ├── pack-plugins.sh                     # 多插件双目标构建、测试与 .nupkg 打包（支持 --plugin 过滤）
-│   └── dotrack-plugin-mirror-*.{bat,sh}    # Windows / Linux / macOS 一键引导脚本
+│   └── pack-plugins.sh                     # 多插件双目标构建、测试与 .nupkg 打包（支持 --plugin 过滤）
 ├── Dotrack.Plugins.sln
 ├── Directory.Build.props
 ├── Directory.Packages.props
@@ -70,13 +69,14 @@ dotrack plugin install dotrack-plugin-mirror
 ## 三步极简上手（`up` → `join` → `exec` / `cp`）
 
 ```bash
-# 第 1 步（被控机 A）：单命令上线并签发 15 分钟自包含 dmj1_... 接入令牌
-#   - 前台运行支持按 i+Enter 热签发新令牌、s+Enter 查看状态、q+Enter 优雅退出
-#   - 重复执行 `up` 会智能复用已运行的本地 Agent（不抢占在线隧道）
-#   - 加 --background（-d）可安装并启动用户级后台服务，立即释放终端
-dotrack mirror up -r https://relay.example.com --background
+# 第 1 步（被控机 A）：唯一启动入口，默认后台常驻并签发 15 分钟自包含 dmj1_... 接入令牌，立即返回释放终端
+#   - 再次运行 `up` 会智能复用运行中的隧道并签发新令牌（适合新增第二台控制机）
+#   - 断开重连且无需新口令时加 --no-join-code
+#   - 查看/清空有效接入码：--list-codes / --clear-codes
+#   - 调试/容器/无用户级服务管理器场景加 -f|--foreground（支持 i/s/q 热键与 --events-json）
+dotrack mirror up -r https://relay.example.com
 
-# 第 2 步（控制机 B）：粘贴令牌并指定本地别名，一步完成配对、指纹钉扎校验、默认 E2EE 与 PING 探针
+# 第 2 步（控制机 B）：唯一配对入口，粘贴令牌并指定本地别名，一步完成 Ed25519 配对、指纹钉扎、默认 E2EE 与 PING
 dotrack mirror join dmj1_... --as win
 
 # 第 3 步（控制机 B）：零冗余参数执行命令与 scp 风格传输文件/目录
@@ -90,17 +90,16 @@ dm @win hostname           # 等价于 dotrack mirror exec -t win -- hostname
 dm cp -R -z ./dist win:/workspace/dist
 ```
 
-> 一控多多机路由、用户级后台服务、`status`/`disconnect`/`--events-json` 控制面、高级 `setup`/`invite`/`pair`/`trust` 流程、策略 JSON、本地垫片导出、生产三模式与退出码表请见 [docs/guides/mirror-usage.md](docs/guides/mirror-usage.md)。
+> 一控多多机路由、用户级后台服务（启动器内部执行 `dotrack --profile <profile> mirror up --foreground --no-join-code --skip-probe`）、`status`/`disconnect`/`--events-json` 控制面、策略 JSON、本地垫片导出、生产三模式与退出码表请见 [docs/guides/mirror-usage.md](docs/guides/mirror-usage.md)。
 
 ## 命令概览（`dotrack mirror` / `dotrack m`）
 
-- **极简配对与上线**：`mirror up [--background|-d] [--events-json]`（含智能防抢占复用与 `i`/`s`/`q` 热键）、`mirror join <dmj1_...|- > [--as <alias>]`
+- **核心上线与配对**：`mirror up [-f|--foreground] [--no-join-code] [--list-codes] [--clear-codes] [--events-json]`、`mirror join <dmj1_...|-> [--as <alias>]`
 - **一控多多机管理**：`mirror hosts`（别名 `ls`，支持 `--tag`、`--probe`）、`mirror hosts rename <selector> <newAlias>`、`mirror hosts remove <selector>`（别名 `rm`）、`mirror use <alias|agentId>`
 - **用户级后台服务（免管理员/免 `sudo`）**：`mirror service <install|uninstall|start|stop|status|logs>`（Windows 计划任务 `schtasks` / Linux `systemd --user` / macOS `launchd`）
 - **短别名与快捷垫片**：顶层别名 `dotrack m`、`exec` 短别名 `x`（如 `dotrack m x -- hostname`）、`mirror shortcut <install|uninstall|status>`（生成 `dm` / `dm.cmd`）
 - **运行态观测与双向断开**：`mirror status`、`mirror disconnect --stream <id> | --device <id> [--revoke] | --agent | --host <selector>`、`--events-json` NDJSON 事件流与 `<DataDir>/mirror/runtime-state.json`
-- **高级配置与零信任信任链**：`mirror setup <agent|client>`（别名 `init`）、`mirror invite [--list|--clear]`、`mirror pair [--join-code <code|->]`、`mirror trust <list|pending|approve|reject|revoke>`、`mirror device <init|show|rotate>`、`mirror auth <set|show|clear>`
-- **中继与节点发现**：`mirror relay <download|path|start|status>`、`mirror agent`、`mirror targets [--tag]`、`mirror capabilities`（别名 `caps`）、`mirror ping`
+- **信任、身份与中继管理**：`mirror trust <list|revoke>`、`mirror device <init|show|rotate>`、`mirror auth <set|show|clear>`（仅管理可选的 `relay-api-token`）、`mirror relay <download|path|start|status>`、`mirror targets [--tag]`、`mirror capabilities`（别名 `caps`）、`mirror ping`
 - **远端执行、别名与传输**：`mirror exec [--e2ee | --no-e2ee | --detach]`（别名 `x`）、`mirror alias <set|list|show|remove|export-shims>`、`mirror run <name> [-- args...]`、`mirror push` / `pull` / `cp [-R] [-z] [--exclude]`、`mirror jobs <list|status|logs|cancel>`
 
 ## 构建与测试
@@ -133,6 +132,7 @@ bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle
 - 绿色便携包底座（`dotrack-portable-bundle`）：[意图](docs/intent/20261220-dotrack-portable-bundle.md)、[计划](docs/plan/20261220-dotrack-portable-bundle.md)、[验收报告](docs/verification/20261220-dotrack-portable-bundle.md)
 - 极简配对、一控多多机与控制面（`mirror-multihost-and-join-token`）：[意图](docs/intent/20261220-mirror-multihost-and-join-token.md)、[计划](docs/plan/20261220-mirror-multihost-and-join-token.md)、[验收报告](docs/verification/20261220-mirror-multihost-and-join-token.md)
 - 用户级后台服务与 `dm` 快捷垫片（`mirror-service-and-shortcuts`）：[意图](docs/intent/20261220-mirror-service-and-shortcuts.md)、[计划](docs/plan/20261220-mirror-service-and-shortcuts.md)、[验收报告](docs/verification/20261220-mirror-service-and-shortcuts.md)
+- 兼容层全量清理与命令收口（`mirror-compat-cleanup`）：[意图](docs/intent/20261220-mirror-compat-cleanup.md)、[计划](docs/plan/20261220-mirror-compat-cleanup.md)、[验收报告](docs/verification/20261220-mirror-compat-cleanup.md)
 - 早期演进阶段：
   - 阶段 1（`mirror-mvp`）：[意图](docs/intent/20261217-mirror-mvp.md)、[计划](docs/plan/20261217-mirror-mvp.md)、[验收报告](docs/verification/20261217-mirror-mvp.md)
   - 阶段 2（`mirror-device-auth`）：[意图](docs/intent/20261217-mirror-device-auth.md)、[计划](docs/plan/20261217-mirror-device-auth.md)、[验收报告](docs/verification/20261217-mirror-device-auth.md)
@@ -149,4 +149,5 @@ bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle
 1. **核心能力（`mirror-mvp` → `mirror-file-transfer-ext`，已实现）**：`mirror-v1` 跨语言二进制帧协议、Go 轻量多平台中继、统一 Ed25519 设备身份、零信任配对与即时撤销、受限策略白名单、能力发现、本地别名与垫片、防 MITM E2EE、后台异步任务、一次性接入码及原生大文件/目录分片断点续传。
 2. **绿色便携包底座（`20261220-dotrack-portable-bundle`，已实现）**：`Dotrack` 底座新增 `BundledDefault` 默认配置层与 `bundled-plugins/` 扁平只读自动发现（用户 NuGet 安装版优先覆盖、卸载自动回退）；`scripts/build-bundle.sh` 产出零 `.NET SDK` / 零 `libicu` 解压即用便携包；`install.{sh,ps1}` 同版本/已就绪插件自动跳过重复下载。
 3. **极简配对、一控多多机与控制面（`20261220-mirror-multihost-and-join-token`，已实现）**：`dmj1_...` 自包含接入令牌（含可选指纹 `f` 钉扎防 MITM）、`up` 智能复用与 `i`/`s`/`q` 热键、`join --as`、`hosts [--probe]/rename/remove`/`use`/`cp <alias>:` 跨中继自动路由、`runtime-state.json`、`--events-json`、`status`/`disconnect` 与 UI-Ready 控制面接口。
-4. **用户级后台服务与 `dm` 快捷垫片（`20261220-mirror-service-and-shortcuts`，已实现）**：免管理员/免 `sudo` 三平台用户级 `mirror service` 托管、`up --background`（`-d`）、短别名 `m`/`x` 与跨平台 `dm`/`dm.cmd` 快捷垫片。
+4. **用户级后台服务与 `dm` 快捷垫片（`20261220-mirror-service-and-shortcuts`，已实现）**：免管理员/免 `sudo` 三平台用户级 `mirror service` 托管、短别名 `m`/`x` 与跨平台 `dm`/`dm.cmd` 快捷垫片。
+5. **兼容层全量清理与极简收口（`20261220-mirror-compat-cleanup`，已实现）**：移除全部历史过渡命令、旧引导脚本与双轨鉴权/配对路径，统一收口为被控机 `mirror up`（默认后台常驻出码、`-f|--foreground`、`--no-join-code`、`--list-codes`/`--clear-codes`）+ 控制机 `mirror join <dmj1_...>` + 纯 Ed25519 设备鉴权（默认 E2EE）。

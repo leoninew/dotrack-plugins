@@ -20,10 +20,9 @@ public sealed class MirrorCpCommand : MirrorFileTransferCommandBase
     [ActivatorUtilitiesConstructor]
     public MirrorCpCommand(
         MirrorFileTransferRunner transferRunner,
-        MirrorCredentialResolver credentialResolver,
         DeviceIdentityStore identityStore,
         TrustedDeviceStore trustStore)
-        : base(transferRunner, credentialResolver, identityStore, trustStore)
+        : base(transferRunner, identityStore, trustStore)
     {
     }
 

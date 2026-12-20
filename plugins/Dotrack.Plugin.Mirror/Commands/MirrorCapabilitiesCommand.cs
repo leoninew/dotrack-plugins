@@ -40,27 +40,6 @@ public sealed class MirrorCapabilitiesCommand : CommandBase<MirrorRootCommand>
         _trustStore = trustStore ?? throw new ArgumentNullException(nameof(trustStore));
     }
 
-    /// <summary>
-    /// Compatibility constructor using the default <see cref="TrustedDeviceStore"/>.
-    /// </summary>
-    public MirrorCapabilitiesCommand(
-        IRelayHttpClient relayHttpClient,
-        MirrorCredentialResolver credentialResolver,
-        DeviceIdentityStore identityStore)
-        : this(relayHttpClient, credentialResolver, identityStore, new TrustedDeviceStore())
-    {
-    }
-
-    /// <summary>
-    /// Convenience constructor using default stores.
-    /// </summary>
-    public MirrorCapabilitiesCommand(
-        IRelayHttpClient relayHttpClient,
-        MirrorCredentialResolver credentialResolver)
-        : this(relayHttpClient, credentialResolver, new DeviceIdentityStore(), new TrustedDeviceStore())
-    {
-    }
-
     [Argument(0, "target", Description = "Optional target agent ID to query directly via GET /v1/agents/{agentId}.", Required = false)]
     public string? TargetArgument { get; set; }
 

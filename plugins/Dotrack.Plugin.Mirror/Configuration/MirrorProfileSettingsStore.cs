@@ -34,9 +34,6 @@ public sealed record MirrorProfileSettings
     /// <summary>Persisted client default E2EE flag for <c>mirror exec</c>.</summary>
     public bool? DefaultE2ee { get; init; }
 
-    /// <summary>Persisted caller authorization mode (<c>auto</c>, <c>device</c>, or <c>token</c>).</summary>
-    public string? AuthMode { get; init; }
-
     /// <summary>Persisted headless Unix cleartext secret fallback preference.</summary>
     public bool? AllowCleartextSecretFallback { get; init; }
 

@@ -6,7 +6,7 @@
     <DotrackPluginDisplayName>Dotrack Mirror</DotrackPluginDisplayName>
     <DotrackHostApiVersion>0.2</DotrackHostApiVersion>
     <DotrackMinHostVersion>0.0.2</DotrackMinHostVersion>
-    <Description>Cross-network CLI command mirroring plugin for Dotrack (mirror agent, exec, pair, trust, device, alias, run, capabilities, jobs, relay, targets, ping, auth).</Description>
+    <Description>Cross-network CLI command mirroring plugin for Dotrack (mirror up, join, hosts, use, exec, cp, push, pull, service, shortcut, status, disconnect, trust, device, alias, run, capabilities, jobs, relay, targets, ping, auth).</Description>
     <PackageTags>dotrack;dotrack-plugin;mirror;cli;relay</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <RepositoryUrl>https://github.com/leoninew/dotrack-plugins</RepositoryUrl>

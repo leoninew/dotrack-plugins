@@ -3,7 +3,7 @@ using Dotrack.Plugin.Mirror.Protocol;
 namespace Dotrack.Plugin.Mirror.Device;
 
 /// <summary>
-/// Exception raised for domain-level trust store failures (such as expired or missing pairings).
+/// Exception raised for domain-level trust store failures.
 /// </summary>
 public sealed class TrustStoreException : Exception
 {
@@ -55,67 +55,7 @@ public sealed record TrustedDeviceRecord
 }
 
 /// <summary>
-/// Persisted entry in <c>&lt;DataDir&gt;/mirror/pending-pairings.json</c> awaiting operator approval or rejection.
-/// </summary>
-public sealed record PendingPairingRecord
-{
-    /// <summary>Unique pairing request identifier (<c>pair_&lt;32hex&gt;</c>).</summary>
-    public string RequestId { get; init; } = string.Empty;
-
-    /// <summary>Target agent identifier.</summary>
-    public string AgentId { get; init; } = string.Empty;
-
-    /// <summary>Human-friendly label of the requesting client device.</summary>
-    public string DeviceLabel { get; init; } = string.Empty;
-
-    /// <summary>Short 6-digit confirmation code.</summary>
-    public string ConfirmCode { get; init; } = string.Empty;
-
-    /// <summary>UTC RFC3339 expiration timestamp of the pairing request.</summary>
-    public string ExpiresAt { get; init; } = string.Empty;
-
-    /// <summary>Requesting client device identifier.</summary>
-    public string ClientDeviceId { get; init; } = string.Empty;
-
-    /// <summary>Key algorithm (<c>ed25519</c>).</summary>
-    public string ClientKeyAlgorithm { get; init; } = MirrorProtocolConstants.DeviceKeyAlgorithmEd25519;
-
-    /// <summary>Requesting client device public key (base64url).</summary>
-    public string ClientPublicKey { get; init; } = string.Empty;
-
-    /// <summary>16-character lowercase hex SHA-256 fingerprint of <see cref="ClientPublicKey"/>.</summary>
-    public string ClientFingerprint { get; init; } = string.Empty;
-
-    /// <summary>UTC RFC3339 timestamp when the agent received the pairing request.</summary>
-    public string ReceivedAt { get; init; } = string.Empty;
-}
-
-/// <summary>
-/// Queued pairing decision in <c>&lt;DataDir&gt;/mirror/pair-decisions.json</c> consumed by a running <c>mirror agent</c>.
-/// </summary>
-public sealed record PairDecisionRecord
-{
-    /// <summary>Pairing request identifier.</summary>
-    public string RequestId { get; init; } = string.Empty;
-
-    /// <summary>Whether the pairing request was approved.</summary>
-    public bool Approved { get; init; }
-
-    /// <summary>Assigned grant identifier when approved.</summary>
-    public string? GrantId { get; init; }
-
-    /// <summary>Associated client device identifier.</summary>
-    public string? ClientDeviceId { get; init; }
-
-    /// <summary>Optional rejection reason.</summary>
-    public string? Reason { get; init; }
-
-    /// <summary>UTC RFC3339 timestamp when the operator recorded the decision.</summary>
-    public string DecidedAt { get; init; } = string.Empty;
-}
-
-/// <summary>
-/// Queued revocation event in <c>&lt;DataDir&gt;/mirror/revocations.json</c> consumed by a running <c>mirror agent</c>.
+/// Queued revocation event in <c>&lt;DataDir&gt;/mirror/revocations.json</c> consumed by a running <c>mirror up</c> agent.
 /// </summary>
 public sealed record GrantRevocationRecord
 {
@@ -150,13 +90,13 @@ public sealed record PairedTargetRecord
     /// <summary>Fingerprint of the local device key paired with this agent.</summary>
     public string DeviceFingerprint { get; init; } = string.Empty;
 
-    /// <summary>Pinned Ed25519 device identifier of the paired remote agent (Stage 4).</summary>
+    /// <summary>Pinned Ed25519 device identifier of the paired remote agent.</summary>
     public string? AgentDeviceId { get; init; }
 
-    /// <summary>Pinned 32-byte raw Ed25519 public key (base64url) of the paired remote agent (Stage 4).</summary>
+    /// <summary>Pinned 32-byte raw Ed25519 public key (base64url) of the paired remote agent.</summary>
     public string? AgentPublicKey { get; init; }
 
-    /// <summary>Pinned 16-character lowercase hex SHA-256 fingerprint of <see cref="AgentPublicKey"/> (Stage 4).</summary>
+    /// <summary>Pinned 16-character lowercase hex SHA-256 fingerprint of <see cref="AgentPublicKey"/>.</summary>
     public string? AgentFingerprint { get; init; }
 
     /// <summary>UTC RFC3339 timestamp when pairing completed.</summary>
@@ -171,23 +111,6 @@ public sealed record PairedTargetRecord
     /// <summary>Optional UTC RFC3339 timestamp when this paired host was last used by a client command.</summary>
     public string? LastUsedAt { get; init; }
 }
-
-/// <summary>
-/// Result returned by <see cref="TrustedDeviceStore.ApprovePairing"/>.
-/// </summary>
-public sealed record TrustApproveResult(
-    string RequestId,
-    string ConfirmCode,
-    TrustedDeviceRecord Device);
-
-/// <summary>
-/// Result returned by <see cref="TrustedDeviceStore.RejectPairing"/>.
-/// </summary>
-public sealed record TrustRejectResult(
-    string RequestId,
-    string ConfirmCode,
-    string ClientDeviceId,
-    string Reason);
 
 /// <summary>
 /// Result returned by <see cref="TrustedDeviceStore.RevokeDevice"/>.

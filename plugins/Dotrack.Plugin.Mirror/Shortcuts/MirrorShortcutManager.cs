@@ -73,10 +73,10 @@ public sealed partial class MirrorShortcutManager
     public static readonly IReadOnlyList<string> KnownSubcommands =
     [
         "up", "join", "hosts", "ls", "use", "status", "disconnect",
-        "cp", "push", "pull", "exec", "x", "ping", "invite",
+        "cp", "push", "pull", "exec", "x", "ping",
         "trust", "device", "relay", "auth", "alias", "run",
-        "targets", "capabilities", "caps", "jobs", "setup", "init",
-        "service", "shortcut", "agent", "pair",
+        "targets", "capabilities", "caps", "jobs",
+        "service", "shortcut",
     ];
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);

@@ -6,12 +6,14 @@ using Dotrack.Abstractions.Output;
 using Dotrack.Plugin.Mirror.Agent;
 using Dotrack.Plugin.Mirror.Commands;
 using Dotrack.Plugin.Mirror.Configuration;
+using Dotrack.Plugin.Mirror.ControlPlane;
 using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Exec;
 using Dotrack.Plugin.Mirror.Policy;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Relay;
 using Dotrack.Plugin.Mirror.Security;
+using Dotrack.Plugin.Mirror.Service;
 using Dotrack.Plugin.Mirror.Tests.TestHelpers;
 using Xunit;
 
@@ -65,25 +67,40 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
     }
 
     [Fact]
-    public async Task MirrorAgentCommand_ZeroConfig_AutoInitializesEd25519IdentityCompletesThreeStepHandshakeAndAttachesAgentPinOnApproval()
+    public async Task MirrorUpCommand_ForegroundZeroConfig_AutoInitializesEd25519IdentityCompletesThreeStepHandshakeAndAttachesAgentPinOnApproval()
     {
         var trustStore = new TrustedDeviceStore();
         var identityStore = new DeviceIdentityStore();
-        var resolver = new MirrorCredentialResolver(new FakeEnvironmentVariableProvider());
+        var joinCodeStore = new JoinCodeStore();
+        var profileStore = new MirrorProfileSettingsStore();
+        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => false);
+        var controlPlane = new AgentControlPlane(runtimeStore, new AgentControlCommandStore(), trustStore, joinCodeStore);
+        var serviceManager = new AgentServiceManager(new SystemServiceProcessRunner(), new SystemServicePlatformProvider(new FakeEnvironmentVariableProvider()), controlPlane);
         var (agentWs, relayWs) = InMemoryWebSocket.CreatePair();
         await using var relayChannel = new MirrorWebSocketFrameChannel(relayWs);
 
         using var cts = new CancellationTokenSource();
         var connector = new FakeWebSocketConnector((_, _) => Task.FromResult(new MirrorWebSocketFrameChannel(agentWs)));
-        var runner = new MirrorAgentRunner(connector, trustStore: trustStore);
+        var runner = new MirrorAgentRunner(connector, trustStore: trustStore, joinCodeStore: joinCodeStore, runtimeStateStore: runtimeStore);
 
+        using var httpClient = new HttpClient();
         var ctx = new FakeCommandContext(OutputFormat.Text, tempRoot: _tempRoot);
-        var cmd = new MirrorAgentCommand(runner, resolver, identityStore, new ToolCapabilityProber())
+        var cmd = new MirrorUpCommand(
+            new RelayHttpClient(httpClient),
+            identityStore,
+            profileStore,
+            runner,
+            new ToolCapabilityProber(),
+            controlPlane,
+            runtimeStore,
+            serviceManager,
+            joinCodeStore)
         {
             Relay = "https://relay.example.com",
             AgentId = null, // Omit --agent-id to verify automatic sanitized hostname default
             WorkDir = _tempRoot,
-            AuthMode = "auto",
+            Foreground = true,
+            SkipProbe = true,
             AllowCleartextFallback = true,
         };
 
@@ -133,23 +150,36 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
                 Generation = 1,
             }));
 
-        // 4. Queue an approved pairing decision and verify PAIR_DECISION carries AgentDeviceId/AgentPublicKey/AgentFingerprint
+        // 4. Send a valid join-proof PAIR_REQUEST and verify PAIR_DECISION carries AgentDeviceId/AgentPublicKey/AgentFingerprint
+        var issued = joinCodeStore.Create(ctx.Paths.DataDirectory, hello.AgentId, ttlSeconds: 300, maxUses: 1);
         var clientKp = Ed25519DeviceCrypto.GenerateKeyPair();
         var now = DateTimeOffset.UtcNow;
-        trustStore.AddOrUpdatePendingPairing(ctx.Paths.DataDirectory, new PendingPairingRecord
-        {
-            RequestId = "pair_stage4pin0000000000000000000001",
-            AgentId = hello.AgentId,
-            DeviceLabel = "client-laptop",
-            ConfirmCode = "654321",
-            ExpiresAt = now.AddMinutes(2).ToString("O"),
-            ClientDeviceId = "dev-clientpin0001",
-            ClientKeyAlgorithm = "ed25519",
-            ClientPublicKey = clientKp.PublicKeyBase64Url,
-            ClientFingerprint = clientKp.Fingerprint,
-            ReceivedAt = now.ToString("O"),
-        }, now);
-        trustStore.ApprovePairing(ctx.Paths.DataDirectory, "654321", now);
+        var issuedAt = now.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+        const string clientDevId = "dev-clientpin0001";
+        var clientProof = Ed25519DeviceCrypto.SignBase64Url(
+            clientKp.SeedBase64Url,
+            Ed25519DeviceCrypto.BuildPairProofMessage(hello.AgentId, clientDevId, "ed25519", clientKp.PublicKeyBase64Url, issuedAt));
+        var joinProof = JoinCodeCrypto.ComputeProof(issued.DisplayCode, hello.AgentId, clientDevId, clientKp.PublicKeyBase64Url, issuedAt);
+
+        await relayChannel.SendFrameAsync(MirrorFrame.CreateJson(
+            MirrorFrameType.PairRequest,
+            0,
+            MirrorFrameFlags.Fin,
+            new PairRequestPayload
+            {
+                RequestId = "pair_stage4pin0000000000000000000001",
+                AgentId = hello.AgentId,
+                DeviceLabel = "client-laptop",
+                ConfirmCode = "654321",
+                ExpiresAt = now.AddMinutes(2).ToString("O"),
+                ClientDeviceId = clientDevId,
+                ClientKeyAlgorithm = "ed25519",
+                ClientPublicKey = clientKp.PublicKeyBase64Url,
+                ClientFingerprint = clientKp.Fingerprint,
+                ClientProof = clientProof,
+                ClientProofIssuedAt = issuedAt,
+                JoinProof = joinProof,
+            }));
 
         var decisionFrame = await relayChannel.ReceiveFrameAsync();
         Assert.NotNull(decisionFrame);
@@ -207,7 +237,6 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
                 AgentFingerprint = agentKp.Fingerprint,
                 AgentPrivateKeySeed = agentKp.SeedBase64Url,
                 WorkDir = _tempRoot,
-                AllowNoCallerToken = true,
                 DataDirectory = _tempRoot,
             },
             stderr);
@@ -218,12 +247,13 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
     }
 
     [Fact]
-    public async Task MirrorPairCommand_PersistsPinnedAgentPublicKeyAndRejectsFingerprintMismatch()
+    public async Task MirrorPairingService_PersistsPinnedAgentPublicKeyAndRejectsFingerprintMismatch()
     {
         var agentKp = Ed25519DeviceCrypto.GenerateKeyPair();
         const string agentDeviceId = "dev-pinnedagent01";
         var identityStore = new DeviceIdentityStore();
         var trustStore = new TrustedDeviceStore();
+        Assert.True(JoinCodeCrypto.TryNormalize(JoinCodeCrypto.Generate(), out var normalizedCode));
 
         var returnBadFingerprint = false;
 
@@ -262,16 +292,24 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
         }));
 
         var relayClient = new RelayHttpClient(httpClient);
+        var pairingService = new MirrorPairingService(relayClient, identityStore, trustStore);
 
         // 1. Valid approval persists pinned agent triad
         var okCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: Path.Combine(_tempRoot, "pair-ok"));
-        var pairOkCmd = new MirrorPairCommand(relayClient, identityStore, trustStore)
-        {
-            Relay = "https://relay.example.com",
-            Target = "build-pin-01",
-            PollInterval = TimeSpan.FromMilliseconds(10),
-        };
-        Assert.Equal(ExitCodes.Success, await pairOkCmd.ExecuteAsync(okCtx));
+        var okOutcome = await pairingService.PairAsync(
+            new MirrorPairingRequest
+            {
+                RelayBaseUri = new Uri("https://relay.example.com"),
+                TargetAgentId = "build-pin-01",
+                NormalizedJoinCode = normalizedCode,
+                AllowCleartextFallback = true,
+                PollInterval = TimeSpan.FromMilliseconds(10),
+            },
+            okCtx);
+        Assert.Equal(ExitCodes.Success, okOutcome.ExitCode);
+        Assert.Equal(agentDeviceId, okOutcome.AgentDeviceId);
+        Assert.Equal(agentKp.PublicKeyBase64Url, okOutcome.AgentPublicKey);
+        Assert.Equal(agentKp.Fingerprint, okOutcome.AgentFingerprint);
 
         var pinned = trustStore.TryGetPairedTarget(okCtx.Paths.DataDirectory, "build-pin-01");
         Assert.NotNull(pinned);
@@ -279,24 +317,21 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
         Assert.Equal(agentKp.PublicKeyBase64Url, pinned.AgentPublicKey);
         Assert.Equal(agentKp.Fingerprint, pinned.AgentFingerprint);
 
-        using (var doc = JsonDocument.Parse(okCtx.OutputWriter.StdoutText))
-        {
-            Assert.Equal(agentDeviceId, doc.RootElement.GetProperty("agentDeviceId").GetString());
-            Assert.Equal(agentKp.PublicKeyBase64Url, doc.RootElement.GetProperty("agentPublicKey").GetString());
-            Assert.Equal(agentKp.Fingerprint, doc.RootElement.GetProperty("agentFingerprint").GetString());
-        }
-
         // 2. Tampered agentFingerprint is rejected with exit 255 and NOT saved
         returnBadFingerprint = true;
         var badCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: Path.Combine(_tempRoot, "pair-bad"));
-        var pairBadCmd = new MirrorPairCommand(relayClient, identityStore, trustStore)
-        {
-            Relay = "https://relay.example.com",
-            Target = "build-pin-01",
-            PollInterval = TimeSpan.FromMilliseconds(10),
-        };
-        Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, await pairBadCmd.ExecuteAsync(badCtx));
-        Assert.Contains($"[mirror:{MirrorErrorCodes.InvalidDeviceAuth}]", badCtx.OutputWriter.StderrText);
+        var badOutcome = await pairingService.PairAsync(
+            new MirrorPairingRequest
+            {
+                RelayBaseUri = new Uri("https://relay.example.com"),
+                TargetAgentId = "build-pin-01",
+                NormalizedJoinCode = normalizedCode,
+                AllowCleartextFallback = true,
+                PollInterval = TimeSpan.FromMilliseconds(10),
+            },
+            badCtx);
+        Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, badOutcome.ExitCode);
+        Assert.Equal(MirrorErrorCodes.InvalidDeviceAuth, badOutcome.ErrorCode);
         Assert.Null(trustStore.TryGetPairedTarget(badCtx.Paths.DataDirectory, "build-pin-01"));
     }
 
@@ -309,7 +344,6 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
 
         var identityStore = new DeviceIdentityStore();
         var trustStore = new TrustedDeviceStore();
-        var resolver = new MirrorCredentialResolver(new FakeEnvironmentVariableProvider());
 
         var config = new Dictionary<string, string?>
         {
@@ -318,19 +352,15 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
         };
 
         var ctxBase = new FakeCommandContext(OutputFormat.Json, config, tempRoot: _tempRoot, isInputRedirected: false);
-        ctxBase.SecretStore.SetSecret(MirrorProtocolConstants.SecretStoreScope, MirrorSecretKeys.DefaultCallerTokenKey, "tok_exec_pin_01");
-        trustStore.SavePairedTarget(ctxBase.Paths.DataDirectory, new PairedTargetRecord
-        {
-            AgentId = "pin-target-01",
-            RelayUrl = "https://relay.example.com",
-            GrantId = "grt_0123456789abcdef01234567",
-            ClientDeviceId = "dev-client0001",
-            DeviceFingerprint = "abcdef0123456789",
-            AgentDeviceId = realAgentDeviceId,
-            AgentPublicKey = realAgentKp.PublicKeyBase64Url,
-            AgentFingerprint = realAgentKp.Fingerprint,
-            PairedAt = "2026-12-17T09:15:00Z",
-        });
+        TestDeviceAuthHelper.SeedClientIdentity(
+            ctxBase,
+            identityStore,
+            trustStore,
+            "pin-target-01",
+            "https://relay.example.com",
+            cachedToken: "mdt_exec_pin_01",
+            pinnedAgentKeys: realAgentKp,
+            pinnedAgentDeviceId: realAgentDeviceId);
 
         // Case 1: Unsigned EXEC_STARTED.e2ee -> rejected with STREAM_RESET(e2ee_handshake_failed) & exit 255
         await AssertE2eeHandshakeRejectedAsync(
@@ -338,7 +368,6 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
             config,
             identityStore,
             trustStore,
-            resolver,
             (_, agentEphPub) => new E2eeHandshakePayload
             {
                 Algorithm = MirrorProtocolConstants.E2eeAlgorithmX25519Aes256Gcm,
@@ -351,7 +380,6 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
             config,
             identityStore,
             trustStore,
-            resolver,
             (open, agentEphPub) => MirrorE2eeSession.SignAgentHandshake(
                 open.RequestId,
                 open.AgentId,
@@ -452,7 +480,7 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
 
         // 2. mirror capabilities gpu-01 (uses Ed25519 signature & displays Identity line)
         var capsCtx = new FakeCommandContext(OutputFormat.Text, new Dictionary<string, string?> { [MirrorConfigurationKeys.RelayUrl] = "https://relay.example.com" }, secretStore: baseCtx.SecretStore, tempRoot: ctxDir);
-        var capsCmd = new MirrorCapabilitiesCommand(relayClient, resolver, identityStore) { TargetArgument = "gpu-01", AgentId = "my-cli-node" };
+        var capsCmd = new MirrorCapabilitiesCommand(relayClient, resolver, identityStore, new TrustedDeviceStore()) { TargetArgument = "gpu-01", AgentId = "my-cli-node" };
         Assert.Equal(ExitCodes.Success, await capsCmd.ExecuteAsync(capsCtx));
         Assert.Contains("deviceId=dev-gpuagent0001", capsCtx.OutputWriter.StdoutText);
         Assert.Contains("fingerprint=1122334455667788", capsCtx.OutputWriter.StdoutText);
@@ -467,7 +495,6 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
         IDictionary<string, string?> config,
         DeviceIdentityStore identityStore,
         TrustedDeviceStore trustStore,
-        MirrorCredentialResolver resolver,
         Func<ExecOpenPayload, string, E2eeHandshakePayload> buildServerE2ee)
     {
         var (clientWs, serverWs) = InMemoryWebSocket.CreatePair();
@@ -516,9 +543,8 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
             UnmatchedTokens = ["--", "echo", "hi"],
         };
 
-        var cmd = new MirrorExecCommand(execRunner, resolver, identityStore, trustStore)
+        var cmd = new MirrorExecCommand(execRunner, identityStore, trustStore)
         {
-            AuthMode = "token",
             E2ee = true,
         };
 

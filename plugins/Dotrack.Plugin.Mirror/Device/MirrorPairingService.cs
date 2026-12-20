@@ -8,7 +8,7 @@ using Dotrack.Plugin.Mirror.Security;
 namespace Dotrack.Plugin.Mirror.Device;
 
 /// <summary>
-/// Input parameters for initiating and completing a 6-digit Ed25519 device pairing workflow.
+/// Input parameters for initiating and completing a one-time join-token Ed25519 device pairing workflow.
 /// </summary>
 public sealed record MirrorPairingRequest
 {
@@ -17,6 +17,9 @@ public sealed record MirrorPairingRequest
 
     /// <summary>Validated target agent ID.</summary>
     public required string TargetAgentId { get; init; }
+
+    /// <summary>Required normalized 8-character one-time join code for zero-approval pairing (<c>SPEC.md</c> Sections 11 &amp; 13).</summary>
+    public required string NormalizedJoinCode { get; init; }
 
     /// <summary>Optional human-friendly device label.</summary>
     public string? Label { get; init; }
@@ -33,11 +36,8 @@ public sealed record MirrorPairingRequest
     /// <summary>Optional pre-initialized device identity; if omitted, <see cref="DeviceIdentityStore.EnsureInitialized"/> is called.</summary>
     public DeviceIdentity? ExistingIdentity { get; init; }
 
-    /// <summary>Optional normalized 8-character one-time join code for zero-approval pairing (<c>SPEC.md</c> Section 11).</summary>
-    public string? NormalizedJoinCode { get; init; }
-
     /// <summary>
-    /// Optional 16-character lowercase hex Ed25519 fingerprint expected from the target agent (for example, embedded in a <c>dmj1_...</c> join token).
+    /// Optional 16-character lowercase hex Ed25519 fingerprint expected from the target agent (embedded in a <c>dmj1_...</c> join token).
     /// When set, pairing fails closed with <c>agent_identity_mismatch</c> if the approved response lacks or mismatches this fingerprint.
     /// </summary>
     public string? ExpectedAgentFingerprint { get; init; }
@@ -78,9 +78,6 @@ public sealed record MirrorPairingOutcome
     /// <summary>Pairing request ID issued by the relay, if created.</summary>
     public string? RequestId { get; init; }
 
-    /// <summary>6-digit confirmation code issued by the relay, if created.</summary>
-    public string? ConfirmCode { get; init; }
-
     /// <summary>Approved grant ID, if approved.</summary>
     public string? GrantId { get; init; }
 
@@ -107,8 +104,8 @@ public sealed record MirrorPairingOutcome
 }
 
 /// <summary>
-/// Reusable service executing the Stage 2/4 Ed25519 device pairing and agent public key pinning flow.
-/// Shared by <c>dotrack mirror pair</c> and <c>dotrack mirror setup client</c>.
+/// Executes the Ed25519 one-time join-token device pairing and agent public key pinning flow
+/// for <c>dotrack mirror join</c>.
 /// </summary>
 public sealed class MirrorPairingService(
     IRelayHttpClient relayHttpClient,
@@ -120,45 +117,7 @@ public sealed class MirrorPairingService(
     private readonly TrustedDeviceStore _trustStore = trustStore ?? throw new ArgumentNullException(nameof(trustStore));
 
     /// <summary>
-    /// Resolves and validates an optional join code from CLI <c>--join-code &lt;code|-&gt;</c>
-    /// (reading a single line from <see cref="ICommandContext.Streams"/> when <c>"-"</c> is passed)
-    /// or falls back to environment variable <see cref="MirrorSecretKeys.EnvJoinCode"/>.
-    /// Throws <see cref="CommandUsageException"/> (exit code 2) if a value is present but invalid.
-    /// </summary>
-    public static async Task<string?> ResolveJoinCodeAsync(
-        string? cliJoinCode,
-        IEnvironmentVariableProvider? envProvider,
-        ICommandContext context,
-        string commandName,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-
-        if (cliJoinCode is not null)
-        {
-            var trimmed = cliJoinCode.Trim();
-            if (string.Equals(trimmed, "-", StringComparison.Ordinal))
-            {
-                var line = await context.Streams.StandardInput
-                    .ReadLineAsync(cancellationToken)
-                    .ConfigureAwait(false);
-                return JoinCodeCrypto.NormalizeOrThrow(line, commandName, "--join-code");
-            }
-
-            return JoinCodeCrypto.NormalizeOrThrow(trimmed, commandName, "--join-code");
-        }
-
-        var envValue = envProvider?.GetEnvironmentVariable(MirrorSecretKeys.EnvJoinCode);
-        if (!string.IsNullOrWhiteSpace(envValue))
-        {
-            return JoinCodeCrypto.NormalizeOrThrow(envValue, commandName, MirrorSecretKeys.EnvJoinCode);
-        }
-
-        return null;
-    }
-
-    /// <summary>
-    /// Executes the pairing workflow, emitting confirmation instructions to <c>stderr</c>
+    /// Executes the join-proof pairing workflow, emitting diagnostics to <c>stderr</c>
     /// (preserving pure <c>stdout</c> for JSON mode) and persisting the pinned agent key on approval.
     /// </summary>
     public async Task<MirrorPairingOutcome> PairAsync(
@@ -169,6 +128,12 @@ public sealed class MirrorPairingService(
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
 
+        if (string.IsNullOrWhiteSpace(request.NormalizedJoinCode))
+        {
+            throw new ArgumentException("A normalized join code is required for pairing.", nameof(request));
+        }
+
+        var normalizedJoinCode = JoinCodeCrypto.NormalizeOrThrow(request.NormalizedJoinCode, "mirror join", "token");
         var relayUrl = request.RelayBaseUri.ToString().TrimEnd('/');
 
         DeviceIdentity identity;
@@ -200,7 +165,6 @@ public sealed class MirrorPairingService(
                     request.TargetAgentId,
                     clientDeviceId: null,
                     requestId: null,
-                    confirmCode: null,
                     status: "error",
                     errorCode: "secret_store_error",
                     message: $"{ex.Message}{hint}",
@@ -216,7 +180,6 @@ public sealed class MirrorPairingService(
                 request.TargetAgentId,
                 identity.DeviceId,
                 requestId: null,
-                confirmCode: null,
                 status: "error",
                 errorCode: MirrorErrorCodes.InvalidDeviceAuth,
                 message: "Device private key is missing from ISecretStore. Run 'dotrack mirror device init --force'.",
@@ -232,14 +195,12 @@ public sealed class MirrorPairingService(
             identity.PublicKey,
             issuedAt);
         var proofSignature = Ed25519DeviceCrypto.SignBase64Url(seed, canonicalProofMessage);
-        var joinProof = !string.IsNullOrWhiteSpace(request.NormalizedJoinCode)
-            ? JoinCodeCrypto.ComputeProof(
-                request.NormalizedJoinCode,
-                request.TargetAgentId,
-                identity.DeviceId,
-                identity.PublicKey,
-                issuedAt)
-            : null;
+        var joinProof = JoinCodeCrypto.ComputeProof(
+            normalizedJoinCode,
+            request.TargetAgentId,
+            identity.DeviceId,
+            identity.PublicKey,
+            issuedAt);
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(request.TimeoutSeconds));
@@ -271,7 +232,6 @@ public sealed class MirrorPairingService(
                 request.TargetAgentId,
                 identity.DeviceId,
                 null,
-                null,
                 "cancelled",
                 "cancelled",
                 "Pairing cancelled by user.",
@@ -283,7 +243,6 @@ public sealed class MirrorPairingService(
                 relayUrl,
                 request.TargetAgentId,
                 identity.DeviceId,
-                null,
                 null,
                 "expired",
                 MirrorErrorCodes.PairingExpired,
@@ -297,7 +256,6 @@ public sealed class MirrorPairingService(
                 request.TargetAgentId,
                 identity.DeviceId,
                 null,
-                null,
                 "error",
                 ex.ErrorCode,
                 ex.Message,
@@ -306,22 +264,9 @@ public sealed class MirrorPairingService(
 
         // Write diagnostics to stderr so stdout remains 100% pure for --output json.
         // Never print plaintext joinCode or joinProof.
-        if (joinProof is not null)
-        {
-            context.Output.WriteDiagnostic($"Pairing request created for agent '{request.TargetAgentId}' using one-time join code (awaiting automatic verification).");
-            context.Output.WriteDiagnostic($"  Device ID    : {identity.DeviceId}");
-            context.Output.WriteDiagnostic($"  Fingerprint  : {identity.Fingerprint}");
-        }
-        else
-        {
-            context.Output.WriteDiagnostic($"Pairing request created for agent '{request.TargetAgentId}'.");
-            context.Output.WriteDiagnostic($"  Confirm Code : {created.ConfirmCode}");
-            context.Output.WriteDiagnostic($"  Device ID    : {identity.DeviceId}");
-            context.Output.WriteDiagnostic($"  Fingerprint  : {identity.Fingerprint}");
-            context.Output.WriteDiagnostic($"  Expires At   : {created.ExpiresAt}");
-            context.Output.WriteDiagnostic($"Run on the target agent host: dotrack mirror trust approve {created.ConfirmCode}");
-        }
-
+        context.Output.WriteDiagnostic($"Pairing request created for agent '{request.TargetAgentId}' using one-time join token (awaiting automatic verification).");
+        context.Output.WriteDiagnostic($"  Device ID    : {identity.DeviceId}");
+        context.Output.WriteDiagnostic($"  Fingerprint  : {identity.Fingerprint}");
         context.Output.Flush();
 
         var pollDelay = request.PollInterval > TimeSpan.Zero ? request.PollInterval : TimeSpan.FromMilliseconds(250);
@@ -342,7 +287,6 @@ public sealed class MirrorPairingService(
                     request.TargetAgentId,
                     identity.DeviceId,
                     created.RequestId,
-                    created.ConfirmCode,
                     "cancelled",
                     "cancelled",
                     "Pairing cancelled by user.",
@@ -355,10 +299,9 @@ public sealed class MirrorPairingService(
                     request.TargetAgentId,
                     identity.DeviceId,
                     created.RequestId,
-                    created.ConfirmCode,
                     "expired",
                     MirrorErrorCodes.PairingExpired,
-                    $"Pairing timed out after {request.TimeoutSeconds}s awaiting approval on '{request.TargetAgentId}'.",
+                    $"Pairing timed out after {request.TimeoutSeconds}s awaiting verification on '{request.TargetAgentId}'.",
                     MirrorProtocolConstants.ExitCodeTransportError);
             }
             catch (RelayRequestException ex)
@@ -368,7 +311,6 @@ public sealed class MirrorPairingService(
                     request.TargetAgentId,
                     identity.DeviceId,
                     created.RequestId,
-                    created.ConfirmCode,
                     "error",
                     ex.ErrorCode,
                     ex.Message,
@@ -397,7 +339,6 @@ public sealed class MirrorPairingService(
                                 request.TargetAgentId,
                                 identity.DeviceId,
                                 created.RequestId,
-                                created.ConfirmCode,
                                 "error",
                                 MirrorErrorCodes.InvalidDeviceAuth,
                                 $"Relay returned a malformed agentPublicKey for '{request.TargetAgentId}'.",
@@ -412,7 +353,6 @@ public sealed class MirrorPairingService(
                                 request.TargetAgentId,
                                 identity.DeviceId,
                                 created.RequestId,
-                                created.ConfirmCode,
                                 "error",
                                 MirrorErrorCodes.InvalidDeviceAuth,
                                 $"Agent public key fingerprint mismatch during pairing for '{request.TargetAgentId}': expected '{computedAgentFingerprint}', got '{agentFingerprint}'.",
@@ -433,7 +373,6 @@ public sealed class MirrorPairingService(
                                 request.TargetAgentId,
                                 identity.DeviceId,
                                 created.RequestId,
-                                created.ConfirmCode,
                                 "error",
                                 MirrorErrorCodes.AgentIdentityMismatch,
                                 $"Agent identity fingerprint mismatch for '{request.TargetAgentId}': join token pinned '{expectedFp}', but agent returned '{agentFingerprint ?? "<missing>"}'. Pairing aborted without saving.",
@@ -470,7 +409,6 @@ public sealed class MirrorPairingService(
                         ClientDeviceId = identity.DeviceId,
                         Fingerprint = identity.Fingerprint,
                         RequestId = created.RequestId,
-                        ConfirmCode = created.ConfirmCode,
                         GrantId = grantId,
                         AgentDeviceId = agentDeviceId,
                         AgentPublicKey = agentPublicKey,
@@ -487,11 +425,10 @@ public sealed class MirrorPairingService(
                         request.TargetAgentId,
                         identity.DeviceId,
                         created.RequestId,
-                        created.ConfirmCode,
                         "rejected",
                         isJoinCodeInvalid ? MirrorErrorCodes.JoinCodeInvalid : MirrorErrorCodes.PairingRejected,
                         isJoinCodeInvalid
-                            ? $"One-time join code was rejected by '{request.TargetAgentId}' (invalid, expired, or already used)."
+                            ? $"One-time join token was rejected by '{request.TargetAgentId}' (invalid, expired, or already used)."
                             : $"Pairing request '{created.RequestId}' was rejected by '{request.TargetAgentId}'.",
                         MirrorProtocolConstants.ExitCodeTransportError);
 
@@ -501,10 +438,9 @@ public sealed class MirrorPairingService(
                         request.TargetAgentId,
                         identity.DeviceId,
                         created.RequestId,
-                        created.ConfirmCode,
                         "expired",
                         MirrorErrorCodes.PairingExpired,
-                        $"Pairing request '{created.RequestId}' expired before approval.",
+                        $"Pairing request '{created.RequestId}' expired before verification.",
                         MirrorProtocolConstants.ExitCodeTransportError);
 
                 case "offline":
@@ -513,7 +449,6 @@ public sealed class MirrorPairingService(
                         request.TargetAgentId,
                         identity.DeviceId,
                         created.RequestId,
-                        created.ConfirmCode,
                         "offline",
                         MirrorErrorCodes.AgentOffline,
                         $"Target agent '{request.TargetAgentId}' went offline during pairing.",
@@ -531,7 +466,6 @@ public sealed class MirrorPairingService(
                     request.TargetAgentId,
                     identity.DeviceId,
                     created.RequestId,
-                    created.ConfirmCode,
                     "cancelled",
                     "cancelled",
                     "Pairing cancelled by user.",
@@ -544,10 +478,9 @@ public sealed class MirrorPairingService(
                     request.TargetAgentId,
                     identity.DeviceId,
                     created.RequestId,
-                    created.ConfirmCode,
                     "expired",
                     MirrorErrorCodes.PairingExpired,
-                    $"Pairing timed out after {request.TimeoutSeconds}s awaiting approval on '{request.TargetAgentId}'.",
+                    $"Pairing timed out after {request.TimeoutSeconds}s awaiting verification on '{request.TargetAgentId}'.",
                     MirrorProtocolConstants.ExitCodeTransportError);
             }
         }
@@ -557,10 +490,9 @@ public sealed class MirrorPairingService(
             request.TargetAgentId,
             identity.DeviceId,
             created.RequestId,
-            created.ConfirmCode,
             "expired",
             MirrorErrorCodes.PairingExpired,
-            $"Pairing timed out after {request.TimeoutSeconds}s awaiting approval on '{request.TargetAgentId}'.",
+            $"Pairing timed out after {request.TimeoutSeconds}s awaiting verification on '{request.TargetAgentId}'.",
             MirrorProtocolConstants.ExitCodeTransportError);
     }
 
@@ -569,7 +501,6 @@ public sealed class MirrorPairingService(
         string agentId,
         string? clientDeviceId,
         string? requestId,
-        string? confirmCode,
         string status,
         string errorCode,
         string message,
@@ -584,7 +515,6 @@ public sealed class MirrorPairingService(
             AgentId = agentId,
             ClientDeviceId = clientDeviceId,
             RequestId = requestId,
-            ConfirmCode = confirmCode,
             ErrorCode = errorCode,
             Message = message,
             ExitCode = exitCode,

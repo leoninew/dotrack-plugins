@@ -42,18 +42,20 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
     }
 
     [Fact]
-    public async Task MirrorPairCommand_SuccessRejectedExpiredAndRateLimited_FollowExactRelayContract()
+    public async Task MirrorPairingService_SuccessRejectedExpiredAndRateLimited_FollowExactRelayContract()
     {
         var identityStore = new DeviceIdentityStore();
         var trustStore = new TrustedDeviceStore();
         var secrets = new InMemorySecretStore();
+        var joinCode = JoinCodeCrypto.Generate();
+        Assert.True(JoinCodeCrypto.TryNormalize(joinCode, out var normalizedJoinCode));
 
         const string expectedClaimSecret = "claim_secret_0123456789abcdef0123456789abcdef";
         const string expectedRequestId = "pair_0123456789abcdef0123456789abcdef";
         const string expectedGrantId = "grt_0123456789abcdef01234567";
 
-        // 1. Success flow: auto-inits device, sends valid Ed25519 pair-proof, prints 6-digit code to stderr,
-        // polls pending -> approved with X-Mirror-Claim-Secret, saves paired-targets.json, emits pure single JSON on stdout.
+        // 1. Success flow: auto-inits device, sends valid Ed25519 pair-proof + joinProof,
+        // polls pending -> approved with X-Mirror-Claim-Secret, saves paired-targets.json.
         var pollCount = 0;
         string? capturedClaimHeader = null;
         CreatePairingRequest? capturedCreateReq = null;
@@ -91,23 +93,30 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
             },
         };
 
+        var pairingService = new MirrorPairingService(mockHttp, identityStore, trustStore);
         var ctx = new FakeCommandContext(OutputFormat.Json, secretStore: secrets, tempRoot: _tempRoot);
-        var pairCmd = new MirrorPairCommand(mockHttp, identityStore, trustStore)
-        {
-            Relay = "https://relay.example.com",
-            Target = "build-linux-01",
-            Label = "leon-laptop",
-            AllowCleartextFallback = true,
-            PollInterval = TimeSpan.FromMilliseconds(10),
-        };
+        var outcome = await pairingService.PairAsync(
+            new MirrorPairingRequest
+            {
+                RelayBaseUri = new Uri("https://relay.example.com"),
+                TargetAgentId = "build-linux-01",
+                Label = "leon-laptop",
+                NormalizedJoinCode = normalizedJoinCode,
+                AllowCleartextFallback = true,
+                PollInterval = TimeSpan.FromMilliseconds(10),
+            },
+            ctx);
 
-        var exit = await pairCmd.ExecuteAsync(ctx);
-        Assert.Equal(ExitCodes.Success, exit);
+        Assert.True(outcome.Ok);
+        Assert.Equal(ExitCodes.Success, outcome.ExitCode);
+        Assert.Equal("approved", outcome.Status);
+        Assert.Equal(expectedGrantId, outcome.GrantId);
         Assert.Equal(expectedClaimSecret, capturedClaimHeader);
         Assert.NotNull(capturedCreateReq);
         Assert.Equal("ed25519", capturedCreateReq.ClientKeyAlgorithm);
+        Assert.False(string.IsNullOrWhiteSpace(capturedCreateReq.JoinProof));
 
-        // Verify the proof sent in POST /v1/pairings is cryptographically valid!
+        // Verify both clientProof and joinProof sent in POST /v1/pairings are cryptographically valid!
         var canonical = Ed25519DeviceCrypto.BuildPairProofMessage(
             capturedCreateReq.AgentId,
             capturedCreateReq.ClientDeviceId,
@@ -115,25 +124,20 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
             capturedCreateReq.ClientPublicKey,
             capturedCreateReq.ClientProofIssuedAt);
         Assert.True(Ed25519DeviceCrypto.VerifyBase64Url(capturedCreateReq.ClientPublicKey, canonical, capturedCreateReq.ClientProof));
-
-        // Confirmation code and operator hint go to stderr; stdout is a single clean JSON object
-        Assert.Contains("482913", ctx.OutputWriter.StderrText, StringComparison.Ordinal);
-        Assert.Contains("dotrack mirror trust approve 482913", ctx.OutputWriter.StderrText, StringComparison.Ordinal);
-        var stdoutLines = ctx.OutputWriter.StdoutText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Single(stdoutLines);
-        using (var doc = JsonDocument.Parse(stdoutLines[0]))
-        {
-            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
-            Assert.Equal("approved", doc.RootElement.GetProperty("status").GetString());
-            Assert.Equal(expectedGrantId, doc.RootElement.GetProperty("grantId").GetString());
-        }
+        Assert.True(JoinCodeCrypto.VerifyProof(
+            joinCode,
+            capturedCreateReq.AgentId,
+            capturedCreateReq.ClientDeviceId,
+            capturedCreateReq.ClientPublicKey,
+            capturedCreateReq.ClientProofIssuedAt,
+            capturedCreateReq.JoinProof));
 
         // Saved to paired-targets.json
         var saved = trustStore.TryGetPairedTarget(ctx.Paths.DataDirectory, "build-linux-01");
         Assert.NotNull(saved);
         Assert.Equal(expectedGrantId, saved.GrantId);
 
-        // 2. Rejected flow -> exit 255 + [mirror:pairing_rejected]
+        // 2. Rejected flow -> exit 255 + pairing_rejected
         mockHttp.OnGetPairingStatus = (_, reqId, _) => Task.FromResult(new PairingStatusResponse
         {
             RequestId = reqId,
@@ -144,10 +148,20 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         });
 
         var rejectCtx = new FakeCommandContext(OutputFormat.Json, secretStore: secrets, tempRoot: _tempRoot);
-        Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, await pairCmd.ExecuteAsync(rejectCtx));
-        Assert.Contains("[mirror:pairing_rejected]", rejectCtx.OutputWriter.StderrText, StringComparison.Ordinal);
+        var rejectOutcome = await pairingService.PairAsync(
+            new MirrorPairingRequest
+            {
+                RelayBaseUri = new Uri("https://relay.example.com"),
+                TargetAgentId = "build-linux-01",
+                NormalizedJoinCode = normalizedJoinCode,
+                AllowCleartextFallback = true,
+                PollInterval = TimeSpan.FromMilliseconds(10),
+            },
+            rejectCtx);
+        Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, rejectOutcome.ExitCode);
+        Assert.Equal(MirrorErrorCodes.PairingRejected, rejectOutcome.ErrorCode);
 
-        // 3. Expired flow -> exit 255 + [mirror:pairing_expired]
+        // 3. Expired flow -> exit 255 + pairing_expired
         mockHttp.OnGetPairingStatus = (_, reqId, _) => Task.FromResult(new PairingStatusResponse
         {
             RequestId = reqId,
@@ -158,33 +172,54 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         });
 
         var expiredCtx = new FakeCommandContext(OutputFormat.Json, secretStore: secrets, tempRoot: _tempRoot);
-        Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, await pairCmd.ExecuteAsync(expiredCtx));
-        Assert.Contains("[mirror:pairing_expired]", expiredCtx.OutputWriter.StderrText, StringComparison.Ordinal);
+        var expiredOutcome = await pairingService.PairAsync(
+            new MirrorPairingRequest
+            {
+                RelayBaseUri = new Uri("https://relay.example.com"),
+                TargetAgentId = "build-linux-01",
+                NormalizedJoinCode = normalizedJoinCode,
+                AllowCleartextFallback = true,
+                PollInterval = TimeSpan.FromMilliseconds(10),
+            },
+            expiredCtx);
+        Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, expiredOutcome.ExitCode);
+        Assert.Equal(MirrorErrorCodes.PairingExpired, expiredOutcome.ErrorCode);
 
-        // 4. Rate limited on POST /v1/pairings -> exit 255 + [mirror:pairing_rate_limited]
+        // 4. Rate limited on POST /v1/pairings -> exit 255 + pairing_rate_limited
         mockHttp.OnCreatePairing = (_, _) => throw new RelayRequestException(
             MirrorErrorCodes.PairingRateLimited,
             "Too many requests",
             HttpStatusCode.TooManyRequests);
 
         var rateCtx = new FakeCommandContext(OutputFormat.Json, secretStore: secrets, tempRoot: _tempRoot);
-        Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, await pairCmd.ExecuteAsync(rateCtx));
-        Assert.Contains("[mirror:pairing_rate_limited]", rateCtx.OutputWriter.StderrText, StringComparison.Ordinal);
+        var rateOutcome = await pairingService.PairAsync(
+            new MirrorPairingRequest
+            {
+                RelayBaseUri = new Uri("https://relay.example.com"),
+                TargetAgentId = "build-linux-01",
+                NormalizedJoinCode = normalizedJoinCode,
+                AllowCleartextFallback = true,
+                PollInterval = TimeSpan.FromMilliseconds(10),
+            },
+            rateCtx);
+        Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, rateOutcome.ExitCode);
+        Assert.Equal(MirrorErrorCodes.PairingRateLimited, rateOutcome.ErrorCode);
     }
 
     [Fact]
-    public void DeviceAuthService_ValidatesPairProof_PreventsChallengeReplay_AndEnforcesOfflineRevocation()
+    public void DeviceAuthService_ValidatesPairProofAndMandatoryJoinProof_PreventsChallengeReplay_AndEnforcesOfflineRevocation()
     {
         var trustStore = new TrustedDeviceStore();
+        var joinCodeStore = new JoinCodeStore();
         var dataDir = Path.Combine(_tempRoot, "agent-auth-svc");
         var currentNow = new DateTimeOffset(2026, 12, 17, 6, 0, 0, TimeSpan.Zero);
-        var authService = new DeviceAuthService(trustStore, dataDir, "agent-z1", () => currentNow);
+        var authService = new DeviceAuthService(trustStore, dataDir, "agent-z1", () => currentNow, joinCodeStore: joinCodeStore);
 
         var kp = Ed25519DeviceCrypto.GenerateKeyPair();
         const string clientDeviceId = "dev-aabbccdd11223344";
         using var stderr = new StringWriter();
 
-        // 1. Invalid pair-proof (tampered signature) is rejected immediately without persisting to pending-pairings.json
+        // 1. Invalid pair-proof (tampered signature) is rejected immediately
         var issuedAt = currentNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
         var validMsg = Ed25519DeviceCrypto.BuildPairProofMessage("agent-z1", clientDeviceId, "ed25519", kp.PublicKeyBase64Url, issuedAt);
         var validProof = Ed25519DeviceCrypto.SignBase64Url(kp.SeedBase64Url, validMsg);
@@ -208,10 +243,8 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
             ClientProofIssuedAt = issuedAt,
         }, stderr);
 
-        Assert.NotNull(badDecision);
         Assert.False(badDecision.Approved);
         Assert.Equal("invalid_proof", badDecision.Reason);
-        Assert.Empty(trustStore.ListPendingPairings(dataDir, now: currentNow));
 
         // 2. Stale timestamp (> 300s skew) is rejected immediately
         var staleIssuedAt = currentNow.AddSeconds(-305).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
@@ -231,16 +264,15 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
             ClientProofIssuedAt = staleIssuedAt,
         }, stderr);
 
-        Assert.NotNull(staleDecision);
         Assert.False(staleDecision.Approved);
         Assert.Equal("invalid_proof", staleDecision.Reason);
 
-        // 3. Valid pair-proof persists to pending-pairings.json and prints 6-digit code
-        var okDecision = authService.HandlePairRequest(new PairRequestPayload
+        // 3. Valid clientProof WITHOUT joinProof is immediately rejected with join_code_invalid (no 6-digit manual fallback!)
+        var missingJoinDecision = authService.HandlePairRequest(new PairRequestPayload
         {
-            RequestId = "pair_valid_01",
+            RequestId = "pair_missing_join_proof",
             AgentId = "agent-z1",
-            DeviceLabel = "trusted-laptop",
+            DeviceLabel = "legacy-client",
             ConfirmCode = "556677",
             ExpiresAt = currentNow.AddMinutes(2).ToString("O"),
             ClientDeviceId = clientDeviceId,
@@ -249,10 +281,12 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
             ClientFingerprint = kp.Fingerprint,
             ClientProof = validProof,
             ClientProofIssuedAt = issuedAt,
+            JoinProof = null,
         }, stderr);
 
-        Assert.Null(okDecision);
-        Assert.Contains("556677", stderr.ToString(), StringComparison.Ordinal);
+        Assert.False(missingJoinDecision.Approved);
+        Assert.Equal(MirrorErrorCodes.JoinCodeInvalid, missingJoinDecision.Reason);
+        Assert.Null(trustStore.FindTrustedDevice(dataDir, clientDeviceId));
 
         // Before approval, challenge fails with device_not_trusted
         var untrustedRes = authService.HandleChallenge(new DeviceAuthChallengePayload
@@ -264,10 +298,30 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         Assert.False(untrustedRes.Ok);
         Assert.Equal(MirrorErrorCodes.DeviceNotTrusted, untrustedRes.ErrorCode);
 
-        // Approve pairing locally
-        var approved = trustStore.ApprovePairing(dataDir, "556677", currentNow);
+        // 4. Valid clientProof + valid joinProof auto-approves immediately and persists to trusted-devices.json
+        var issuedCode = joinCodeStore.Create(dataDir, "agent-z1", ttlSeconds: 300, maxUses: 1, now: currentNow);
+        var validJoinProof = JoinCodeCrypto.ComputeProof(issuedCode.DisplayCode, "agent-z1", clientDeviceId, kp.PublicKeyBase64Url, issuedAt);
+        var approvedDecision = authService.HandlePairRequest(new PairRequestPayload
+        {
+            RequestId = "pair_valid_join_01",
+            AgentId = "agent-z1",
+            DeviceLabel = "trusted-laptop",
+            ConfirmCode = "556677",
+            ExpiresAt = currentNow.AddMinutes(2).ToString("O"),
+            ClientDeviceId = clientDeviceId,
+            ClientKeyAlgorithm = "ed25519",
+            ClientPublicKey = kp.PublicKeyBase64Url,
+            ClientFingerprint = kp.Fingerprint,
+            ClientProof = validProof,
+            ClientProofIssuedAt = issuedAt,
+            JoinProof = validJoinProof,
+        }, stderr);
 
-        // 4. Issue challenge and exchange -> succeeds once, REPLAY immediately fails with challenge_expired!
+        Assert.True(approvedDecision.Approved);
+        Assert.False(string.IsNullOrWhiteSpace(approvedDecision.GrantId));
+        var approvedGrantId = approvedDecision.GrantId!;
+
+        // 5. Issue challenge and exchange -> succeeds once, REPLAY immediately fails with challenge_expired!
         var ch = authService.HandleChallenge(new DeviceAuthChallengePayload
         {
             RequestId = "rpc_ch1",
@@ -289,7 +343,7 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
             Signature = authSig,
         });
         Assert.True(ex1.Ok);
-        Assert.Equal(approved.Device.GrantId, ex1.GrantId);
+        Assert.Equal(approvedGrantId, ex1.GrantId);
         Assert.StartsWith("mdt_", ex1.DeviceToken!, StringComparison.Ordinal);
 
         // Replay exact same challengeId -> MUST fail with challenge_expired
@@ -307,10 +361,10 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         // Token validates cleanly right now
         var valOk = authService.ValidateDeviceAuthToken(clientDeviceId, ex1.DeviceToken);
         Assert.True(valOk.IsValid);
-        Assert.Equal(approved.Device.GrantId, valOk.GrantId);
+        Assert.Equal(approvedGrantId, valOk.GrantId);
 
-        // 5. Offline revocation directly on disk immediately rejects token with device_revoked even without polling!
-        trustStore.RevokeDevice(dataDir, approved.Device.GrantId, currentNow);
+        // 6. Offline revocation directly on disk immediately rejects token with device_revoked even without polling!
+        trustStore.RevokeDevice(dataDir, approvedGrantId, currentNow);
         var valRevoked = authService.ValidateDeviceAuthToken(clientDeviceId, ex1.DeviceToken);
         Assert.False(valRevoked.IsValid);
         Assert.Equal(MirrorErrorCodes.DeviceRevoked, valRevoked.ErrorCode);
@@ -445,7 +499,6 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         });
 
         var execRunner = new MirrorExecRunner(connector, mockHttp);
-        var resolver = new MirrorCredentialResolver(new FakeEnvironmentVariableProvider());
 
         FakeCommandContext CreateExecCtx()
         {
@@ -477,7 +530,7 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
 
         // 1. First exec: no cached token -> challenge + exchange -> caches token -> executes
         var ctx1 = CreateExecCtx();
-        var cmd1 = new MirrorExecCommand(execRunner, resolver, identityStore, trustStore)
+        var cmd1 = new MirrorExecCommand(execRunner, identityStore, trustStore)
         {
             Relay = "https://relay.example.com",
             Target = "prod-node-01",
@@ -520,22 +573,14 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         const string clientDeviceId = "dev-live-revoke01";
         var now = DateTimeOffset.UtcNow;
 
-        trustStore.AddOrUpdatePendingPairing(agentDataDir, new PendingPairingRecord
-        {
-            RequestId = "pair_live_01",
-            AgentId = "live-agent-01",
-            DeviceLabel = "revoke-laptop",
-            ConfirmCode = "246810",
-            ExpiresAt = now.AddMinutes(2).ToString("O"),
-            ClientDeviceId = clientDeviceId,
-            ClientKeyAlgorithm = "ed25519",
-            ClientPublicKey = kp.PublicKeyBase64Url,
-            ClientFingerprint = kp.Fingerprint,
-            ReceivedAt = now.ToString("O"),
-        }, now);
-
-        var approved = trustStore.ApprovePairing(agentDataDir, "246810", now);
-        _ = trustStore.DrainPendingDecisions(agentDataDir); // Clear initial pair decision
+        var approved = trustStore.ApproveDirect(
+            agentDataDir,
+            clientDeviceId: clientDeviceId,
+            deviceLabel: "revoke-laptop",
+            keyAlgorithm: "ed25519",
+            clientPublicKey: kp.PublicKeyBase64Url,
+            clientFingerprint: kp.Fingerprint,
+            now: now);
 
         var (agentWs, relayWs) = InMemoryWebSocket.CreatePair();
         await using var relayChannel = new MirrorWebSocketFrameChannel(relayWs);
@@ -559,7 +604,6 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
                 AgentFingerprint = agentKp.Fingerprint,
                 AgentPrivateKeySeed = agentKp.SeedBase64Url,
                 WorkDir = _tempRoot,
-                AuthMode = MirrorAuthMode.Device,
                 DataDirectory = agentDataDir,
                 ControlPollInterval = TimeSpan.FromMilliseconds(30),
                 SignalGracePeriod = TimeSpan.FromMilliseconds(150),
@@ -661,10 +705,10 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         var startedFrame = await ReceiveFrameWithTimeoutAsync(relayChannel);
         Assert.Equal(MirrorFrameType.ExecStarted, startedFrame.Type);
         var started = startedFrame.DecodeJsonPayload<ExecStartedPayload>();
-        Assert.Equal(approved.Device.GrantId, started.GrantId);
+        Assert.Equal(approved.GrantId, started.GrantId);
 
         // 5. Revoke grant ONLINE while process is running -> expect STREAM_RESET("device_revoked") AND GRANT_REVOKED (12)!
-        trustStore.RevokeDevice(agentDataDir, approved.Device.GrantId);
+        trustStore.RevokeDevice(agentDataDir, approved.GrantId);
 
         var sawStreamReset = false;
         var sawGrantRevoked = false;
@@ -679,7 +723,7 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
             else if (f.Type == MirrorFrameType.GrantRevoked && f.StreamId == 0)
             {
                 var revokedPayload = f.DecodeJsonPayload<GrantRevokedPayload>();
-                Assert.Equal(approved.Device.GrantId, revokedPayload.GrantId);
+                Assert.Equal(approved.GrantId, revokedPayload.GrantId);
                 Assert.Equal(clientDeviceId, revokedPayload.ClientDeviceId);
                 sawGrantRevoked = true;
             }
@@ -723,7 +767,7 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         Assert.DoesNotContain(issuedDeviceToken, auditText, StringComparison.Ordinal);
         Assert.DoesNotContain(kp.SeedBase64Url, auditText, StringComparison.Ordinal);
         Assert.Contains(clientDeviceId, auditText, StringComparison.Ordinal);
-        Assert.Contains(approved.Device.GrantId, auditText, StringComparison.Ordinal);
+        Assert.Contains(approved.GrantId, auditText, StringComparison.Ordinal);
         Assert.Contains("\"authMethod\":\"device\"", auditText, StringComparison.Ordinal);
     }
 

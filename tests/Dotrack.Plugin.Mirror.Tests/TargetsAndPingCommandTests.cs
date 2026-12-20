@@ -3,6 +3,7 @@ using Dotrack.Abstractions.Commands;
 using Dotrack.Abstractions.Output;
 using Dotrack.Plugin.Mirror.Commands;
 using Dotrack.Plugin.Mirror.Configuration;
+using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Relay;
 using Dotrack.Plugin.Mirror.Security;
@@ -51,7 +52,7 @@ public sealed class TargetsAndPingCommandTests
 
         // 1. JSON output
         var jsonCtx = new FakeCommandContext(OutputFormat.Json, config, secretStore: store);
-        var cmd = new MirrorTargetsCommand(relayHttpClient, resolver);
+        var cmd = new MirrorTargetsCommand(relayHttpClient, resolver, new DeviceIdentityStore());
         Assert.Equal(ExitCodes.Success, await cmd.ExecuteAsync(jsonCtx));
         Assert.Equal($"Bearer {expectedToken}", capturedAuthHeader);
 
@@ -123,7 +124,7 @@ public sealed class TargetsAndPingCommandTests
         };
 
         var ctx = new FakeCommandContext(OutputFormat.Json, config);
-        var cmd = new MirrorPingCommand(connector);
+        var cmd = new MirrorPingCommand(new MirrorPingService(connector), new TrustedDeviceStore());
 
         var exitCode = await cmd.ExecuteAsync(ctx);
         await serverTask;
@@ -166,7 +167,7 @@ public sealed class TargetsAndPingCommandTests
             Task.FromResult(new MirrorWebSocketFrameChannel(clientWs)));
 
         var ctx = new FakeCommandContext(OutputFormat.Json);
-        var cmd = new MirrorPingCommand(connector)
+        var cmd = new MirrorPingCommand(new MirrorPingService(connector), new TrustedDeviceStore())
         {
             Relay = "http://127.0.0.1:8080",
             TargetArgument = "build-linux-01",
@@ -188,12 +189,15 @@ public sealed class TargetsAndPingCommandTests
     {
         var connector = new FakeWebSocketConnector((_, _) => throw new InvalidOperationException("Should not connect."));
 
+        var pingService = new MirrorPingService(connector);
+        var trustStore = new TrustedDeviceStore();
+
         var missingRelayCtx = new FakeCommandContext();
-        var missingRelayCmd = new MirrorPingCommand(connector) { TargetArgument = "build-linux-01" };
+        var missingRelayCmd = new MirrorPingCommand(pingService, trustStore) { TargetArgument = "build-linux-01" };
         await Assert.ThrowsAsync<CommandUsageException>(() => missingRelayCmd.ExecuteAsync(missingRelayCtx));
 
         var invalidTargetCtx = new FakeCommandContext();
-        var invalidTargetCmd = new MirrorPingCommand(connector)
+        var invalidTargetCmd = new MirrorPingCommand(pingService, trustStore)
         {
             Relay = "https://relay.example.com",
             TargetArgument = "-bad-target",

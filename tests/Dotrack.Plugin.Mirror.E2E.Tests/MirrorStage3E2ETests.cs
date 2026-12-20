@@ -37,7 +37,6 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
 
         const string agent1Id = "stage3-policy-node";
         const string agent2Id = "stage3-cpu-node";
-        const string callerToken = "tok_s3_policy_caller_11223344556677";
         const string apiToken = "api_s3_policy_token_99887766554433";
 
         await using var relay = await fixture.StartRelayAsync(
@@ -49,7 +48,7 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
         await using var agent1 = fixture.StartDotrackBackground(
             agent1Home,
             [
-                "mirror", "agent",
+                "mirror", "up", "--foreground",
                 "--relay", relay.BaseUrl,
                 "--agent-id", agent1Id,
                 "--workdir", allowedDir,
@@ -60,26 +59,23 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
                 "--tag", "build-linux",
                 "--expose", fixture.PythonExecutable,
                 "--allow-cleartext-fallback",
-            ],
-            new Dictionary<string, string?>
-            {
-                ["DOTRACK_MIRROR_CALLER_TOKEN"] = callerToken,
-            });
+            ]);
 
         await using var agent2 = fixture.StartDotrackBackground(
             agent2Home,
             [
-                "mirror", "agent",
+                "mirror", "up", "--foreground",
                 "--relay", relay.BaseUrl,
                 "--agent-id", agent2Id,
                 "--workdir", outsideDir,
                 "--tag", "cpu",
                 "--allow-cleartext-fallback",
-            ],
-            new Dictionary<string, string?>
-            {
-                ["DOTRACK_MIRROR_CALLER_TOKEN"] = callerToken,
-            });
+            ]);
+
+        var agent1TokenLine = await agent1.WaitForStderrMatchAsync(
+            static l => l.Contains("dmj1_", StringComparison.Ordinal),
+            TimeSpan.FromSeconds(20));
+        var agent1Token = MirrorE2EFixture.ExtractJoinToken(agent1TokenLine);
 
         await agent1.WaitForStderrMatchAsync(
             static l => l.Contains("[mirror:connected]", StringComparison.Ordinal),
@@ -88,9 +84,12 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
             static l => l.Contains("[mirror:connected]", StringComparison.Ordinal),
             TimeSpan.FromSeconds(20));
 
+        using (await fixture.JoinWithTokenAsync(callerHome, agent1Token, label: "PolicyCaller", noE2ee: true))
+        {
+        }
+
         var callerEnv = new Dictionary<string, string?>
         {
-            ["DOTRACK_MIRROR_CALLER_TOKEN"] = callerToken,
             ["DOTRACK_MIRROR_RELAY_API_TOKEN"] = apiToken,
         };
 
@@ -197,7 +196,7 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
         Assert.True(File.Exists(auditPath), $"Expected audit log at '{auditPath}'.");
         var auditRaw = await ReadSharedFileTextAsync(auditPath);
         Assert.DoesNotContain("device-private-key", auditRaw, StringComparison.Ordinal);
-        Assert.DoesNotContain(callerToken, auditRaw, StringComparison.Ordinal);
+        Assert.DoesNotContain("mdt_", auditRaw, StringComparison.Ordinal);
 
         var auditDocs = auditRaw
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -242,26 +241,33 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
         await using var agentProc = fixture.StartDotrackBackground(
             agentHome,
             [
-                "mirror", "agent",
+                "mirror", "up", "--foreground",
                 "--relay", relay.BaseUrl,
                 "--agent-id", agentId,
                 "--workdir", workDir,
-                "--auth-mode", "device",
                 "--require-e2ee",
                 "--allow-cleartext-fallback",
             ]);
+
+        var tokenLine = await agentProc.WaitForStderrMatchAsync(
+            static l => l.Contains("dmj1_", StringComparison.Ordinal),
+            TimeSpan.FromSeconds(20));
+        var joinToken = MirrorE2EFixture.ExtractJoinToken(tokenLine);
 
         await agentProc.WaitForStderrMatchAsync(
             static l => l.Contains("[mirror:connected]", StringComparison.Ordinal),
             TimeSpan.FromSeconds(20));
 
-        // Pair client device via Stage 2 zero-trust 6-digit flow (zero callerToken!)
+        // Pair client device via dmj1_ join token (disable defaultE2ee so explicit plaintext check hits e2ee_required)
         var initClient = await fixture.RunDotrackAsync(
             clientHome,
             ["mirror", "device", "init", "--id", "dev-s3-e2ee", "--label", "Stage3 E2EE Client", "--allow-cleartext-fallback", "--output", "json"]);
         Assert.Equal(ExitCodes.Success, initClient.ExitCode);
 
-        await PairAndApproveAsync(agentHome, clientHome, relay.BaseUrl, agentId, "dev-s3-e2ee", "Stage3 E2EE Client");
+        using (var joinDoc = await fixture.JoinWithTokenAsync(clientHome, joinToken, label: "Stage3 E2EE Client", noE2ee: true))
+        {
+            Assert.Equal("dev-s3-e2ee", joinDoc.RootElement.GetProperty("clientDeviceId").GetString());
+        }
 
         // 1. Capabilities advertises requireE2EE=true
         var caps = await fixture.RunDotrackAsync(
@@ -351,25 +357,32 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
         await using var agentProc = fixture.StartDotrackBackground(
             agentHome,
             [
-                "mirror", "agent",
+                "mirror", "up", "--foreground",
                 "--relay", relay.BaseUrl,
                 "--agent-id", agentId,
                 "--workdir", workDir,
-                "--auth-mode", "device",
                 "--allow-cleartext-fallback",
             ]);
+
+        var tokenLine = await agentProc.WaitForStderrMatchAsync(
+            static l => l.Contains("dmj1_", StringComparison.Ordinal),
+            TimeSpan.FromSeconds(20));
+        var joinToken = MirrorE2EFixture.ExtractJoinToken(tokenLine);
 
         await agentProc.WaitForStderrMatchAsync(
             static l => l.Contains("[mirror:connected]", StringComparison.Ordinal),
             TimeSpan.FromSeconds(20));
 
-        // Pair client device via Stage 2 zero-trust device auth (zero callerToken!)
+        // Pair client device via dmj1_ join token (noE2ee so --detach tests default non-E2EE behavior cleanly)
         var initClient = await fixture.RunDotrackAsync(
             clientHome,
             ["mirror", "device", "init", "--id", "dev-s3-jobs", "--label", "Stage3 Jobs Client", "--allow-cleartext-fallback", "--output", "json"]);
         Assert.Equal(ExitCodes.Success, initClient.ExitCode);
 
-        await PairAndApproveAsync(agentHome, clientHome, relay.BaseUrl, agentId, "dev-s3-jobs", "Stage3 Jobs Client");
+        using (var joinDoc = await fixture.JoinWithTokenAsync(clientHome, joinToken, label: "Stage3 Jobs Client", noE2ee: true))
+        {
+            Assert.Equal("dev-s3-jobs", joinDoc.RootElement.GetProperty("clientDeviceId").GetString());
+        }
 
         // 1. Local Alias set / list / show / run (with E2EE!) / export-shims / remove
         var aliasSet = await fixture.RunDotrackAsync(
@@ -541,68 +554,6 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
             ["mirror", "jobs", "status", "job_0000000000000000", "-t", agentId, "--relay", relay.BaseUrl, "--allow-cleartext-fallback", "--output", "json"]);
         Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, missingJob.ExitCode);
         Assert.Contains(MirrorErrorCodes.JobNotFound, missingJob.Stderr, StringComparison.Ordinal);
-    }
-
-    private async Task PairAndApproveAsync(
-        string agentHome,
-        string clientHome,
-        string relayBaseUrl,
-        string agentId,
-        string expectedDeviceId,
-        string label)
-    {
-        await using var pairProc = fixture.StartDotrackBackground(
-            clientHome,
-            ["mirror", "pair", "-t", agentId, "--relay", relayBaseUrl, "--label", label, "--timeout", "30", "--allow-cleartext-fallback", "--output", "json"]);
-
-        var confirmCode = await WaitForConfirmCodeAsync(pairProc, TimeSpan.FromSeconds(15));
-        await WaitForPendingCodeOnAgentAsync(agentHome, confirmCode, TimeSpan.FromSeconds(10));
-
-        var approveRes = await fixture.RunDotrackAsync(
-            agentHome,
-            ["mirror", "trust", "approve", confirmCode, "--output", "json"]);
-        Assert.True(approveRes.ExitCode == ExitCodes.Success, $"trust approve failed:\n{approveRes.Stderr}");
-
-        var pairExit = await pairProc.WaitForExitAsync(TimeSpan.FromSeconds(15));
-        Assert.True(pairExit == ExitCodes.Success, $"mirror pair failed (exit {pairExit}):\n{pairProc.GetAllStderr()}");
-        using var pairDoc = JsonDocument.Parse(pairProc.GetAllStdout());
-        Assert.Equal(expectedDeviceId, pairDoc.RootElement.GetProperty("clientDeviceId").GetString());
-    }
-
-    private static async Task<string> WaitForConfirmCodeAsync(ManagedProcess pairProc, TimeSpan timeout)
-    {
-        var line = await pairProc.WaitForStderrMatchAsync(
-            static l => l.Contains("Confirm Code", StringComparison.OrdinalIgnoreCase),
-            timeout);
-        var match = Regex.Match(line, @"\b(\d{6})\b");
-        Assert.True(match.Success, $"Could not parse 6-digit confirm code from pair stderr: {line}");
-        return match.Groups[1].Value;
-    }
-
-    private async Task WaitForPendingCodeOnAgentAsync(string agentHome, string confirmCode, TimeSpan timeout)
-    {
-        await WaitUntilAsync(
-            async () =>
-            {
-                var pending = await fixture.RunDotrackAsync(agentHome, ["mirror", "trust", "pending", "--output", "json"]);
-                if (pending.ExitCode != ExitCodes.Success)
-                {
-                    return false;
-                }
-
-                using var doc = JsonDocument.Parse(pending.Stdout);
-                foreach (var item in doc.RootElement.GetProperty("pending").EnumerateArray())
-                {
-                    if (item.GetProperty("confirmCode").GetString() == confirmCode)
-                    {
-                        return true;
-                    }
-                }
-
-                return false;
-            },
-            timeout,
-            $"Pending pairing code '{confirmCode}' did not appear on agent host.");
     }
 
     private static async Task<string> ReadSharedFileTextAsync(string path)

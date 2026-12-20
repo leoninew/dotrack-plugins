@@ -80,9 +80,6 @@ public sealed record CommandAliasRecord
     /// <summary>Optional non-secret environment variables passed to the remote command.</summary>
     public IReadOnlyDictionary<string, string>? Env { get; init; }
 
-    /// <summary>Optional default authentication mode (<c>auto</c>, <c>device</c>, or <c>token</c>).</summary>
-    public string? AuthMode { get; init; }
-
     /// <summary>Whether to enable Stage 3 end-to-end encryption (<c>--e2ee</c>) by default.</summary>
     public bool E2ee { get; init; }
 

@@ -41,9 +41,6 @@ public sealed record MirrorSettings
     /// <summary>Whether <c>mirror exec</c> and transfer commands enable Stage 3 E2EE by default.</summary>
     public bool DefaultE2ee { get; init; }
 
-    /// <summary>Configured default caller authorization mode (<c>auto</c>, <c>device</c>, or <c>token</c>), if set.</summary>
-    public string? AuthMode { get; init; }
-
     /// <summary>Configured GitHub repository for <c>mirror-relay</c> releases.</summary>
     public string RelayRepo { get; init; } = MirrorProtocolConstants.DefaultRelayRepo;
 
@@ -131,14 +128,6 @@ public sealed record MirrorSettings
     }
 
     /// <summary>
-    /// Reads and normalizes <see cref="MirrorSettings"/> from the active Dotrack <see cref="IConfiguration"/>.
-    /// </summary>
-    public static MirrorSettings FromConfiguration(IConfiguration configuration)
-    {
-        return FromConfiguration(configuration, profileSettings: null, envProvider: null);
-    }
-
-    /// <summary>
     /// Merges optional explicit environment variables over <paramref name="profileSettings"/> over
     /// Host <paramref name="configuration"/> and built-in defaults.
     /// </summary>
@@ -161,9 +150,6 @@ public sealed record MirrorSettings
         var workDir = TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.WorkDir)
             ?? NormalizeOptional(profileSettings?.WorkDir)
             ?? NormalizeOptional(configuration[MirrorConfigurationKeys.WorkDir]);
-        var authMode = TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.AuthMode)
-            ?? NormalizeOptional(profileSettings?.AuthMode)
-            ?? NormalizeOptional(configuration[MirrorConfigurationKeys.AuthMode]);
         var relayRepo = TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.RelayRepo)
             ?? NormalizeOptional(profileSettings?.RelayRepo)
             ?? NormalizeOptional(configuration[MirrorConfigurationKeys.RelayRepo])
@@ -202,7 +188,6 @@ public sealed record MirrorSettings
             ExposeTools = exposeTools,
             RequireE2ee = requireE2ee,
             DefaultE2ee = defaultE2ee,
-            AuthMode = authMode,
             RelayRepo = relayRepo,
             RelayBaseUrl = relayBaseUrl,
             RelayVersion = relayVersion,

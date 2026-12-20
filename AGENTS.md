@@ -11,7 +11,7 @@
 - `relays/dotrack-plugin-mirror-relay/`：独立 Go module 中继服务（`github.com/leoninew/dotrack-plugins/relays/dotrack-plugin-mirror-relay`，多平台单二进制 + 多架构 Dockerfile，借鉴 `conflua/gate` 复用隧道架构）
 - `plugins/`：Dotrack 插件工程集合（首个插件 `plugins/Dotrack.Plugin.Mirror/`，NuGet `PackageId=dotrack-plugin-mirror`，后续新插件平级新增）
 - `tests/`：.NET 单元测试与 Go 中继 + .NET 插件真实跨进程 E2E 集成测试
-- `scripts/`：多平台中继构建与 SHA-256 生成（`build-relay.sh`）、多插件打包（`pack-plugins.sh`，支持 `--plugin`）及一键引导脚本（`dotrack-plugin-mirror-{agent,client}.{bat,sh}`）
+- `scripts/`：多平台中继构建与 SHA-256 生成（`build-relay.sh`）、多插件打包（`pack-plugins.sh`，支持 `--plugin`）及通用绿色便携包构建（`build-bundle.sh`）
 - `Dotrack.Plugins.sln`：多插件根解决方案
 
 ## 架构硬约束
@@ -20,7 +20,7 @@
   - 所有插件项目双目标支持 `net8.0;net10.0`，通过 `Dotrack.Sdk`（`0.0.2+`）自动打包，严禁引用宿主内部包（`Dotrack.Core`/`Plugins`/`Host`）；
   - 严禁在 `IDotrackPlugin.Configure` 阶段调用 `BuildServiceProvider()`；
   - 必须通过 `ICommandContext.Streams`（`ICommandStreams`）访问 `stdin` 及原始二进制 `stdout`/`stderr`，禁止硬编码静态 `Console` 导致不可测试；
-  - 机密凭据（`device-private-key`、`device-grant-token:*`、`callerToken`、`relay-api-token`）严禁明文写入 `config.json` 或插件配置 JSON，统一通过 `ICommandContext.Secrets`（`ISecretStore`）或环境变量管理；
+  - 机密凭据（`device-private-key`、`device-grant-token:*`、`relay-api-token`）严禁明文写入 `config.json` 或插件配置 JSON，统一通过 `ICommandContext.Secrets`（`ISecretStore`）或环境变量管理；
   - 严格遵循 `stdout` 业务输出与 `stderr` 日志/诊断分离，支持 `--output text|json` 与精准退出码传播。
 - **跨语言协议一致性**：Go 中继与 .NET 插件必须共享 `protocol/mirror-v1/fixtures/` 夹具并同时在 `go test` 与 `dotnet test` 中通过双向编解码契约测试。
 - **Go 中继轻量化与安全**：

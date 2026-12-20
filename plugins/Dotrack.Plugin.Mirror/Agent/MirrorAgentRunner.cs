@@ -37,12 +37,6 @@ public sealed record AgentRunnerOptions
     /// <summary>Default working directory reported to the relay and used for remote commands.</summary>
     public string WorkDir { get; init; } = Environment.CurrentDirectory;
 
-    /// <summary>Expected caller token verified locally on incoming <c>EXEC_OPEN</c> requests.</summary>
-    public string? ExpectedCallerToken { get; init; }
-
-    /// <summary>When <see langword="true"/>, allows execution without caller token verification.</summary>
-    public bool AllowNoCallerToken { get; init; }
-
     /// <summary>Maximum number of concurrent executions allowed on this agent.</summary>
     public int MaxConcurrent { get; init; } = 8;
 
@@ -60,9 +54,6 @@ public sealed record AgentRunnerOptions
 
     /// <summary>Host data directory where <c>mirror/audit.jsonl</c> is written.</summary>
     public required string DataDirectory { get; init; }
-
-    /// <summary>Authentication mode (<c>auto</c>, <c>device</c>, or <c>token</c>).</summary>
-    public MirrorAuthMode AuthMode { get; init; } = MirrorAuthMode.Auto;
 
     /// <summary>Grace period before force-killing process trees on soft signals.</summary>
     public TimeSpan SignalGracePeriod { get; init; } = TimeSpan.FromMilliseconds(1500);
@@ -544,9 +535,6 @@ public sealed class MirrorAgentRunner
             AgentId = options.AgentId,
             Generation = authOk.Generation,
             DefaultWorkDir = options.WorkDir,
-            ExpectedCallerToken = options.ExpectedCallerToken,
-            AllowNoCallerToken = options.AllowNoCallerToken,
-            AuthMode = options.AuthMode,
             DeviceAuthService = deviceAuthService,
             PolicyEvaluator = policyEvaluator,
             JobManager = jobManager,
@@ -736,36 +724,6 @@ public sealed class MirrorAgentRunner
         {
             try
             {
-                var decisions = _trustStore.DrainPendingDecisions(dataDirectory);
-                foreach (var decision in decisions)
-                {
-                    var frame = MirrorFrame.CreateJson(
-                        MirrorFrameType.PairDecision,
-                        streamId: 0,
-                        MirrorFrameFlags.Fin,
-                        new PairDecisionPayload
-                        {
-                            RequestId = decision.RequestId,
-                            Approved = decision.Approved,
-                            GrantId = decision.GrantId,
-                            ClientDeviceId = decision.ClientDeviceId,
-                            Reason = decision.Reason,
-                            AgentDeviceId = decision.Approved ? options.AgentDeviceId : null,
-                            AgentPublicKey = decision.Approved ? options.AgentPublicKey : null,
-                            AgentFingerprint = decision.Approved ? options.AgentFingerprint : null,
-                        });
-                    sender.TryEnqueueControl(frame);
-                    eventSink.Emit(new MirrorLifecycleEvent
-                    {
-                        Event = decision.Approved ? "device_approved" : "device_rejected",
-                        AgentId = options.AgentId,
-                        Generation = generation,
-                        ClientDeviceId = decision.ClientDeviceId,
-                        GrantId = decision.GrantId,
-                        Reason = decision.Reason,
-                    });
-                }
-
                 var revocations = _trustStore.DrainPendingRevocations(dataDirectory);
                 foreach (var revocation in revocations)
                 {
@@ -949,23 +907,20 @@ public sealed class MirrorAgentRunner
                         Summary = pairReq.DeviceLabel,
                     });
                     var immediateDecision = deviceAuthService.HandlePairRequest(pairReq, stderrWriter);
-                    if (immediateDecision is not null)
+                    sender.TryEnqueueControl(MirrorFrame.CreateJson(
+                        MirrorFrameType.PairDecision,
+                        streamId: 0,
+                        MirrorFrameFlags.Fin,
+                        immediateDecision));
+                    eventSink.Emit(new MirrorLifecycleEvent
                     {
-                        sender.TryEnqueueControl(MirrorFrame.CreateJson(
-                            MirrorFrameType.PairDecision,
-                            streamId: 0,
-                            MirrorFrameFlags.Fin,
-                            immediateDecision));
-                        eventSink.Emit(new MirrorLifecycleEvent
-                        {
-                            Event = immediateDecision.Approved ? "device_approved" : "device_rejected",
-                            AgentId = agentId,
-                            Generation = generation,
-                            ClientDeviceId = pairReq.ClientDeviceId,
-                            GrantId = immediateDecision.GrantId,
-                            Reason = immediateDecision.Reason,
-                        });
-                    }
+                        Event = immediateDecision.Approved ? "device_approved" : "device_rejected",
+                        AgentId = agentId,
+                        Generation = generation,
+                        ClientDeviceId = pairReq.ClientDeviceId,
+                        GrantId = immediateDecision.GrantId,
+                        Reason = immediateDecision.Reason,
+                    });
 
                     break;
 
@@ -1003,7 +958,7 @@ public sealed class MirrorAgentRunner
                         JobControlResultPayload jobRes;
                         try
                         {
-                            var auth = executor.AuthorizeCredentials(jobReq.CallerToken, jobReq.ClientDeviceId, jobReq.DeviceAuthToken);
+                            var auth = executor.AuthorizeCredentials(jobReq.ClientDeviceId, jobReq.DeviceAuthToken);
                             if (!auth.IsAuthorized)
                             {
                                 jobRes = new JobControlResultPayload

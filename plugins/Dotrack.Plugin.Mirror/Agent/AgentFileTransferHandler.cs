@@ -21,7 +21,7 @@ public sealed class AgentFileTransferHandler : IAsyncDisposable
 {
     private readonly AgentExecutionOptions _options;
     private readonly PrioritizedFrameSender _sender;
-    private readonly Func<string?, string?, string?, RemoteProcessExecutor.ExecAuthOutcome> _authorizeCredentials;
+    private readonly Func<string?, string?, RemoteProcessExecutor.ExecAuthOutcome> _authorizeCredentials;
     private readonly TextWriter _diagnosticWriter;
     private readonly SemaphoreSlim _concurrencyGate;
     private readonly ConcurrentDictionary<uint, ActiveFileTransfer> _transfers = new();
@@ -34,7 +34,7 @@ public sealed class AgentFileTransferHandler : IAsyncDisposable
     internal AgentFileTransferHandler(
         AgentExecutionOptions options,
         PrioritizedFrameSender sender,
-        Func<string?, string?, string?, RemoteProcessExecutor.ExecAuthOutcome> authorizeCredentials,
+        Func<string?, string?, RemoteProcessExecutor.ExecAuthOutcome> authorizeCredentials,
         TextWriter diagnosticWriter)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -279,8 +279,8 @@ public sealed class AgentFileTransferHandler : IAsyncDisposable
 
         try
         {
-            // 1. Authorization (reuses RemoteProcessExecutor auth logic 1:1)
-            var auth = _authorizeCredentials(open.CallerToken, open.ClientDeviceId, open.DeviceAuthToken);
+            // 1. Authorization (Ed25519 device authentication)
+            var auth = _authorizeCredentials(open.ClientDeviceId, open.DeviceAuthToken);
             if (!auth.IsAuthorized)
             {
                 var errCode = auth.ErrorCode ?? MirrorErrorCodes.CallerAuthFailed;

@@ -435,7 +435,6 @@ public sealed class Stage3PolicyE2eeAliasTests : IDisposable
             Cwd = "/workspace/app",
             TimeoutSeconds = 90,
             Env = ["CI=true", "LANG=C.UTF-8"],
-            AuthMode = "device",
             E2ee = true,
         };
         Assert.Equal(ExitCodes.Success, await set1Cmd.ExecuteAsync(set1Ctx));
@@ -543,16 +542,18 @@ public sealed class Stage3PolicyE2eeAliasTests : IDisposable
         var aliasStore = new AliasStore();
         var identityStore = new DeviceIdentityStore();
         var trustStore = new TrustedDeviceStore();
-        var resolver = new MirrorCredentialResolver(new FakeEnvironmentVariableProvider());
 
         var runCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot)
         {
             UnmatchedTokens = ["--", "status", "--short"],
         };
-        runCtx.SecretStore.SetSecret(
-            MirrorProtocolConstants.SecretStoreScope,
-            MirrorSecretKeys.DefaultCallerTokenKey,
-            "tok_alias_test");
+        var (clientIdentity, cachedToken) = TestDeviceAuthHelper.SeedClientIdentity(
+            runCtx,
+            identityStore,
+            trustStore,
+            "build-01",
+            "https://relay.example.com",
+            cachedToken: "mdt_alias_device_token");
 
         aliasStore.Set(
             runCtx.Paths.DataDirectory,
@@ -565,7 +566,6 @@ public sealed class Stage3PolicyE2eeAliasTests : IDisposable
                 Cwd = "/workspace",
                 Env = new Dictionary<string, string> { ["GIT_PAGER"] = "cat" },
                 TimeoutSeconds = 45,
-                AuthMode = "token",
             });
 
         // 1. Execute alias with trailing arguments after '--'
@@ -606,7 +606,7 @@ public sealed class Stage3PolicyE2eeAliasTests : IDisposable
         var connector = new FakeWebSocketConnector((_, _) => Task.FromResult(new MirrorWebSocketFrameChannel(clientWs)));
         var execRunner = new MirrorExecRunner(connector);
 
-        var runCmd = new MirrorRunCommand(aliasStore, execRunner, resolver, identityStore, trustStore)
+        var runCmd = new MirrorRunCommand(aliasStore, execRunner, identityStore, trustStore)
         {
             Name = "rgit",
         };
@@ -620,7 +620,8 @@ public sealed class Stage3PolicyE2eeAliasTests : IDisposable
         Assert.Equal(["git", "-C", "/repo", "status", "--short"], capturedOpen.Argv);
         Assert.Equal("/workspace", capturedOpen.Cwd);
         Assert.Equal(45, capturedOpen.TimeoutSec);
-        Assert.Equal("tok_alias_test", capturedOpen.CallerToken);
+        Assert.Equal(clientIdentity.DeviceId, capturedOpen.ClientDeviceId);
+        Assert.Equal(cachedToken, capturedOpen.DeviceAuthToken);
         Assert.NotNull(capturedOpen.Env);
         Assert.Equal("cat", capturedOpen.Env!["GIT_PAGER"]);
 
@@ -633,7 +634,7 @@ public sealed class Stage3PolicyE2eeAliasTests : IDisposable
 
         // 2. Missing alias returns ExitCodes.RuntimeError with [mirror:alias_not_found]
         var missingCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
-        var missingCmd = new MirrorRunCommand(aliasStore, execRunner, resolver, identityStore, trustStore)
+        var missingCmd = new MirrorRunCommand(aliasStore, execRunner, identityStore, trustStore)
         {
             Name = "unknown-alias",
         };

@@ -149,124 +149,29 @@ public sealed class DeviceIdentityAndTrustTests : IDisposable
     }
 
     [Fact]
-    public async Task MirrorTrustCommands_PendingApproveRejectListRevokeAndExpiryWorkEndToEnd()
+    public async Task MirrorTrustCommands_ApproveDirectListRevokeAndPairedTargetsWorkEndToEnd()
     {
         var trustStore = new TrustedDeviceStore();
         var baseCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
         var dataDir = baseCtx.Paths.DataDirectory;
 
         var kp1 = Ed25519DeviceCrypto.GenerateKeyPair();
-        var kp2 = Ed25519DeviceCrypto.GenerateKeyPair();
-        var kpExpired = Ed25519DeviceCrypto.GenerateKeyPair();
         var now = DateTimeOffset.UtcNow;
 
-        trustStore.AddOrUpdatePendingPairing(dataDir, new PendingPairingRecord
-        {
-            RequestId = "pair_11111111111111111111111111111111",
-            AgentId = "build-linux-01",
-            DeviceLabel = "laptop-1",
-            ConfirmCode = "482913",
-            ExpiresAt = now.AddMinutes(2).ToString("O"),
-            ClientDeviceId = "dev-1111111111111111",
-            ClientKeyAlgorithm = MirrorProtocolConstants.DeviceKeyAlgorithmEd25519,
-            ClientPublicKey = kp1.PublicKeyBase64Url,
-            ClientFingerprint = kp1.Fingerprint,
-            ReceivedAt = now.ToString("O"),
-        }, now);
+        // 1. Directly approve trusted device (join-code auto-approval path)
+        var approved = trustStore.ApproveDirect(
+            dataDir,
+            clientDeviceId: "dev-1111111111111111",
+            deviceLabel: "laptop-1",
+            keyAlgorithm: MirrorProtocolConstants.DeviceKeyAlgorithmEd25519,
+            clientPublicKey: kp1.PublicKeyBase64Url,
+            clientFingerprint: kp1.Fingerprint,
+            now: now);
+        var grantId1 = approved.GrantId;
+        Assert.StartsWith("grt_", grantId1, StringComparison.Ordinal);
+        Assert.Equal(28, grantId1.Length); // "grt_" + 24 hex chars
 
-        trustStore.AddOrUpdatePendingPairing(dataDir, new PendingPairingRecord
-        {
-            RequestId = "pair_22222222222222222222222222222222",
-            AgentId = "build-linux-01",
-            DeviceLabel = "laptop-2",
-            ConfirmCode = "774120",
-            ExpiresAt = now.AddMinutes(2).ToString("O"),
-            ClientDeviceId = "dev-2222222222222222",
-            ClientKeyAlgorithm = MirrorProtocolConstants.DeviceKeyAlgorithmEd25519,
-            ClientPublicKey = kp2.PublicKeyBase64Url,
-            ClientFingerprint = kp2.Fingerprint,
-            ReceivedAt = now.AddSeconds(1).ToString("O"),
-        }, now);
-
-        // Seed an expired pending record directly on disk to test expiry rejection
-        var expiredRecord = new PendingPairingRecord
-        {
-            RequestId = "pair_expired000000000000000000000000",
-            AgentId = "build-linux-01",
-            DeviceLabel = "old-laptop",
-            ConfirmCode = "999000",
-            ExpiresAt = now.AddSeconds(-30).ToString("O"),
-            ClientDeviceId = "dev-expired000000001",
-            ClientKeyAlgorithm = MirrorProtocolConstants.DeviceKeyAlgorithmEd25519,
-            ClientPublicKey = kpExpired.PublicKeyBase64Url,
-            ClientFingerprint = kpExpired.Fingerprint,
-            ReceivedAt = now.AddMinutes(-3).ToString("O"),
-        };
-        AtomicJsonFileStore.WriteAtomic(
-            TrustedDeviceStore.GetPendingPairingsPath(dataDir),
-            new
-            {
-                Pending = new[]
-                {
-                    trustStore.ListPendingPairings(dataDir)[0],
-                    trustStore.ListPendingPairings(dataDir)[1],
-                    expiredRecord,
-                },
-            });
-
-        // 1. mirror trust pending hides expired by default
-        var pendingCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
-        var pendingCmd = new MirrorTrustPendingCommand(trustStore);
-        Assert.Equal(ExitCodes.Success, await pendingCmd.ExecuteAsync(pendingCtx));
-        using (var doc = JsonDocument.Parse(pendingCtx.OutputWriter.StdoutText))
-        {
-            Assert.Equal(2, doc.RootElement.GetProperty("count").GetInt32());
-        }
-
-        // 2. Approving expired pairing fails with pairing_expired and does NOT trust it
-        var approveExpiredCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
-        var approveExpiredCmd = new MirrorTrustApproveCommand(trustStore) { CodeOrRequestId = "999000" };
-        Assert.Equal(ExitCodes.RuntimeError, await approveExpiredCmd.ExecuteAsync(approveExpiredCtx));
-        Assert.Contains("[mirror:pairing_expired]", approveExpiredCtx.OutputWriter.StderrText, StringComparison.Ordinal);
-        Assert.Null(trustStore.FindTrustedDevice(dataDir, "dev-expired000000001"));
-
-        // 3. Approve laptop-1 by confirmCode
-        var approveCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
-        var approveCmd = new MirrorTrustApproveCommand(trustStore) { CodeOrRequestId = "482913" };
-        Assert.Equal(ExitCodes.Success, await approveCmd.ExecuteAsync(approveCtx));
-
-        string grantId1;
-        using (var doc = JsonDocument.Parse(approveCtx.OutputWriter.StdoutText))
-        {
-            Assert.True(doc.RootElement.GetProperty("approved").GetBoolean());
-            Assert.Equal("dev-1111111111111111", doc.RootElement.GetProperty("deviceId").GetString());
-            grantId1 = doc.RootElement.GetProperty("grantId").GetString()!;
-            Assert.StartsWith("grt_", grantId1, StringComparison.Ordinal);
-            Assert.Equal(28, grantId1.Length); // "grt_" + 24 hex chars
-        }
-
-        // 4. Reject laptop-2 by requestId
-        var rejectCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
-        var rejectCmd = new MirrorTrustRejectCommand(trustStore)
-        {
-            CodeOrRequestId = "pair_22222222222222222222222222222222",
-            Reason = "Unknown device",
-        };
-        Assert.Equal(ExitCodes.Success, await rejectCmd.ExecuteAsync(rejectCtx));
-        using (var doc = JsonDocument.Parse(rejectCtx.OutputWriter.StdoutText))
-        {
-            Assert.True(doc.RootElement.GetProperty("rejected").GetBoolean());
-            Assert.Equal("Unknown device", doc.RootElement.GetProperty("reason").GetString());
-        }
-
-        // Verify pair-decisions.json recorded both decisions and DrainPendingDecisions clears it
-        var decisions = trustStore.DrainPendingDecisions(dataDir);
-        Assert.Equal(2, decisions.Count);
-        Assert.Contains(decisions, d => d.RequestId == "pair_11111111111111111111111111111111" && d.Approved && d.GrantId == grantId1);
-        Assert.Contains(decisions, static d => d.RequestId == "pair_22222222222222222222222222222222" && !d.Approved && d.Reason == "Unknown device");
-        Assert.Empty(trustStore.DrainPendingDecisions(dataDir));
-
-        // 5. List active trusted devices
+        // 2. List active trusted devices
         var listCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
         var listCmd = new MirrorTrustListCommand(trustStore);
         Assert.Equal(ExitCodes.Success, await listCmd.ExecuteAsync(listCtx));
@@ -276,7 +181,7 @@ public sealed class DeviceIdentityAndTrustTests : IDisposable
             Assert.Equal(grantId1, doc.RootElement.GetProperty("devices")[0].GetProperty("grantId").GetString());
         }
 
-        // 6. Revoke by grantId marks device revoked offline AND enqueues revocation event for online agent
+        // 3. Revoke by grantId marks device revoked offline AND enqueues revocation event for online agent
         var revokeCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
         var revokeCmd = new MirrorTrustRevokeCommand(trustStore) { DeviceIdOrGrantId = grantId1 };
         Assert.Equal(ExitCodes.Success, await revokeCmd.ExecuteAsync(revokeCtx));
@@ -293,7 +198,7 @@ public sealed class DeviceIdentityAndTrustTests : IDisposable
         Assert.Equal("dev-1111111111111111", revocations[0].ClientDeviceId);
         Assert.Empty(trustStore.DrainPendingRevocations(dataDir));
 
-        // 7. Default trust list excludes revoked; --include-revoked shows it
+        // 4. Default trust list excludes revoked; --include-revoked shows it
         var listAfterCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
         Assert.Equal(ExitCodes.Success, await listCmd.ExecuteAsync(listAfterCtx));
         using (var doc = JsonDocument.Parse(listAfterCtx.OutputWriter.StdoutText))
@@ -310,7 +215,7 @@ public sealed class DeviceIdentityAndTrustTests : IDisposable
             Assert.True(doc.RootElement.GetProperty("devices")[0].GetProperty("revoked").GetBoolean());
         }
 
-        // 8. Paired target client-side persistence round-trip
+        // 5. Paired target client-side persistence round-trip
         trustStore.SavePairedTarget(dataDir, new PairedTargetRecord
         {
             AgentId = "build-linux-01",
@@ -338,31 +243,21 @@ public sealed class DeviceIdentityAndTrustTests : IDisposable
         var tasks = Enumerable.Range(0, 12).Select(i => Task.Run(() =>
         {
             var kp = Ed25519DeviceCrypto.GenerateKeyPair();
-            var reqId = $"pair_{i:d32}";
-            var code = $"{100000 + i:d6}";
             var deviceId = $"dev-concurrent-{i:d2}";
 
-            trustStore.AddOrUpdatePendingPairing(dataDir, new PendingPairingRecord
-            {
-                RequestId = reqId,
-                AgentId = "agent-c",
-                DeviceLabel = $"device-{i}",
-                ConfirmCode = code,
-                ExpiresAt = now.AddMinutes(5).ToString("O"),
-                ClientDeviceId = deviceId,
-                ClientKeyAlgorithm = MirrorProtocolConstants.DeviceKeyAlgorithmEd25519,
-                ClientPublicKey = kp.PublicKeyBase64Url,
-                ClientFingerprint = kp.Fingerprint,
-                ReceivedAt = now.ToString("O"),
-            }, now);
-
-            _ = trustStore.ListPendingPairings(dataDir, now: now);
-            var approved = trustStore.ApprovePairing(dataDir, code, now);
+            var approved = trustStore.ApproveDirect(
+                dataDir,
+                clientDeviceId: deviceId,
+                deviceLabel: $"device-{i}",
+                keyAlgorithm: MirrorProtocolConstants.DeviceKeyAlgorithmEd25519,
+                clientPublicKey: kp.PublicKeyBase64Url,
+                clientFingerprint: kp.Fingerprint,
+                now: now);
             _ = trustStore.ListTrustedDevices(dataDir);
 
             if (i % 2 == 0)
             {
-                _ = trustStore.RevokeDevice(dataDir, approved.Device.GrantId, now);
+                _ = trustStore.RevokeDevice(dataDir, approved.GrantId, now);
             }
         })).ToArray();
 

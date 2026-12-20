@@ -6,11 +6,13 @@ using Dotrack.Abstractions.Output;
 using Dotrack.Plugin.Mirror.Agent;
 using Dotrack.Plugin.Mirror.Commands;
 using Dotrack.Plugin.Mirror.Configuration;
+using Dotrack.Plugin.Mirror.ControlPlane;
 using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Policy;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Relay;
 using Dotrack.Plugin.Mirror.Security;
+using Dotrack.Plugin.Mirror.Service;
 using Dotrack.Plugin.Mirror.Tests.TestHelpers;
 using Xunit;
 
@@ -191,11 +193,10 @@ public sealed class JoinCodeAndInviteTests : IDisposable
             Assert.Equal(agentKeys.PublicKeyBase64Url, decision.AgentPublicKey);
             Assert.Equal(agentKeys.Fingerprint, decision.AgentFingerprint);
 
-            // Persisted directly to trusted-devices.json; pending-pairings.json remains empty
+            // Persisted directly to trusted-devices.json
             var trusted = trustStore.FindTrustedDevice(dataDir, "dev-client-01");
             Assert.NotNull(trusted);
             Assert.Equal(decision.GrantId, trusted!.GrantId);
-            Assert.Empty(trustStore.ListPendingPairings(dataDir, now: now));
 
             var diagText = okDiag.ToString();
             Assert.Contains("[mirror:pair_auto_approved]", diagText, StringComparison.Ordinal);
@@ -204,7 +205,7 @@ public sealed class JoinCodeAndInviteTests : IDisposable
             Assert.DoesNotContain(validJoinProof, diagText, StringComparison.Ordinal);
         }
 
-        // 3. Reusing the exhausted join code immediately rejects with join_code_invalid and never queues pending
+        // 3. Reusing the exhausted join code immediately rejects with join_code_invalid
         using (var rejectDiag = new StringWriter())
         {
             var replayReq = new PairRequestPayload
@@ -227,57 +228,83 @@ public sealed class JoinCodeAndInviteTests : IDisposable
             Assert.NotNull(rejected);
             Assert.False(rejected!.Approved);
             Assert.Equal(MirrorErrorCodes.JoinCodeInvalid, rejected.Reason);
-            Assert.Empty(trustStore.ListPendingPairings(dataDir, now: now));
 
             var rejectText = rejectDiag.ToString();
             Assert.Contains("[mirror:pair_auto_rejected]", rejectText, StringComparison.Ordinal);
             Assert.DoesNotContain(issued.DisplayCode, rejectText, StringComparison.Ordinal);
             Assert.DoesNotContain(validJoinProof, rejectText, StringComparison.Ordinal);
         }
+
+        // 4. Missing joinProof immediately rejects with join_code_invalid
+        using (var missingDiag = new StringWriter())
+        {
+            var missingReq = new PairRequestPayload
+            {
+                RequestId = "pair_missing_join",
+                AgentId = "agent-auto",
+                DeviceLabel = "laptop-no-code",
+                ConfirmCode = "444555",
+                ExpiresAt = now.AddMinutes(2).ToString("O"),
+                ClientDeviceId = "dev-client-02",
+                ClientKeyAlgorithm = "ed25519",
+                ClientPublicKey = clientKeys.PublicKeyBase64Url,
+                ClientFingerprint = clientKeys.Fingerprint,
+                ClientProof = Ed25519DeviceCrypto.SignBase64Url(
+                    clientKeys.SeedBase64Url,
+                    Ed25519DeviceCrypto.BuildPairProofMessage("agent-auto", "dev-client-02", "ed25519", clientKeys.PublicKeyBase64Url, issuedAt)),
+                ClientProofIssuedAt = issuedAt,
+                JoinProof = null,
+            };
+
+            var missingDecision = authService.HandlePairRequest(missingReq, missingDiag);
+            Assert.False(missingDecision.Approved);
+            Assert.Equal(MirrorErrorCodes.JoinCodeInvalid, missingDecision.Reason);
+            Assert.Null(trustStore.FindTrustedDevice(dataDir, "dev-client-02"));
+        }
     }
 
     [Fact]
-    public async Task MirrorInviteCommand_CreatesListsWithoutPlaintextAndClears()
+    public async Task MirrorUpCommand_ListCodesClearCodesAndConflictFlags_WorkWithoutLeakingPlaintext()
     {
         var joinCodeStore = new JoinCodeStore();
         var profileStore = new MirrorProfileSettingsStore();
+        var identityStore = new DeviceIdentityStore();
+        var trustStore = new TrustedDeviceStore();
+        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => false);
+        var controlPlane = new AgentControlPlane(runtimeStore, new AgentControlCommandStore(), trustStore, joinCodeStore);
+        var serviceManager = new AgentServiceManager(new SystemServiceProcessRunner(), new SystemServicePlatformProvider(new FakeEnvironmentVariableProvider()), controlPlane);
+        var agentRunner = new MirrorAgentRunner(new FakeWebSocketConnector((_, _) => throw new InvalidOperationException()));
+        using var httpClient = new HttpClient();
+        var relayHttp = new RelayHttpClient(httpClient);
 
-        var createCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
-        var createCmd = new MirrorInviteCommand(joinCodeStore, profileStore)
-        {
-            AgentId = "invite-node",
-            Relay = "https://relay.example.com",
-            TtlSeconds = 600,
-            MaxUses = 2,
-            Label = "ci-runner",
-        };
+        MirrorUpCommand CreateUpCommand() => new(
+            relayHttp,
+            identityStore,
+            profileStore,
+            agentRunner,
+            new ToolCapabilityProber(),
+            controlPlane,
+            runtimeStore,
+            serviceManager,
+            joinCodeStore);
 
-        Assert.Equal(ExitCodes.Success, await createCmd.ExecuteAsync(createCtx));
-        string issuedCode;
-        string codeId;
-        using (var doc = JsonDocument.Parse(createCtx.OutputWriter.StdoutText))
-        {
-            var root = doc.RootElement;
-            Assert.True(root.GetProperty("ok").GetBoolean());
-            Assert.Equal("create", root.GetProperty("action").GetString());
-            issuedCode = root.GetProperty("joinCode").GetString()!;
-            codeId = root.GetProperty("id").GetString()!;
-            Assert.Equal(2, root.GetProperty("maxUses").GetInt32());
-            Assert.Equal(
-                $"dotrack mirror setup client -r https://relay.example.com -t invite-node --join-code {issuedCode}",
-                root.GetProperty("clientCommand").GetString());
-        }
-
+        var seedCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        var issued = joinCodeStore.Create(seedCtx.Paths.DataDirectory, "invite-node", ttlSeconds: 600, maxUses: 2, label: "ci-runner");
+        var issuedCode = issued.DisplayCode;
+        var codeId = issued.Record.Id;
         Assert.True(JoinCodeCrypto.TryNormalize(issuedCode, out var normalizedIssued));
 
-        // --list in JSON & text MUST NEVER leak plaintext code or normalized code
+        // 1. --list-codes in JSON & text MUST NEVER leak plaintext code or normalized code
         var listJsonCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
-        var listCmd = new MirrorInviteCommand(joinCodeStore, profileStore) { List = true };
+        var listCmd = CreateUpCommand();
+        listCmd.ListCodes = true;
         Assert.Equal(ExitCodes.Success, await listCmd.ExecuteAsync(listJsonCtx));
         Assert.DoesNotContain(issuedCode, listJsonCtx.OutputWriter.StdoutText, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(normalizedIssued, listJsonCtx.OutputWriter.StdoutText, StringComparison.OrdinalIgnoreCase);
         using (var doc = JsonDocument.Parse(listJsonCtx.OutputWriter.StdoutText))
         {
+            Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal("list-codes", doc.RootElement.GetProperty("action").GetString());
             var codes = doc.RootElement.GetProperty("codes");
             Assert.Equal(1, codes.GetArrayLength());
             Assert.Equal(codeId, codes[0].GetProperty("id").GetString());
@@ -292,102 +319,55 @@ public sealed class JoinCodeAndInviteTests : IDisposable
         Assert.DoesNotContain(issuedCode, listTextCtx.OutputWriter.StdoutText, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(normalizedIssued, listTextCtx.OutputWriter.StdoutText, StringComparison.OrdinalIgnoreCase);
 
-        // --clear removes matching codes
+        // 2. --clear-codes removes matching codes
         var clearCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
-        var clearCmd = new MirrorInviteCommand(joinCodeStore, profileStore) { Clear = true, AgentId = "invite-node" };
+        var clearCmd = CreateUpCommand();
+        clearCmd.ClearCodes = true;
+        clearCmd.AgentId = "invite-node";
         Assert.Equal(ExitCodes.Success, await clearCmd.ExecuteAsync(clearCtx));
         using (var doc = JsonDocument.Parse(clearCtx.OutputWriter.StdoutText))
         {
-            Assert.Equal(1, doc.RootElement.GetProperty("cleared").GetInt32());
+            Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal("clear-codes", doc.RootElement.GetProperty("action").GetString());
+            Assert.Equal(1, doc.RootElement.GetProperty("clearedCount").GetInt32());
         }
 
         Assert.Empty(joinCodeStore.ListActive(clearCtx.Paths.DataDirectory));
 
-        // Usage validation checks
-        await Assert.ThrowsAsync<CommandUsageException>(() =>
-            new MirrorInviteCommand(joinCodeStore, profileStore) { List = true, Clear = true }.ExecuteAsync(clearCtx));
-        await Assert.ThrowsAsync<CommandUsageException>(() =>
-            new MirrorInviteCommand(joinCodeStore, profileStore) { TtlSeconds = 10 }.ExecuteAsync(clearCtx));
-        await Assert.ThrowsAsync<CommandUsageException>(() =>
-            new MirrorInviteCommand(joinCodeStore, profileStore) { MaxUses = 25 }.ExecuteAsync(clearCtx));
+        // 3. Usage validation & mutual exclusion checks (all exit 2 / CommandUsageException)
+        var conflictListClear = CreateUpCommand();
+        conflictListClear.ListCodes = true;
+        conflictListClear.ClearCodes = true;
+        await Assert.ThrowsAsync<CommandUsageException>(() => conflictListClear.ExecuteAsync(clearCtx));
+
+        var conflictListFg = CreateUpCommand();
+        conflictListFg.ListCodes = true;
+        conflictListFg.Foreground = true;
+        await Assert.ThrowsAsync<CommandUsageException>(() => conflictListFg.ExecuteAsync(clearCtx));
+
+        var conflictClearFg = CreateUpCommand();
+        conflictClearFg.ClearCodes = true;
+        conflictClearFg.Foreground = true;
+        await Assert.ThrowsAsync<CommandUsageException>(() => conflictClearFg.ExecuteAsync(clearCtx));
+
+        var eventsWithoutFg = CreateUpCommand();
+        eventsWithoutFg.EventsJson = true;
+        eventsWithoutFg.Foreground = false;
+        await Assert.ThrowsAsync<CommandUsageException>(() => eventsWithoutFg.ExecuteAsync(clearCtx));
+
+        var badTtl = CreateUpCommand();
+        badTtl.Relay = "https://relay.example.com";
+        badTtl.JoinCodeTtlSeconds = 10;
+        await Assert.ThrowsAsync<CommandUsageException>(() => badTtl.ExecuteAsync(clearCtx));
+
+        var badUses = CreateUpCommand();
+        badUses.Relay = "https://relay.example.com";
+        badUses.JoinCodeUses = 25;
+        await Assert.ThrowsAsync<CommandUsageException>(() => badUses.ExecuteAsync(clearCtx));
     }
 
     [Fact]
-    public async Task SetupAgentCommand_DefaultJoinCodeAndNoJoinCodeAndTtlBounds_WorkAsSpecified()
-    {
-        await using var mockServer = new LocalHttpMockServer(req =>
-            req.Path == "/healthz"
-                ? MockHttpResponse.Json(200, """{"status":"ok","mode":"http","version":"0.1.0","onlineAgents":0}""")
-                : MockHttpResponse.Text(404, "not found"));
-
-        using var httpClient = new HttpClient();
-        var relayHttpClient = new RelayHttpClient(httpClient);
-        var identityStore = new DeviceIdentityStore();
-        var profileStore = new MirrorProfileSettingsStore();
-        var joinCodeStore = new JoinCodeStore();
-        var agentRunner = new MirrorAgentRunner(new FakeWebSocketConnector((_, _) => throw new InvalidOperationException()));
-        var credResolver = new MirrorCredentialResolver(new FakeEnvironmentVariableProvider());
-        var prober = new ToolCapabilityProber();
-
-        // 1. Default setup agent issues a one-time join code and includes --join-code in nextClientCommand
-        var ctxDefault = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
-        var cmdDefault = new MirrorSetupAgentCommand(relayHttpClient, identityStore, profileStore, agentRunner, credResolver, prober, joinCodeStore)
-        {
-            Relay = mockServer.BaseUri.ToString(),
-            AgentId = "setup-join-node",
-            JoinCodeTtlSeconds = 180,
-            AllowCleartextFallback = true,
-        };
-
-        Assert.Equal(ExitCodes.Success, await cmdDefault.ExecuteAsync(ctxDefault));
-        using (var doc = JsonDocument.Parse(ctxDefault.OutputWriter.StdoutText))
-        {
-            var root = doc.RootElement;
-            var joinCode = root.GetProperty("joinCode").GetString();
-            Assert.False(string.IsNullOrWhiteSpace(joinCode));
-            Assert.True(JoinCodeCrypto.TryNormalize(joinCode, out _));
-            Assert.False(string.IsNullOrWhiteSpace(root.GetProperty("joinCodeExpiresAt").GetString()));
-            Assert.Equal(
-                $"dotrack mirror setup client -r {mockServer.BaseUri.ToString().TrimEnd('/')} -t setup-join-node --join-code {joinCode}",
-                root.GetProperty("nextClientCommand").GetString());
-        }
-
-        Assert.Single(joinCodeStore.ListActive(ctxDefault.Paths.DataDirectory, "setup-join-node"));
-        joinCodeStore.Clear(ctxDefault.Paths.DataDirectory);
-
-        // 2. --no-join-code skips generating any join code
-        var ctxNoCode = new FakeCommandContext(OutputFormat.Json, secretStore: ctxDefault.SecretStore, tempRoot: _tempRoot);
-        var cmdNoCode = new MirrorSetupAgentCommand(relayHttpClient, identityStore, profileStore, agentRunner, credResolver, prober, joinCodeStore)
-        {
-            Relay = mockServer.BaseUri.ToString(),
-            AgentId = "setup-join-node",
-            NoJoinCode = true,
-            AllowCleartextFallback = true,
-        };
-
-        Assert.Equal(ExitCodes.Success, await cmdNoCode.ExecuteAsync(ctxNoCode));
-        using (var doc = JsonDocument.Parse(ctxNoCode.OutputWriter.StdoutText))
-        {
-            var root = doc.RootElement;
-            Assert.Equal(JsonValueKind.Null, root.GetProperty("joinCode").ValueKind);
-            Assert.Equal(
-                $"dotrack mirror setup client -r {mockServer.BaseUri.ToString().TrimEnd('/')} -t setup-join-node",
-                root.GetProperty("nextClientCommand").GetString());
-        }
-
-        Assert.Empty(joinCodeStore.ListActive(ctxNoCode.Paths.DataDirectory, "setup-join-node"));
-
-        // 3. Out-of-range --join-code-ttl throws CommandUsageException (exit 2)
-        await Assert.ThrowsAsync<CommandUsageException>(() =>
-            new MirrorSetupAgentCommand(relayHttpClient, identityStore, profileStore, agentRunner, credResolver, prober, joinCodeStore)
-            {
-                Relay = mockServer.BaseUri.ToString(),
-                JoinCodeTtlSeconds = 15,
-            }.ExecuteAsync(ctxNoCode));
-    }
-
-    [Fact]
-    public async Task ClientSetupAndPair_WithJoinCodeCliStdinEnvAndJoinCodeInvalid_WorkEndToEndWithoutSecretLeak()
+    public async Task MirrorJoinAndPairingService_WithJoinProofAndJoinCodeInvalid_WorkEndToEndWithoutSecretLeak()
     {
         var agentKeys = Ed25519DeviceCrypto.GenerateKeyPair();
         const string validJoinCode = "K7M9-P2XQ";
@@ -510,15 +490,13 @@ public sealed class JoinCodeAndInviteTests : IDisposable
         var pingService = new MirrorPingService(pingConnector);
         var emptyEnv = new FakeEnvironmentVariableProvider();
 
-        // 1. setup client --join-code <code > submits verifiable joinProof and never leaks code/proof
+        // 1. mirror join <dmj1_...> submits verifiable joinProof and never leaks code/proof
+        var validToken = JoinTokenCodec.Encode(relayBaseUrl, "node-jc", validJoinCode, agentKeys.Fingerprint);
         var ctx1 = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot) { ActiveProfile = "jc-client" };
-        var cmd1 = new MirrorSetupClientCommand(relayHttpClient, identityStore, trustStore, profileStore, pairingService, pingService, emptyEnv)
+        var cmd1 = new MirrorJoinCommand(relayHttpClient, identityStore, trustStore, profileStore, pairingService, pingService, emptyEnv)
         {
-            Relay = relayBaseUrl,
-            Target = "node-jc",
-            JoinCode = "  k7m9 p2xq ",
+            Token = validToken,
             AllowCleartextFallback = true,
-            PollInterval = TimeSpan.FromMilliseconds(15),
         };
 
         Assert.Equal(ExitCodes.Success, await cmd1.ExecuteAsync(ctx1));
@@ -539,56 +517,14 @@ public sealed class JoinCodeAndInviteTests : IDisposable
         Assert.DoesNotContain(lastReceivedJoinProof!, ctx1.OutputWriter.StdoutText, StringComparison.Ordinal);
         Assert.DoesNotContain(lastReceivedJoinProof!, ctx1.OutputWriter.StderrText, StringComparison.Ordinal);
 
-        // 2. Idempotent re-run when already paired (even with --join-code) skips re-pairing; --force-pair re-pairs
-        var ctx2 = new FakeCommandContext(OutputFormat.Json, secretStore: ctx1.SecretStore, tempRoot: _tempRoot) { ActiveProfile = "jc-client" };
-        var cmd2 = new MirrorSetupClientCommand(relayHttpClient, identityStore, trustStore, profileStore, pairingService, pingService, emptyEnv)
-        {
-            JoinCode = validJoinCode,
-            PollInterval = TimeSpan.FromMilliseconds(15),
-        };
-        Assert.Equal(ExitCodes.Success, await cmd2.ExecuteAsync(ctx2));
-        Assert.Equal(1, createCalls);
-        using (var doc = JsonDocument.Parse(ctx2.OutputWriter.StdoutText))
-        {
-            Assert.True(doc.RootElement.GetProperty("alreadyPaired").GetBoolean());
-            Assert.False(doc.RootElement.GetProperty("paired").GetBoolean());
-        }
-
-        // 3. mirror pair --join-code - reads join code from ICommandStreams.StandardInput
-        var pairStdinCtx = new FakeCommandContext(
-            OutputFormat.Json,
-            stdinText: validJoinCode + "\n",
-            secretStore: ctx1.SecretStore,
-            tempRoot: _tempRoot);
-        var pairStdinCmd = new MirrorPairCommand(pairingService, emptyEnv)
-        {
-            Relay = relayBaseUrl,
-            Target = "node-jc",
-            JoinCode = "-",
-            AllowCleartextFallback = true,
-            PollInterval = TimeSpan.FromMilliseconds(15),
-        };
-        Assert.Equal(ExitCodes.Success, await pairStdinCmd.ExecuteAsync(pairStdinCtx));
-        Assert.Equal(2, createCalls);
-        Assert.True(JoinCodeCrypto.VerifyProof(
-            validJoinCode,
-            "node-jc",
-            lastReceivedClientDeviceId!,
-            lastReceivedClientPubKey!,
-            lastReceivedIssuedAt!,
-            lastReceivedJoinProof));
-
-        // 4. Environment variable DOTRACK_MIRROR_JOIN_CODE fallback + join_code_invalid rejection returns 255
+        // 2. join_code_invalid rejection returns 255 without leaking join code
         rejectWithInvalidJoinCode = true;
-        var envWithBadCode = new FakeEnvironmentVariableProvider(new Dictionary<string, string?>
+        var badToken = JoinTokenCodec.Encode(relayBaseUrl, "node-jc", badJoinCode, agentKeys.Fingerprint);
+        var rejectCtx = new FakeCommandContext(OutputFormat.Json, secretStore: ctx1.SecretStore, tempRoot: Path.Combine(_tempRoot, "jc-reject")) { ActiveProfile = "jc-client" };
+        var rejectCmd = new MirrorJoinCommand(relayHttpClient, identityStore, trustStore, profileStore, pairingService, pingService, emptyEnv)
         {
-            [MirrorSecretKeys.EnvJoinCode] = badJoinCode,
-        });
-        var rejectCtx = new FakeCommandContext(OutputFormat.Json, secretStore: ctx1.SecretStore, tempRoot: _tempRoot) { ActiveProfile = "jc-client" };
-        var rejectCmd = new MirrorSetupClientCommand(relayHttpClient, identityStore, trustStore, profileStore, pairingService, pingService, envWithBadCode)
-        {
-            ForcePair = true,
-            PollInterval = TimeSpan.FromMilliseconds(15),
+            Token = badToken,
+            AllowCleartextFallback = true,
         };
         var rejectExit = await rejectCmd.ExecuteAsync(rejectCtx);
         Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, rejectExit);
@@ -598,24 +534,6 @@ public sealed class JoinCodeAndInviteTests : IDisposable
         {
             Assert.Equal(MirrorErrorCodes.JoinCodeInvalid, doc.RootElement.GetProperty("errorCode").GetString());
         }
-
-        // 5. Validation & conflict errors exit 2 (CommandUsageException)
-        await Assert.ThrowsAsync<CommandUsageException>(() =>
-            new MirrorSetupClientCommand(relayHttpClient, identityStore, trustStore, profileStore, pairingService, pingService, emptyEnv)
-            {
-                Relay = relayBaseUrl,
-                Target = "node-jc",
-                JoinCode = "INVALID-0O1IL",
-            }.ExecuteAsync(rejectCtx));
-
-        await Assert.ThrowsAsync<CommandUsageException>(() =>
-            new MirrorSetupClientCommand(relayHttpClient, identityStore, trustStore, profileStore, pairingService, pingService, emptyEnv)
-            {
-                Relay = relayBaseUrl,
-                Target = "node-jc",
-                JoinCode = validJoinCode,
-                NoPair = true,
-            }.ExecuteAsync(rejectCtx));
     }
 
     private static HttpResponseMessage JsonResponse(System.Net.HttpStatusCode statusCode, string json)

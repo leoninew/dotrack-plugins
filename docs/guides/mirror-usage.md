@@ -44,40 +44,45 @@ curl -fsSL https://raw.githubusercontent.com/leoninew/dotrack/main/scripts/insta
 dotrack plugin install dotrack-plugin-mirror
 ```
 
-也可以直接使用仓库提供的一键引导脚本 `scripts/dotrack-plugin-mirror-{agent,client}.{bat,sh}` 自动完成安装、配置与接入。
-
 ### 1.2 三步极简配对（`up` → `join` → `exec` / `cp`）
 
-#### 第 1 步（被控机 A）：`dotrack mirror up`
+#### 第 1 步（被控机 A）：`dotrack mirror up`（唯一启动入口，默认后台常驻 + 出码）
 
-`mirror up` 自动完成 Ed25519 身份初始化、持久化 active Profile（`<DataDir>/mirror/profiles/<profile>.json`）、探测中继 `/healthz`（可 `--skip-probe`）、签发默认 **15 分钟**（`--join-code-ttl` `30`–`3600`，`--join-code-uses` `1`–`20`，传 `--no-join-code` 跳过）的自包含 `dmj1_...` 接入令牌（内含中继地址、`agentId`、一次性接入码与可选指纹 `f` 钉扎），并打印控制机一键复制命令：
+`dotrack mirror up` 是被控机唯一启动入口，**默认在后台常驻运行**并自动完成：Ed25519 身份初始化、active Profile 持久化（`<DataDir>/mirror/profiles/<profile>.json`）、探测中继 `/healthz`（可 `--skip-probe`）、签发默认 **15 分钟**（`--join-code-ttl` `30`–`3600`，`--join-code-uses` `1`–`20`，无需出码时传 `--no-join-code`）的自包含 `dmj1_...` 接入令牌（内含中继地址、`agentId`、一次性接入码与可选指纹 `f` 钉扎），以及安装并启动用户级后台服务，随后打印日志路径与可复制的 `dotrack mirror join <dmj1_...>` 命令并立即退出 `0`：
 
 ```bash
-# 前台运行（默认；控制台支持按行输入 i+Enter 热签发新令牌、s+Enter 查看状态、q+Enter 优雅停止）
+# 首次运行（默认后台常驻 + 签发 15 分钟 dmj1_...，立即返回释放终端）
 dotrack mirror up -r https://relay.example.com --workdir /workspace
 
-# 后台常驻运行（-d / --background）：安装并启动用户级后台服务、签发 dmj1_... 后立即返回释放终端
-dotrack mirror up -r https://relay.example.com --background
-
-# 智能复用：本机同一 agentId 已在运行时再次执行 `up`，会复用现有隧道（alreadyRunning: true）并仅签发新令牌
+# 新增第二台控制机：再次运行 `up` 会智能复用运行中隧道（alreadyRunning: true）并仅签发新令牌
 dotrack mirror up --output json
 
-# 面向 GUI / 上层编排：向 stderr 输出 schemaVersion: 1 的 NDJSON 生命周期事件流
-dotrack mirror up -r https://relay.example.com --events-json
+# 断开重连且无需新配对口令：
+dotrack mirror up --no-join-code
+
+# 查看未过期接入码元数据（零明文）与清空全部有效接入码
+dotrack mirror up --list-codes
+dotrack mirror up --clear-codes
+
+# 调试 / 容器 / 无用户级服务管理器场景：使用 -f|--foreground 前台运行
+# 控制台支持按行输入 i+Enter 热签发新令牌、s+Enter 查看状态、q+Enter 优雅停止；可选 --events-json 输出 NDJSON 事件流
+dotrack mirror up -f -r https://relay.example.com --workdir /workspace
+dotrack mirror up --foreground -r https://relay.example.com --events-json
 ```
 
-常用策略与身份选项与 `mirror agent` 对齐：`-a|--agent-id`、`--label`、`--auth-mode auto|device|token`、`--tag`、`--expose`、`--require-e2ee`、`--policy-file`、`--allow`、`--deny`、`--allow-cwd`、`--no-shell`、`--allow-env`、`--allow-cleartext-fallback`、`--timeout`。
+常用策略与身份选项：`-a|--agent-id`、`--label`、`--tag`、`--expose`、`--require-e2ee`、`--policy-file`、`--allow`、`--deny`、`--allow-cwd`、`--no-shell`、`--allow-env`、`--allow-cleartext-fallback`、`--timeout`。
 
-#### 第 2 步（控制机 B）：`dotrack mirror join <dmj1_...> --as <alias>`
+#### 第 2 步（控制机 B）：`dotrack mirror join <dmj1_...> --as <alias>`（唯一配对入口）
 
 ```bash
-# 粘贴令牌并指定本地唯一别名（一步完成指纹钉扎校验、零审批配对、默认开启 E2EE 与端到端 PING）
+# 粘贴令牌并指定本地唯一别名（一步完成指纹钉扎校验、Ed25519 配对、默认开启 E2EE 与端到端 PING）
 dotrack mirror join dmj1_... --as win
 
 # 也支持从标准输入读取（-）或环境变量 DOTRACK_MIRROR_JOIN_TOKEN 传入（避免令牌出现在 shell 历史或进程列表）
 printf '%s\n' "$TOKEN" | dotrack mirror join - --as linux --tag prod
 ```
 
+- 唯一信任来源为 Ed25519 设备密钥对 + `dmj1_...` 自包含口令与指纹钉扎；
 - 令牌带指纹 `f` 时，若配对返回的 Agent 公钥指纹不匹配，强制 fail-closed 返回 `[mirror:agent_identity_mismatch]`（退出码 `255`）且不写入 `paired-targets.json`；
 - 常用选项：`--as <alias>`、`--tag <tag>`、`--label <label>`、`--no-default`（不切换默认目标）、`--no-e2ee`、`--force-pair`、`--skip-probe`、`--allow-cleartext-fallback`、`--timeout`、`--output json`。
 
@@ -94,7 +99,7 @@ dotrack m x -- hostname
 
 ### 1.3 一控多多机管理与跨中继自动路由
 
-每台通过 `join` 或 `pair` 接入的主机都会将其 `agentId`、中继地址 `relayUrl`、钉扎公钥与可选本地别名/标签持久化在 `<DataDir>/mirror/paired-targets.json` 中，支持**单个控制机同时跨多个不同中继管理多台主机**：
+每台通过 `join` 接入的主机都会将其 `agentId`、中继地址 `relayUrl`、钉扎公钥与可选本地别名/标签持久化在 `<DataDir>/mirror/paired-targets.json` 中，支持**单个控制机同时跨多个不同中继管理多台主机**：
 
 ```bash
 # 查看已配对主机清单（hosts 支持别名 ls；带 * 为默认目标；--probe 并发端到端 PING 探测在线态与 RTT）
@@ -123,7 +128,7 @@ dotrack mirror cp -R -z ./dist win-prod:/workspace/dist
 
 ### 1.4 用户级后台服务托管（`mirror service`，免管理员/免 `sudo`）
 
-`dotrack mirror service` 自动按当前平台生成用户级开机自启配置（全程无需管理员或 `sudo` 权限），日志统一落盘 `<DataDir>/mirror/logs/agent-<profile>.log`（零机密）：
+`dotrack mirror service` 自动按当前平台生成用户级开机自启配置（全程无需管理员或 `sudo` 权限），后台启动器内部统一执行 `dotrack --profile <profile> mirror up --foreground --no-join-code --skip-probe ...`（防止递归注册或重启自动出码），日志统一落盘 `<DataDir>/mirror/logs/agent-<profile>.log`（零机密）：
 
 | 平台 | 用户级托管机制 | 定义 / 启动器路径 |
 | --- | --- | --- |
@@ -169,7 +174,7 @@ dm join dmj1_...           # 透传：dotrack mirror join dmj1_...
 
 - **`<DataDir>/mirror/runtime-state.json`**：运行中的 Agent 原子更新 `pid`、`agentId`、`relayUrl`、`state`（`starting`/`connecting`/`connected`/`reconnecting`/`stopped`）、`generation`、`startedAt`/`connectedAt`/`updatedAt` 与 `activeSessions`（含 `streamId`、`kind`、`clientDeviceId`、`grantId`、`e2ee`、`summary`）；
 - **`<DataDir>/mirror/control-commands.json`**：排队下发给运行中 Agent 的本地控制命令（`disconnect_session`/`disconnect_device`/`stop_agent`）；
-- **`--events-json`**：`mirror up` / `mirror agent` 向 `stderr` 输出单行 NDJSON 生命周期事件（如 `tunnel_connected`）。
+- **`--events-json`**：仅在 `dotrack mirror up -f|--foreground` 模式下生效，向 `stderr` 输出单行 NDJSON 生命周期事件（如 `tunnel_connected`）；未传 `-f` 时返回用法错误（退出码 `2`）。
 
 ```bash
 # 聚合查看本机设备身份、Agent 实时运行态/活跃会话、信任统计与客户端主机清单
@@ -184,40 +189,7 @@ dotrack mirror disconnect --agent                       # 优雅停止本机运�
 dotrack mirror disconnect --host linux                  # 控制机侧：移除已配对主机并清缓存令牌
 ```
 
-### 1.7 高级配置与兼容命令（`setup` / `invite`）
-
-除推荐的 `up`/`join` 流程外，仍完整保留原有的 `setup`（别名 `init`）与 `invite`（一次性短接入码 `XXXX-XXXX`）高级配置命令：
-
-```bash
-# 被控机（环境 A）：一行写入中继、目录、标签、强制 E2EE，默认签发 5 分钟一次性接入码并可选 --start
-dotrack mirror setup agent \
-  -r https://your-relay.example.com \
-  --workdir /workspace \
-  --tag linux,dotnet \
-  --expose git,dotnet \
-  --require-e2ee \
-  --start
-# 不需要自动生成接入码可加 --no-join-code；自定义有效期用 --join-code-ttl <30..3600>。
-
-# 控制机（环境 B）：使用一次性接入码配对并默认开启 E2EE（无 --join-code 时走 6 位确认码人工审批）
-dotrack mirror setup client \
-  -r https://your-relay.example.com \
-  -t <被控机hostname> \
-  --join-code K7M9-P2XQ
-```
-
-随时签发、查看与清理一次性短接入码（默认 5 分钟有效期、单次消费即删、累计 5 次失败自动锁定销毁；中继仅透传基于 `HMAC-SHA256` 绑定客户端公钥的 `joinProof`，全程看不到明文码）：
-
-```bash
-dotrack mirror invite                                  # 签发默认 5 分钟单次接入码
-dotrack mirror invite --ttl 600 --uses 2 --label "team-laptop"
-dotrack mirror invite --list                           # 查看元数据（不打印明文码）
-dotrack mirror invite --clear                          # 清空活跃接入码（可加 -a <agentId>）
-```
-
-控制机除 `--join-code <XXXX-XXXX>` 外，也支持 `--join-code -` 从 stdin 读取或通过 `DOTRACK_MIRROR_JOIN_CODE` 传入（CLI 优先）；无效、已用完或过期接入码返回 `[mirror:join_code_invalid]`（退出码 `255`）。
-
-### 1.8 网络与标识符约束
+### 1.7 网络与标识符约束
 
 - 目标机器（环境 A）可主动出站访问中继的 HTTPS/WSS（或局域网 HTTP/WS）端口，无需开放入站端口。
 - 标识符格式约束：
@@ -227,7 +199,7 @@ dotrack mirror invite --clear                          # 清空活跃接入码�
 
 ## 2. 快速上手（局域网明文模式，5 分钟跑通）
 
-明文模式仅适用于本机或受信任局域网测试，必须显式传入 `--allow-insecure-http`。以下示例使用**零信任设备配对（默认推荐）**在局域网内跑通完整链路。
+明文模式仅适用于本机或受信任局域网测试，必须显式传入 `--allow-insecure-http`。
 
 ### 步骤 1：启动本地中继
 
@@ -246,40 +218,32 @@ dotrack mirror relay start \
 dotrack mirror relay status -r http://127.0.0.1:8080
 ```
 
-### 步骤 2：环境 A 零配置启动 Agent（统一 Ed25519 身份）
+### 步骤 2：环境 A 零配置上线（统一 Ed25519 身份 + 默认出码）
 
-无需预共享 `agent-secret`：`dotrack mirror agent` 会自动复用或生成本机统一 Ed25519 设备身份（公开元数据落盘 `<DataDir>/mirror/device.json`，私钥种子存入 `ISecretStore` 键 `device-private-key`），并通过 `/tunnel/v1` 完成三步挑战-签名握手（首次连接在 `--auto-register=true` 下自动 TOFU 绑定公钥，阻止后续异钥顶号）。
+无需预共享静态密钥：`dotrack mirror up` 会自动复用或生成本机统一 Ed25519 设备身份（公开元数据落盘 `<DataDir>/mirror/device.json`，私钥种子存入 `ISecretStore` 键 `device-private-key`），通过 `/tunnel/v1` 完成三步挑战-签名握手（首次连接在 `--auto-register=true` 下自动 TOFU 绑定公钥，阻止后续异钥顶号），并默认输出 15 分钟有效、带公钥指纹钉扎的 `dmj1_...` 配对令牌。
 
 - `-a|--agent-id` 可选，省略时自动使用规范化后的本机 `hostname`。
 - 无桌面密钥环的 Headless Linux 主机追加 `--allow-cleartext-fallback`（允许 `0600` 文件回退）。
 
 ```bash
-# 环境 A：直接启动 Agent（零 agent-secret；省略 -a 时默认取本机 hostname）
-dotrack mirror agent \
+# 环境 A：启动并签发 dmj1_...（调试/容器场景追加 -f 前台运行）
+dotrack mirror up \
   -r http://127.0.0.1:8080 \
   -a dev-box-01 \
   --workdir /workspace
 ```
 
-### 步骤 3：环境 B 首次配对并在环境 A 确认
+### 步骤 3：环境 B 使用 `dmj1_...` 一步配对
 
 ```bash
-# 环境 B：发起配对（未初始化设备身份时自动生成 Ed25519 密钥对，并输出 6 位确认码与指纹）
-dotrack mirror pair -r http://127.0.0.1:8080 -t dev-box-01 --label laptop-leon
+# 环境 B：粘贴环境 A 打印的 dmj1_...，自动完成 Ed25519 配对、公钥钉扎与端到端 PING
+dotrack mirror join dmj1_... --as dev-box
 ```
-
-```bash
-# 环境 A（另开终端）：查看待审批请求并按 6 位确认码（或 pair_<hex>）批准
-dotrack mirror trust pending
-dotrack mirror trust approve <6位确认码>
-```
-
-批准后，环境 B 会核验中继透传的 Agent 公钥与指纹并将其钉扎写入 `<DataDir>/mirror/paired-targets.json`，后续 `--e2ee` 握手自动防中继 MITM。
 
 ### 步骤 4：环境 B 查询、探测并免确认执行远端命令
 
 ```bash
-# 方式 1：配置中继管理令牌查询在线节点（--api-token / DOTRACK_MIRROR_RELAY_API_TOKEN / ISecretStore）
+# 方式 1：配置可选的中继管理令牌查询在线节点（--api-token / DOTRACK_MIRROR_RELAY_API_TOKEN / ISecretStore）
 printf '%s' 'relay_api_token_local_demo_01' | \
   dotrack mirror auth set relay-api-token --token-stdin
 
@@ -287,27 +251,27 @@ printf '%s' 'relay_api_token_local_demo_01' | \
 dotrack mirror targets -r http://127.0.0.1:8080
 dotrack mirror ping dev-box-01 -r http://127.0.0.1:8080
 
-# 透明执行远端命令（自动静默走 Ed25519 challenge-exchange 获取短期令牌并缓存复用）
-dotrack mirror exec -r http://127.0.0.1:8080 -t dev-box-01 --e2ee -- git status --short
+# 透明执行远端命令（自动静默走 Ed25519 challenge-exchange 获取短期令牌并缓存复用，默认开启 E2EE）
+dotrack mirror exec -- git status --short
 ```
 
-也可通过 `dotrack mirror join <dmj1_...> --as <alias>` 或 `dotrack mirror use <alias>` 将目标主机设为当前 Profile 默认目标，从而省略 `-r` 与 `-t`（详见 §1.2 与 §1.3）。
+也可通过 `dotrack mirror use <alias>` 在多台已配对主机间切换当前 Profile 默认目标（详见 §1.3）。
 
-## 3. 统一双端 Ed25519 设备身份与零信任配对（阶段 2 & 阶段 4）
+## 3. 统一双端 Ed25519 设备身份与 `dmj1_...` 配对
 
 基于 RFC 8032 Ed25519 统一身份模型，每台主机仅需维护**一套**持久化 Ed25519 密钥对，同时用于：
 1. 作为受控端（环境 A）连接中继 `/tunnel/v1` 的三步挑战-签名认证（`AUTH_HELLO(1)` → `AUTH_CHALLENGE(6)` → `AUTH_RESPONSE(7)` → `AUTH_OK(2)`）；
 2. 作为已注册节点通过 4 个签名头调用中继只读 HTTP API（`GET /v1/agents`、`GET /v1/agents/{agentId}`）；
-3. 作为调用端（环境 B）发起配对、完成静默 `challenge-exchange` 鉴权；
-4. 在配对批准与 `--e2ee` 握手中进行 Agent 公钥钉扎与签名验证，彻底杜绝中继中间人（MITM）攻击。
+3. 作为调用端（环境 B）通过 `dmj1_...` 令牌完成配对、静默 `challenge-exchange` 鉴权与短期令牌续期；
+4. 在配对与 `--e2ee` 握手中进行 Agent 公钥钉扎与签名验证，彻底杜绝中继中间人（MITM）攻击。
 
-中继仅负责限流、公钥登记与协议透传，不持有任何节点或设备私钥，也不持久化短期会话令牌。
+中继仅负责限流、公钥登记与协议透传，不持有任何节点或设备私钥，也不持久化短期会话令牌，全程看不到明文接入码（仅透传绑定客户端公钥的 `HMAC-SHA256` `joinProof`）。
 
 ### 3.1 本地设备身份管理（`mirror device`）
 
 - 私钥种子（32 字节 raw base64url）**仅**保存在 `ISecretStore`（作用域 `dotrack.mirror`，键名 `device-private-key`），绝不写入普通 JSON 文件或输出到终端。
 - 公开元数据（`deviceId`、`label`、`keyAlgorithm: "ed25519"`、`publicKey`、16 位小写十六进制 `fingerprint`）以原子方式持久化在 `<DataDir>/mirror/device.json`。
-- `dotrack mirror agent` 与 `dotrack mirror pair` 在本地尚未初始化身份时都会自动调用 `EnsureInitialized` 创建设备身份。
+- `dotrack mirror up` 与 `dotrack mirror join` 在本地尚未初始化身份时都会自动调用 `EnsureInitialized` 创建设备身份。
 
 ```bash
 # 显式初始化本地设备身份（可选自定义 --id / --label；--force 强制重新生成 ID 与密钥对）
@@ -324,39 +288,18 @@ dotrack mirror device show --output json
 dotrack mirror device rotate --label "Leon Laptop (2026)"
 ```
 
-> 注意：执行 `mirror device rotate` 或 `mirror device init --force` 后，本地已缓存的短期设备授权令牌会自动清除；作为调用端需使用 `dotrack mirror pair` 重新配对，作为受控端需在中继执行 `dotrack-plugin-mirror-relay agent rotate` 更新登记公钥并让已配对客户端重新配对更新钉扎公钥。
+> 注意：执行 `mirror device rotate` 或 `mirror device init --force` 后，本地已缓存的短期设备授权令牌会自动清除；作为调用端需在被控机重新 `dotrack mirror up` 取新令牌并执行 `dotrack mirror join <dmj1_...> --force-pair` 重新配对，作为受控端需在中继执行 `dotrack-plugin-mirror-relay agent rotate` 更新登记公钥并让已配对客户端重新配对更新钉扎公钥。
 
-### 3.2 首次 6 位确认码配对与 Agent 公钥钉扎（`mirror pair` 与 `mirror trust`）
+### 3.2 `dmj1_...` 自包含口令配对与 Agent 公钥钉扎
 
-1. 环境 A 启动 `dotrack mirror agent -r <relay> [-a <agentId>]`（默认 `--auth-mode auto` 无需预共享 `callerToken`，未授权请求仍按 fail-closed 拒绝）。
-2. 环境 B 执行配对请求（确认码、设备 ID、指纹及操作提示写入 `stderr`，`--output json` 时 `stdout` 保持纯净 JSON）：
-
-```bash
-dotrack mirror pair \
-  -r https://relay.example.com \
-  -t build-linux-01 \
-  --label "Leon Laptop" \
-  --timeout 120
-```
-
-3. 环境 A 核对 6 位确认码与 16 位公钥指纹后批准或拒绝：
-
-```bash
-# 查看待审批队列（可选 --include-expired）
-dotrack mirror trust pending
-
-# 按 6 位确认码或 pair_<32hex> 请求 ID 批准
-dotrack mirror trust approve 482913
-
-# 或拒绝并附带原因
-dotrack mirror trust reject 482913 --reason "unexpected device"
-```
-
-4. 批准后，环境 A 将该客户端设备的信任记录持久化至 `<DataDir>/mirror/trusted-devices.json`（含 `grantId`），并在 `PAIR_DECISION` 中附带自身的 `agentDeviceId`、`agentPublicKey`、`agentFingerprint`；中继核对与已认证隧道会话一致后随 `GET /v1/pairings/{requestId}` 返回；环境 B 校验 `SHA-256(agentPublicKey)` 与 `agentFingerprint` 一致后，将配对记录连同 Agent 公钥三元组钉扎持久化至 `<DataDir>/mirror/paired-targets.json`。
+1. 环境 A 执行 `dotrack mirror up`（默认后台常驻并签发 15 分钟有效、单次消费即删、累计 5 次失败自动锁定的 `dmj1_...`；有效码元数据可通过 `--list-codes` 查看，通过 `--clear-codes` 立即清空）。
+2. 环境 B 执行 `dotrack mirror join <dmj1_...> --as <alias>`，使用基于 `HMAC-SHA256` 绑定自身公钥的 `joinProof` 提交配对请求。
+3. 环境 A 严格校验 `joinProof`（缺失或无效立即返回 `join_code_invalid`），通过后将信任记录持久化至 `<DataDir>/mirror/trusted-devices.json`（含 `grantId`），并在 `PAIR_DECISION` 中附带自身的 `agentDeviceId`、`agentPublicKey`、`agentFingerprint`。
+4. 中继核对与已认证隧道会话一致后随 `GET /v1/pairings/{requestId}` 返回；环境 B 校验 `SHA-256(agentPublicKey)`、`agentFingerprint` 及 `dmj1_...` 中可选钉扎指纹 `f` 一致后，将配对记录连同 Agent 公钥三元组持久化至 `<DataDir>/mirror/paired-targets.json`。
 
 ### 3.3 后续免确认静默执行与令牌自动刷新
 
-配对完成后，环境 B 每次执行 `dotrack mirror exec -t <agentId> -- <cmd...>`（及 `dotrack mirror run` / `dotrack mirror jobs`）无需再次人工确认：
+配对完成后，环境 B 每次执行 `dotrack mirror exec -- <cmd...>`（及 `dotrack mirror run` / `dotrack mirror jobs` / `push` / `pull` / `cp`）均强制使用 Ed25519 设备鉴权，无需再次配对：
 
 1. 插件优先从 `ISecretStore` 键 `device-grant-token:<agentId>` 读取缓存的短期绑定令牌（`mdt_...`，默认 TTL 10 分钟）；
 2. 若本地无缓存、令牌已过期或目标 Agent 重启导致旧令牌失效，插件自动静默调用中继 `POST /v1/auth/challenge` 获取一次性 `nonce`（30 秒 TTL）→ 本地使用 Ed25519 私钥签名 → 调用 `POST /v1/auth/exchange` 换取新短期令牌，写入 `ISecretStore` 并自动重试一次；
@@ -378,23 +321,13 @@ dotrack mirror trust revoke grt_0123456789abcdef
 - **在线即时生效**：Agent 运行中持续感知 `<DataDir>/mirror/revocations.json` 撤销事件，立刻本地终止所有关联该 `grantId` 的活跃子进程树，同时通过高优先级控制帧向中继发送 `GRANT_REVOKED`；中继立即中止所有绑定该 `grantId` 的在途 `/exec/v1` 执行流（向调用端发送 `STREAM_RESET("device_revoked")`）并回发 `GRANT_REVOKED_ACK { grantId, closedStreams }`，不影响同一隧道上其他受信任设备的活跃流。
 - **离线持久化生效**：即使撤销时 Agent 未运行，撤销状态已原子落盘至 `<DataDir>/mirror/trusted-devices.json`；Agent 后续启动或收到新挑战/执行请求时即刻拒绝（`device_revoked`）。
 
-### 3.5 `--auth-mode` 认证模式与阶段 1 向后兼容
-
-`mirror agent`、`mirror exec`、`mirror run`、`mirror jobs` 均支持 `--auth-mode auto|device|token`（默认 `auto`），精确行为差异如下：
-
-| `--auth-mode` | `dotrack mirror agent`（受控端 A） | `dotrack mirror exec` / `run` / `jobs`（调用端 B） |
-| --- | --- | --- |
-| `auto`（默认） | 同时支持阶段 2 设备鉴权与阶段 1 `callerToken`（若已配置）；未配 `callerToken` 时仍可启动但 fail-closed（仅放行受信任设备；传 `--allow-no-caller-token` 才允许匿名） | 本地存在设备身份且目标已配对（或未配置 `callerToken`）时自动使用设备鉴权；否则回退使用 `callerToken` |
-| `device` | 严格仅允许阶段 2 Ed25519 设备鉴权，忽略 `callerToken`；**禁止**与 `--allow-no-caller-token` 组合（退出码 `2`） | 强制使用阶段 2 设备鉴权；未初始化设备身份直接返回 `device_not_trusted`（退出码 `255`） |
-| `token` | 仅使用阶段 1 `callerToken`（未配置且未传 `--allow-no-caller-token` 时拒绝启动，退出码 `2`） | 强制使用阶段 1 `callerToken` |
-
-## 4. 策略白名单、能力发现、命令映射、E2EE 与后台任务（阶段 3）
+## 4. 策略白名单、能力发现、命令映射、E2EE 与后台任务
 
 ### 4.1 远端执行策略与受限白名单
 
-`dotrack mirror agent` 默认运行在 `unrestricted` 模式以保持阶段 1/2 向后兼容；传入 `--allow` 或在 `--policy-file` 中配置非空 `allowedCommands` 即自动进入严格 `allowlist` 模式。
+`dotrack mirror up` 默认运行在 `unrestricted` 模式；传入 `--allow` 或在 `--policy-file` 中配置非空 `allowedCommands` 即自动进入严格 `allowlist` 模式。
 
-`mirror agent` 策略与能力相关选项（可重复传参或逗号分隔，CLI 选项会合并覆盖策略文件）：
+`mirror up` 策略与能力相关选项（可重复传参或逗号分隔，CLI 选项会合并覆盖策略文件）：
 - `--policy-file <path>`：加载 JSON 策略文件；
 - `--allow <cmd>`：允许执行的可执行文件名白名单（启用 `allowlist` 模式）；
 - `--deny <cmd>`：显式拒绝的可执行文件名黑名单（优先级高于 `--allow`）；
@@ -427,10 +360,10 @@ dotrack mirror trust revoke grt_0123456789abcdef
 }
 ```
 
-启动受限白名单 Agent 示例：
+启动受限白名单被控端示例：
 
 ```bash
-dotrack mirror agent \
+dotrack mirror up \
   -r https://relay.example.com \
   -a build-linux-01 \
   --workdir /workspace \
@@ -471,13 +404,12 @@ dotrack mirror capabilities -t build-linux-01 -r https://relay.example.com
 本地别名持久化在 `<DataDir>/mirror/aliases.json`（绝不存储机密令牌或私钥），可将高频远端命令封装为短命令或导出为本地可执行垫片脚本：
 
 ```bash
-# 定义本地别名（基础远端命令置于 -- 之后，可绑定默认 --e2ee / --auth-mode / --cwd / --shell / -e）
+# 定义本地别名（基础远端命令置于 -- 之后，可绑定默认 --e2ee / --cwd / --shell / -e）
 dotrack mirror alias set rgit \
   -t build-linux-01 \
   -r https://relay.example.com \
   --cwd /workspace \
   --e2ee \
-  --auth-mode device \
   -- git
 
 # 列出、查看与删除别名（remove 支持别名 rm）
@@ -486,7 +418,7 @@ dotrack mirror alias list -t build-linux-01 --output json
 dotrack mirror alias show rgit
 dotrack mirror alias remove rgit
 
-# 执行已保存别名，并通过 -- 追加额外参数（可临时覆盖 -r / --cwd / --timeout / --auth-mode）
+# 执行已保存别名，并通过 -- 追加额外参数（可临时覆盖 -r / --cwd / --timeout）
 dotrack mirror run rgit -- status --short
 dotrack mirror run rgit -- log -n 5 --oneline
 
@@ -509,7 +441,7 @@ dotrack mirror alias export-shims --dir "$HOME/.local/bin/mirror-shims" --force
 dotrack mirror exec -t build-linux-01 --e2ee -- git diff
 
 # 节点端强制要求 E2EE（未带 --e2ee 的请求立即返回 e2ee_required，退出码 255）
-dotrack mirror agent -r https://relay.example.com -a build-linux-01 --require-e2ee
+dotrack mirror up -r https://relay.example.com -a build-linux-01 --require-e2ee
 ```
 
 > 约束：`--e2ee` 与 `--detach` 互斥；同时传入会直接报本地用法错误（退出码 `2`）。
@@ -520,7 +452,7 @@ dotrack mirror agent -r https://relay.example.com -a build-linux-01 --require-e2
 
 - 持久化路径：Agent 将任务元数据与 `stdout.log`/`stderr.log` 持久化在 `<DataDir>/mirror/jobs/<jobId>/`（Unix 权限 `0600`）；
 - 中继代理端点：`POST /v1/jobs`（受 IP 限流保护，透传 `JOB_CONTROL` / `JOB_CONTROL_RESULT` 控制帧，绝不记录或落盘凭据）；
-- `mirror jobs` 全系列子命令支持 `--auth-mode auto|device|token`（自动复用与静默刷新 `device-grant-token:<agentId>`）、`--timeout`、`--allow-cleartext-fallback` 与 `--output json`。
+- `mirror jobs` 全系列子命令统一走 Ed25519 设备鉴权（自动复用与静默刷新 `device-grant-token:<agentId>`），支持 `--timeout`、`--allow-cleartext-fallback` 与 `--output json`。
 
 ```bash
 # 1. 启动后台异步任务（立即返回 jobId，例如 job_a1b2c3d4e5f60708）
@@ -744,39 +676,37 @@ dotrack mirror relay start --no-download --allow-insecure-http --listen 127.0.0.
 
 ### 7.1 `ISecretStore` 键清单与解析优先级
 
-所有插件机密均通过 `ISecretStore` 作用域 `dotrack.mirror` 或环境变量管理，**绝不写入 `config.json`**。`mirror auth` 仅管理 `caller-token` 与 `relay-api-token`（对称 `agent-secret` 及 `DOTRACK_MIRROR_AGENT_SECRET` 已在阶段 4 彻底移除）。
+所有插件机密均通过 `ISecretStore` 作用域 `dotrack.mirror` 或环境变量管理，**绝不写入 `config.json`**。`mirror auth` 仅管理可选的 `relay-api-token`（用于查询中继 HTTP 管理接口）。
 
 | 凭据 / 作用域 Key | 对应环境变量 | 用途 |
 | --- | --- | --- |
 | `device-private-key` | 无（仅存 `ISecretStore`） | 统一本机 Ed25519 32 字节私钥种子（用于 `/tunnel/v1` 隧道认证、中继只读 API 签名、设备配对/挑战交换及 E2EE 握手签名） |
 | `device-grant-token:<agentId>` | 无（自动缓存管理） | 针对目标节点的短期设备授权令牌缓存 |
-| `caller-token:<agentId>` 或 `caller-token` | `DOTRACK_MIRROR_CALLER_TOKEN` | 阶段 1 兼容模式：B 端在 `EXEC_OPEN`/`JOB_CONTROL` 中透传给 A 端校验 |
 | `relay-api-token`（全局，不支持 `-a`） | `DOTRACK_MIRROR_RELAY_API_TOKEN` | 查询 `GET /v1/agents*` 的可选管理 Bearer 令牌 |
 
-`caller-token` 与 `relay-api-token` 统一解析优先级（高 → 低）：
+`relay-api-token` 解析优先级（高 → 低）：
 1. 显式命令行选项（仅 `dotrack mirror targets --api-token` 与 `dotrack mirror capabilities --api-token` 支持）
-2. 环境变量（`DOTRACK_MIRROR_CALLER_TOKEN` / `DOTRACK_MIRROR_RELAY_API_TOKEN`）
-3. `ISecretStore` 节点级 Key（`caller-token:<agentId>`）
-4. `ISecretStore` 默认 Key（`caller-token` / `relay-api-token`）
+2. 环境变量（`DOTRACK_MIRROR_RELAY_API_TOKEN`）
+3. `ISecretStore` 键（`relay-api-token`）
 
 说明：`dotrack mirror targets` 与 `dotrack mirror capabilities` 优先使用解析到的 `relay-api-token`（`Authorization: Bearer`）；当未配置 `relay-api-token` 且本地已初始化 Ed25519 设备身份时，自动改用 4 个 `X-Mirror-*` Ed25519 签名头向中继鉴权。
 
 查看当前生效来源（绝不打印明文）与清理凭据：
 
 ```bash
-dotrack mirror auth show -a dev-box-01
-dotrack mirror auth clear caller-token -a dev-box-01
+dotrack mirror auth show
+dotrack mirror auth clear relay-api-token
 dotrack mirror auth clear --all
 ```
 
 ### 7.2 中继盲透传与本地审计日志（`audit.jsonl`）
 
-- `dotrack-plugin-mirror-relay` **严禁**校验、打印日志或落盘 `callerToken`、`deviceToken`、`deviceAuthToken` 与 `claimSecret`，对 `FlagEncrypted` 数据帧仅盲透传字节载荷与标志位。
+- `dotrack-plugin-mirror-relay` **严禁**校验、打印日志或落盘任何设备授权令牌与 `claimSecret`，对 `FlagEncrypted` 数据帧仅盲透传字节载荷与标志位。
 - A 端在 `<DataDir>/mirror/audit.jsonl`（Unix 权限 `0600`）以追加 JSON Lines 格式记录每次执行请求，包含字段：
   - 基础字段：`timestamp`、`requestId`、`agentId`、`generation`、`outcome`、`argv`、`shell`、`cwd`、`envKeys`（仅记录追加环境变量的**键名**，不记录值）、`exitCode`、`durationMs`、`timedOut`、`cancelled`、`errorCode`；
-  - 阶段 2 鉴权字段：`clientDeviceId`、`grantId`、`authMethod`（`device`、`token` 或 `none`）；
-  - 阶段 3 策略字段：`policyReason`（当执行被策略拦截时记录拒绝原因）。
-- 审计日志绝不记录私钥、`callerToken`、`deviceAuthToken` 或任何环境变量值。
+  - 鉴权字段：`clientDeviceId`、`grantId`、`authMethod`（`device`）；
+  - 策略字段：`policyReason`（当执行被策略拦截时记录拒绝原因）。
+- 审计日志绝不记录私钥、`deviceAuthToken` 或任何环境变量值。
 
 ## 8. `mirror exec` 用法细节
 
@@ -785,14 +715,10 @@ dotrack mirror auth clear --all
 `mirror exec` 开启 `AllowUnmatchedTokens = true`，本地选项写在 `--` 之前，远端可执行文件及全部参数写在 `--` 之后，避免远端标志（如 `-v`、`--help`、`-h`）被本地 CLI 解析拦截。
 
 ```bash
-# 默认 argv[] 直接拉起子进程（不经 shell 解释，避免命令注入）
+# 默认 argv[] 直接拉起子进程（不经 shell 解释，避免命令注入；全链路强制 Ed25519 设备鉴权）
 dotrack mirror exec -t dev-box-01 -- git log -n 5 --oneline
 
-# 显式强制走阶段 2 设备鉴权或阶段 1 共享令牌模式
-dotrack mirror exec -t dev-box-01 --auth-mode device -- uname -a
-dotrack mirror exec -t dev-box-01 --auth-mode token -- uname -a
-
-# 开启阶段 3 端到端加密（--e2ee 与 --detach 互斥）
+# 开启端到端加密（--e2ee 与 --detach 互斥；join 后默认开启 E2EE，传 --no-e2ee 可单次关闭）
 dotrack mirror exec -t dev-box-01 --e2ee -- git status --short
 
 # 启动后台异步任务并立即返回 jobId
@@ -827,11 +753,11 @@ dotrack mirror exec -t dev-box-01 --raw -- cat archive.tar.gz > local.tar.gz
 | 退出码 | 含义 | 说明 |
 | --- | --- | --- |
 | `0–255` | 远端进程退出码 | 传输正常完成收到 `EXEC_EXIT` 后原样透传（钳位在 `0–255`） |
-| `2` | 本地用法/参数错误 | 缺少 `--target`、缺少 `--` 后命令、`--e2ee` 与 `--detach` 同时使用、冲突参数（如 `--resume --no-resume`、`--e2ee --no-e2ee`）、非法 `--env`/`--auth-mode`/`--timeout`/`--chunk-size`/`--window-size` |
+| `2` | 本地用法/参数错误 | 缺少 `--target`、缺少 `--` 后命令、`--e2ee` 与 `--detach` 同时使用、冲突参数（如 `--resume --no-resume`、`--e2ee --no-e2ee`、`--list-codes`/`--clear-codes`/`--foreground` 互斥、未传 `-f` 时使用 `--events-json`）、非法 `--env`/`--timeout`/`--chunk-size`/`--window-size` |
 | `124` | 远端执行超时 | 超过 `min(--timeout, agent --max-timeout)`，A 端终止整棵进程树并返回 `timedOut: true` |
 | `127` | 远端命令未找到 | 远端可执行文件不存在，A 端输出 `stderr` 诊断并返回 `exitCode: 127` |
 | `130` | 本地 `Ctrl+C` 中断 | `exec` 本地发送 `EXEC_SIGNAL(SIGINT)`（3 秒宽限）；`push`/`pull` 保留已落盘 `.part` 便于下次续传并以 `130` 退出 |
-| `255` | 传输/鉴权/策略/加密/文件/任务错误 | 中继不可达、节点离线、`device_not_trusted`、`device_revoked`、`caller_auth_failed`、`policy_denied`、`e2ee_required`、`e2ee_handshake_failed`、`job_not_found`、`join_code_invalid`、`file_not_found`、`file_exists`、`is_directory`、`path_denied`、`file_too_large`、`insufficient_space`、`checksum_mismatch`、`transfer_aborted`、`transfer_timeout`、隧道断开或并发超限；`stderr` 打印 `[mirror:<errorCode>] <message>`，`--output json` 中 `transportOk: false` |
+| `255` | 传输/鉴权/策略/加密/文件/任务错误 | 中继不可达、节点离线、`device_not_trusted`、`device_revoked`、`policy_denied`、`e2ee_required`、`e2ee_handshake_failed`、`job_not_found`、`join_code_invalid`、`agent_identity_mismatch`、`file_not_found`、`file_exists`、`is_directory`、`path_denied`、`file_too_large`、`insufficient_space`、`checksum_mismatch`、`transfer_aborted`、`transfer_timeout`、隧道断开或并发超限；`stderr` 打印 `[mirror:<errorCode>] <message>`，`--output json` 中 `transportOk: false` |
 
 ### 8.3 Windows / Unix 控制台编码差异说明
 

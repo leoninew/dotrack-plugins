@@ -33,13 +33,7 @@ public sealed record MirrorFileTransferOptions
     /// <summary>Remote file path sent in <c>FILE_OPEN.remotePath</c>.</summary>
     public required string RemotePath { get; init; }
 
-    /// <summary>Optional Stage 1 caller authentication token.</summary>
-    public string? CallerToken { get; init; }
-
-    /// <summary>When <see langword="true"/>, authenticates via Stage 2 Ed25519 device auth with cached token reuse and single refresh.</summary>
-    public bool UseDeviceAuth { get; init; }
-
-    /// <summary>Local client device identifier used when <see cref="UseDeviceAuth"/> is <see langword="true"/>.</summary>
+    /// <summary>Local client device identifier used for Ed25519 device authentication.</summary>
     public string? ClientDeviceId { get; init; }
 
     /// <summary>Local Ed25519 private key seed (unpadded base64url) used for silent challenge signing.</summary>
@@ -292,22 +286,6 @@ public sealed class MirrorFileTransferRunner
             throw new CommandUsageException($"Unsupported transfer direction '{options.Direction}'.");
         }
 
-        if (!options.UseDeviceAuth)
-        {
-            var single = await ExecuteSingleAttemptAsync(
-                options,
-                context,
-                requestId,
-                localFullPath,
-                jsonMode,
-                startedTs,
-                clientDeviceId: null,
-                deviceAuthToken: null,
-                allowSilentRetryOnAuthExpiry: false,
-                cancellationToken).ConfigureAwait(false);
-            return single.ExitCode;
-        }
-
         var cacheKey = MirrorSecretKeys.BuildDeviceGrantTokenKey(options.TargetAgentId);
         var cachedToken = context.Secrets.TryGetSecret(MirrorProtocolConstants.SecretStoreScope, cacheKey);
         var usedCachedToken = !string.IsNullOrEmpty(cachedToken);
@@ -506,7 +484,6 @@ public sealed class MirrorFileTransferRunner
                 ResumeOffset = downloadResumeOffset,
                 ResumePrefixSha256 = downloadResumePrefixSha256,
                 MtimeUnixMs = uploadMtimeUnixMs,
-                CallerToken = options.UseDeviceAuth ? null : options.CallerToken,
                 ClientDeviceId = clientDeviceId,
                 DeviceAuthToken = deviceAuthToken,
                 E2ee = clientE2eePayload,

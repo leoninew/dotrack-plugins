@@ -36,10 +36,10 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
                          apiToken: null,
                          autoRegister: true))
         {
-            // Launch `dotrack mirror agent` WITHOUT `--agent-id` and WITHOUT any pre-created device or secret!
+            // Launch `dotrack mirror up --foreground` WITHOUT `--agent-id` and WITHOUT any pre-created device or secret!
             await using var agentProc = fixture.StartDotrackBackground(
                 agentHome,
-                ["mirror", "agent", "--relay", relay.BaseUrl, "--workdir", workDir, "--tag", "unified", "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--foreground", "--relay", relay.BaseUrl, "--workdir", workDir, "--tag", "unified", "--allow-cleartext-fallback"]);
 
             var connectedLine = await agentProc.WaitForStderrMatchAsync(
                 static line => line.Contains("[mirror:connected]", StringComparison.Ordinal),
@@ -132,7 +132,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
         {
             var denied = await fixture.RunDotrackAsync(
                 agentHome,
-                ["mirror", "agent", "--relay", strictRelay1.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--foreground", "--no-join-code", "--relay", strictRelay1.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
             Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, denied.ExitCode);
             Assert.Contains(MirrorErrorCodes.AuthFailed, denied.Stderr, StringComparison.Ordinal);
         }
@@ -166,7 +166,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
         {
             await using var allowedAgent = fixture.StartDotrackBackground(
                 agentHome,
-                ["mirror", "agent", "--relay", strictRelay2.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--foreground", "--no-join-code", "--relay", strictRelay2.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
             await allowedAgent.WaitForStderrMatchAsync(
                 static l => l.Contains("[mirror:connected]", StringComparison.Ordinal),
                 TimeSpan.FromSeconds(20));
@@ -189,7 +189,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
         {
             var mismatchDenied = await fixture.RunDotrackAsync(
                 agentHome,
-                ["mirror", "agent", "--relay", strictRelay3.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--foreground", "--no-join-code", "--relay", strictRelay3.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
             Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, mismatchDenied.ExitCode);
             Assert.Contains(MirrorErrorCodes.AuthFailed, mismatchDenied.Stderr, StringComparison.Ordinal);
         }
@@ -211,7 +211,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
         {
             await using var rotatedAgent = fixture.StartDotrackBackground(
                 agentHome,
-                ["mirror", "agent", "--relay", strictRelay4.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--foreground", "--no-join-code", "--relay", strictRelay4.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
             await rotatedAgent.WaitForStderrMatchAsync(
                 static l => l.Contains("[mirror:connected]", StringComparison.Ordinal),
                 TimeSpan.FromSeconds(20));
@@ -238,7 +238,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
         {
             var revokedTunnel = await fixture.RunDotrackAsync(
                 agentHome,
-                ["mirror", "agent", "--relay", strictRelay5.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--foreground", "--no-join-code", "--relay", strictRelay5.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
             Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, revokedTunnel.ExitCode);
             Assert.Contains(MirrorErrorCodes.AuthFailed, revokedTunnel.Stderr, StringComparison.Ordinal);
 
@@ -273,14 +273,18 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
             await using var agentProc1 = fixture.StartDotrackBackground(
                 agentHome,
                 [
-                    "mirror", "agent",
+                    "mirror", "up", "--foreground",
                     "--relay", relay1.BaseUrl,
                     "--agent-id", agentId,
                     "--workdir", workDir,
-                    "--auth-mode", "device",
                     "--require-e2ee",
                     "--allow-cleartext-fallback",
                 ]);
+
+            var tokenLine = await agentProc1.WaitForStderrMatchAsync(
+                static l => l.Contains("dmj1_", StringComparison.Ordinal),
+                TimeSpan.FromSeconds(20));
+            var joinToken = MirrorE2EFixture.ExtractJoinToken(tokenLine);
 
             await agentProc1.WaitForStderrMatchAsync(
                 static l => l.Contains("[mirror:connected]", StringComparison.Ordinal),
@@ -291,7 +295,10 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
                 ["mirror", "device", "init", "--id", "dev-s4-mitm-client", "--label", "Stage4 MITM Guard", "--allow-cleartext-fallback", "--output", "json"]);
             Assert.Equal(ExitCodes.Success, initClient.ExitCode);
 
-            await PairAndApproveAsync(agentHome, clientHome, relay1.BaseUrl, agentId, "dev-s4-mitm-client", "Stage4 MITM Guard");
+            using (var joinDoc = await fixture.JoinWithTokenAsync(clientHome, joinToken, label: "Stage4 MITM Guard"))
+            {
+                Assert.Equal("dev-s4-mitm-client", joinDoc.RootElement.GetProperty("clientDeviceId").GetString());
+            }
 
             var pinnedAgent = await ReadDeviceIdentityAsync(agentHome);
             var pairedPath = Path.Combine(clientHome, "data", "mirror", "paired-targets.json");
@@ -331,11 +338,10 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
             await using var rotatedAgentProc = fixture.StartDotrackBackground(
                 agentHome,
                 [
-                    "mirror", "agent",
+                    "mirror", "up", "--foreground", "--no-join-code",
                     "--relay", relay2.BaseUrl,
                     "--agent-id", agentId,
                     "--workdir", workDir,
-                    "--auth-mode", "device",
                     "--require-e2ee",
                     "--allow-cleartext-fallback",
                 ]);
@@ -368,65 +374,5 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
             doc.RootElement.GetProperty("deviceId").GetString()!,
             doc.RootElement.GetProperty("publicKey").GetString()!,
             doc.RootElement.GetProperty("fingerprint").GetString()!);
-    }
-
-    private async Task PairAndApproveAsync(
-        string agentHome,
-        string clientHome,
-        string relayBaseUrl,
-        string agentId,
-        string expectedDeviceId,
-        string label)
-    {
-        await using var pairProc = fixture.StartDotrackBackground(
-            clientHome,
-            ["mirror", "pair", "-t", agentId, "--relay", relayBaseUrl, "--label", label, "--timeout", "30", "--allow-cleartext-fallback", "--output", "json"]);
-
-        var confirmCode = await WaitForConfirmCodeAsync(pairProc, TimeSpan.FromSeconds(15));
-        await WaitForPendingCodeOnAgentAsync(agentHome, confirmCode, TimeSpan.FromSeconds(10));
-
-        var approveRes = await fixture.RunDotrackAsync(
-            agentHome,
-            ["mirror", "trust", "approve", confirmCode, "--output", "json"]);
-        Assert.True(approveRes.ExitCode == ExitCodes.Success, $"trust approve failed:\n{approveRes.Stderr}");
-
-        var pairExit = await pairProc.WaitForExitAsync(TimeSpan.FromSeconds(15));
-        Assert.True(pairExit == ExitCodes.Success, $"mirror pair failed (exit {pairExit}):\n{pairProc.GetAllStderr()}");
-        using var pairDoc = JsonDocument.Parse(pairProc.GetAllStdout());
-        Assert.Equal(expectedDeviceId, pairDoc.RootElement.GetProperty("clientDeviceId").GetString());
-    }
-
-    private static async Task<string> WaitForConfirmCodeAsync(ManagedProcess pairProc, TimeSpan timeout)
-    {
-        var line = await pairProc.WaitForStderrMatchAsync(
-            static l => l.Contains("Confirm Code", StringComparison.OrdinalIgnoreCase),
-            timeout);
-        var match = Regex.Match(line, @"\b(\d{6})\b");
-        Assert.True(match.Success, $"Could not parse 6-digit confirm code from pair stderr: {line}");
-        return match.Groups[1].Value;
-    }
-
-    private async Task WaitForPendingCodeOnAgentAsync(string agentHome, string confirmCode, TimeSpan timeout)
-    {
-        var deadline = DateTimeOffset.UtcNow + timeout;
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            var pending = await fixture.RunDotrackAsync(agentHome, ["mirror", "trust", "pending", "--output", "json"]);
-            if (pending.ExitCode == ExitCodes.Success)
-            {
-                using var doc = JsonDocument.Parse(pending.Stdout);
-                foreach (var item in doc.RootElement.GetProperty("pending").EnumerateArray())
-                {
-                    if (item.GetProperty("confirmCode").GetString() == confirmCode)
-                    {
-                        return;
-                    }
-                }
-            }
-
-            await Task.Delay(150).ConfigureAwait(false);
-        }
-
-        Assert.Fail($"Pending pairing code '{confirmCode}' did not appear on agent host.");
     }
 }

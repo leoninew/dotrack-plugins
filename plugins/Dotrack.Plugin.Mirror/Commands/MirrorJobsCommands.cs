@@ -27,7 +27,6 @@ public sealed class MirrorJobsCommand : CommandBase<MirrorRootCommand>
 public abstract class MirrorJobsSubcommandBase : CommandBase<MirrorJobsCommand>
 {
     private readonly IRelayHttpClient _relayHttpClient;
-    private readonly MirrorCredentialResolver _credentialResolver;
     private readonly DeviceIdentityStore _identityStore;
     private readonly TrustedDeviceStore _trustStore;
 
@@ -36,24 +35,19 @@ public abstract class MirrorJobsSubcommandBase : CommandBase<MirrorJobsCommand>
     /// </summary>
     protected MirrorJobsSubcommandBase(
         IRelayHttpClient relayHttpClient,
-        MirrorCredentialResolver credentialResolver,
         DeviceIdentityStore identityStore,
         TrustedDeviceStore trustStore)
     {
         _relayHttpClient = relayHttpClient ?? throw new ArgumentNullException(nameof(relayHttpClient));
-        _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
         _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
         _trustStore = trustStore ?? throw new ArgumentNullException(nameof(trustStore));
     }
 
-    [Option("-t|--target", Description = "Target agent ID (overrides mirror:defaultTarget).")]
+    [Option("-t|--target", Description = "Target agent ID or alias (overrides mirror:defaultTarget).")]
     public string? Target { get; set; }
 
     [Option("-r|--relay", Description = "Relay base URL (overrides mirror:relayUrl).")]
     public string? Relay { get; set; }
-
-    [Option("--auth-mode", Description = "Authentication mode: auto (default), device, or token.")]
-    public string? AuthMode { get; set; }
 
     [Option("--allow-cleartext-fallback", Description = "Allow 0600 file fallback when caching device grant tokens on headless Unix hosts.")]
     public bool AllowCleartextFallback { get; set; }
@@ -85,81 +79,23 @@ public abstract class MirrorJobsSubcommandBase : CommandBase<MirrorJobsCommand>
             throw new CommandUsageException("--tail-bytes cannot be negative.", commandName, "--tail-bytes");
         }
 
-        var authMode = MirrorAuthModeParser.Parse(AuthMode, commandName);
         var settings = MirrorSettings.FromContext(context);
         var resolvedTarget = MirrorTargetResolver.Resolve(context, settings, _trustStore, Target, Relay, commandName);
         var relayBaseUri = resolvedTarget.RelayBaseUri;
         var targetAgentId = resolvedTarget.AgentId;
-
-        var callerToken = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.CallerToken, targetAgentId);
         var allowCleartextFallback = AllowCleartextFallback || settings.AllowCleartextSecretFallback;
 
         var identity = _identityStore.TryGet(context.Paths.DataDirectory);
         var deviceSeed = _identityStore.TryGetPrivateKeySeed(context.Secrets);
-        var hasLocalDevice = identity is not null && !string.IsNullOrEmpty(deviceSeed);
-        var isTargetPaired = hasLocalDevice && (resolvedTarget.PairedTarget is not null || _trustStore.TryGetPairedTarget(context.Paths.DataDirectory, targetAgentId) is not null);
-
-        bool useDeviceAuth;
-        switch (authMode)
+        if (identity is null || string.IsNullOrEmpty(deviceSeed))
         {
-            case MirrorAuthMode.Token:
-                useDeviceAuth = false;
-                break;
-
-            case MirrorAuthMode.Device:
-                if (!hasLocalDevice)
-                {
-                    const string msg = "Local device identity is not initialized. Run 'dotrack mirror device init' and 'dotrack mirror pair'.";
-                    WriteJobError(context, targetAgentId, action, jobId, MirrorErrorCodes.DeviceNotTrusted, msg);
-                    return (false, MirrorProtocolConstants.ExitCodeTransportError, targetAgentId, null);
-                }
-
-                useDeviceAuth = true;
-                break;
-
-            case MirrorAuthMode.Auto:
-            default:
-                useDeviceAuth = hasLocalDevice && (isTargetPaired || !callerToken.HasValue);
-                break;
+            const string msg = "Local Ed25519 device identity is not initialized. Pair with a host using 'dotrack mirror join <dmj1_...>'.";
+            WriteJobError(context, targetAgentId, action, jobId, MirrorErrorCodes.DeviceNotTrusted, msg);
+            return (false, MirrorProtocolConstants.ExitCodeTransportError, targetAgentId, null);
         }
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(TimeoutSeconds));
-
-        if (!useDeviceAuth)
-        {
-            try
-            {
-                var result = await _relayHttpClient
-                    .SendJobControlAsync(
-                        relayBaseUri,
-                        new JobControlHttpRequest
-                        {
-                            AgentId = targetAgentId,
-                            Action = action,
-                            JobId = jobId,
-                            TailBytes = tailBytes,
-                            CallerToken = callerToken.Value,
-                        },
-                        timeoutCts.Token)
-                    .ConfigureAwait(false);
-                return (true, ExitCodes.Success, targetAgentId, result);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                return (false, ExitCodes.Cancelled, targetAgentId, null);
-            }
-            catch (OperationCanceledException)
-            {
-                WriteJobError(context, targetAgentId, action, jobId, MirrorErrorCodes.RelayUnreachable, "Timed out waiting for relay /v1/jobs response.");
-                return (false, MirrorProtocolConstants.ExitCodeTransportError, targetAgentId, null);
-            }
-            catch (RelayRequestException ex)
-            {
-                WriteJobError(context, targetAgentId, action, jobId, ex.ErrorCode, ex.Message);
-                return (false, MirrorProtocolConstants.ExitCodeTransportError, targetAgentId, null);
-            }
-        }
 
         // Device authentication flow with cached token reuse and single silent refresh
         var cacheKey = MirrorSecretKeys.BuildDeviceGrantTokenKey(targetAgentId);
@@ -448,10 +384,9 @@ public sealed class MirrorJobsListCommand : MirrorJobsSubcommandBase
     [ActivatorUtilitiesConstructor]
     public MirrorJobsListCommand(
         IRelayHttpClient relayHttpClient,
-        MirrorCredentialResolver credentialResolver,
         DeviceIdentityStore identityStore,
         TrustedDeviceStore trustStore)
-        : base(relayHttpClient, credentialResolver, identityStore, trustStore)
+        : base(relayHttpClient, identityStore, trustStore)
     {
     }
 
@@ -510,10 +445,9 @@ public sealed class MirrorJobsStatusCommand : MirrorJobsSubcommandBase
     [ActivatorUtilitiesConstructor]
     public MirrorJobsStatusCommand(
         IRelayHttpClient relayHttpClient,
-        MirrorCredentialResolver credentialResolver,
         DeviceIdentityStore identityStore,
         TrustedDeviceStore trustStore)
-        : base(relayHttpClient, credentialResolver, identityStore, trustStore)
+        : base(relayHttpClient, identityStore, trustStore)
     {
     }
 
@@ -571,10 +505,9 @@ public sealed class MirrorJobsLogsCommand : MirrorJobsSubcommandBase
     [ActivatorUtilitiesConstructor]
     public MirrorJobsLogsCommand(
         IRelayHttpClient relayHttpClient,
-        MirrorCredentialResolver credentialResolver,
         DeviceIdentityStore identityStore,
         TrustedDeviceStore trustStore)
-        : base(relayHttpClient, credentialResolver, identityStore, trustStore)
+        : base(relayHttpClient, identityStore, trustStore)
     {
     }
 
@@ -652,10 +585,9 @@ public sealed class MirrorJobsCancelCommand : MirrorJobsSubcommandBase
     [ActivatorUtilitiesConstructor]
     public MirrorJobsCancelCommand(
         IRelayHttpClient relayHttpClient,
-        MirrorCredentialResolver credentialResolver,
         DeviceIdentityStore identityStore,
         TrustedDeviceStore trustStore)
-        : base(relayHttpClient, credentialResolver, identityStore, trustStore)
+        : base(relayHttpClient, identityStore, trustStore)
     {
     }
 

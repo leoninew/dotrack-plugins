@@ -40,9 +40,6 @@ public sealed class AgentControlPlane : IAgentControlPlane
         var trustedCount = string.IsNullOrWhiteSpace(dataDirectory)
             ? 0
             : _trustStore.ListTrustedDevices(dataDirectory, includeRevoked: false).Count;
-        var pendingCount = string.IsNullOrWhiteSpace(dataDirectory)
-            ? 0
-            : _trustStore.ListPendingPairings(dataDirectory, includeExpired: false, now: current).Count;
         var activeJoinCodeCount = string.IsNullOrWhiteSpace(dataDirectory)
             ? 0
             : _joinCodeStore.ListActive(dataDirectory, agentId: null, now: current).Count;
@@ -53,7 +50,6 @@ public sealed class AgentControlPlane : IAgentControlPlane
             IsAlive = isAlive,
             RuntimeState = state,
             TrustedDeviceCount = trustedCount,
-            PendingPairingCount = pendingCount,
             ActiveJoinCodeCount = activeJoinCodeCount,
             ActiveSessions = isAlive && state?.ActiveSessions is not null ? state.ActiveSessions : [],
         };

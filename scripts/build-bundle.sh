@@ -8,7 +8,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 PLUGINS=()
 BUNDLE_NAME=""
-VERSION="0.1.0"
+VERSION="0.2.0"
 HOST_VERSION="0.0.2"
 DOTRACK_REPO=""
 DEFAULT_RELAY="https://relay.example.com"
@@ -31,7 +31,7 @@ Usage: bash scripts/build-bundle.sh [options]
 Options:
   --plugin <name>           Plugin project name or PackageId to bundle (repeatable; default: dotrack-plugin-mirror)
   --bundle-name <name>      Archive/folder name prefix (default: <packageId>-bundle for single plugin, dotrack-bundle for multiple)
-  --version <semver>        Plugin & bundle version without leading 'v' (default: 0.1.0)
+  --version <semver>        Plugin & bundle version without leading 'v' (default: 0.2.0)
   --host-version <semver>   Dotrack host version without leading 'v' (default: 0.0.2)
   --dotrack-repo <dir>      Path to local dotrack repository (default: ../dotrack)
   --rid <csv>               Target RID(s), repeatable or comma-separated

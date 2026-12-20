@@ -77,7 +77,6 @@ public sealed class MirrorStatusCommand : CommandBase<MirrorRootCommand>
                     ConnectedAt = agentStatus.RuntimeState?.ConnectedAt,
                     UpdatedAt = agentStatus.RuntimeState?.UpdatedAt,
                     agentStatus.TrustedDeviceCount,
-                    agentStatus.PendingPairingCount,
                     agentStatus.ActiveJoinCodeCount,
                     agentStatus.ActiveSessions,
                 },
@@ -113,7 +112,7 @@ public sealed class MirrorStatusCommand : CommandBase<MirrorRootCommand>
         }
 
         context.Output.WriteResultLine(
-            $"  Agent Trust  : trusted={agentStatus.TrustedDeviceCount} pending={agentStatus.PendingPairingCount} joinCodes={agentStatus.ActiveJoinCodeCount} activeSessions={agentStatus.ActiveSessions.Count}");
+            $"  Agent Trust  : trusted={agentStatus.TrustedDeviceCount} joinCodes={agentStatus.ActiveJoinCodeCount} activeSessions={agentStatus.ActiveSessions.Count}");
         foreach (var session in agentStatus.ActiveSessions)
         {
             context.Output.WriteResultLine(

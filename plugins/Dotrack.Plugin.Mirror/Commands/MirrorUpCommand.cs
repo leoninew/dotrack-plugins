@@ -8,30 +8,33 @@ using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Policy;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Relay;
-using Dotrack.Plugin.Mirror.Security;
 using Dotrack.Plugin.Mirror.Service;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Dotrack.Plugin.Mirror.Commands;
 
 /// <summary>
-/// Minimalist single-command agent launcher (<c>dotrack mirror up</c>) that initializes identity,
-/// persists profile defaults, probes the relay, issues a 15-minute self-contained <c>dmj1_...</c> join token,
-/// avoids hijacking an already-running local agent for the same <c>agentId</c>, and runs the foreground tunnel
-/// with an optional stdin hotkey loop (<c>i</c> / <c>s</c> / <c>q</c>) reading strictly from <see cref="ICommandContext.Streams"/>.
+/// Single host entry point (<c>dotrack mirror up</c>):
+/// by default installs and starts the user-level background agent service (or reuses an already-alive local tunnel)
+/// and prints a 15-minute self-contained <c>dmj1_...</c> join token before exiting immediately.
+/// Pass <c>-f|--foreground</c> to attach in the current terminal with stdin hotkeys (<c>i</c>/<c>s</c>/<c>q</c>)
+/// and optional <c>--events-json</c>, or use <c>--list-codes</c> / <c>--clear-codes</c> to inspect/clear active join codes.
 /// </summary>
-[Command("up", Description = "Bring this host online as a mirror agent and print a self-contained dmj1_... join token.")]
+[Command("up", Description = "Bring this host online as a mirror agent (background service by default) and issue a dmj1_... join token.")]
 public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
 {
+    private const string ForegroundFallbackTip =
+        "Tip: run 'dotrack mirror up --foreground' (or '-f') if no user service manager is available in this environment.";
+
     private readonly IRelayHttpClient _relayHttpClient;
     private readonly DeviceIdentityStore _identityStore;
     private readonly MirrorProfileSettingsStore _profileStore;
     private readonly MirrorAgentRunner _agentRunner;
-    private readonly MirrorCredentialResolver _credentialResolver;
     private readonly ToolCapabilityProber _capabilityProber;
     private readonly IAgentControlPlane _agentControlPlane;
     private readonly AgentRuntimeStateStore _runtimeStateStore;
     private readonly AgentServiceManager _serviceManager;
+    private readonly JoinCodeStore _joinCodeStore;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorUpCommand"/> class for DI activation.
@@ -42,46 +45,21 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         DeviceIdentityStore identityStore,
         MirrorProfileSettingsStore profileStore,
         MirrorAgentRunner agentRunner,
-        MirrorCredentialResolver credentialResolver,
         ToolCapabilityProber capabilityProber,
         IAgentControlPlane agentControlPlane,
         AgentRuntimeStateStore runtimeStateStore,
-        AgentServiceManager serviceManager)
+        AgentServiceManager serviceManager,
+        JoinCodeStore joinCodeStore)
     {
         _relayHttpClient = relayHttpClient ?? throw new ArgumentNullException(nameof(relayHttpClient));
         _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
         _profileStore = profileStore ?? throw new ArgumentNullException(nameof(profileStore));
         _agentRunner = agentRunner ?? throw new ArgumentNullException(nameof(agentRunner));
-        _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
         _capabilityProber = capabilityProber ?? throw new ArgumentNullException(nameof(capabilityProber));
         _agentControlPlane = agentControlPlane ?? throw new ArgumentNullException(nameof(agentControlPlane));
         _runtimeStateStore = runtimeStateStore ?? throw new ArgumentNullException(nameof(runtimeStateStore));
         _serviceManager = serviceManager ?? throw new ArgumentNullException(nameof(serviceManager));
-    }
-
-    /// <summary>
-    /// Compatibility constructor using a default <see cref="AgentServiceManager"/>.
-    /// </summary>
-    public MirrorUpCommand(
-        IRelayHttpClient relayHttpClient,
-        DeviceIdentityStore identityStore,
-        MirrorProfileSettingsStore profileStore,
-        MirrorAgentRunner agentRunner,
-        MirrorCredentialResolver credentialResolver,
-        ToolCapabilityProber capabilityProber,
-        IAgentControlPlane agentControlPlane,
-        AgentRuntimeStateStore runtimeStateStore)
-        : this(
-            relayHttpClient,
-            identityStore,
-            profileStore,
-            agentRunner,
-            credentialResolver,
-            capabilityProber,
-            agentControlPlane,
-            runtimeStateStore,
-            new AgentServiceManager(new SystemServiceProcessRunner(), new SystemServicePlatformProvider(), agentControlPlane))
-    {
+        _joinCodeStore = joinCodeStore ?? throw new ArgumentNullException(nameof(joinCodeStore));
     }
 
     [Option("-r|--relay", Description = "Relay base URL (persisted to the active profile; inherits existing config if omitted).")]
@@ -90,14 +68,11 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
     [Option("-a|--agent-id", Description = "Optional agent ID matching ^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$ (defaults to profile setting or sanitized hostname).")]
     public string? AgentId { get; set; }
 
-    [Option("--workdir", Description = "Default working directory persisted for mirror agent executions.")]
+    [Option("--workdir", Description = "Default working directory persisted for mirror executions.")]
     public string? WorkDir { get; set; }
 
     [Option("--label", Description = "Human-friendly device label stored in device.json when initializing identity.")]
     public string? Label { get; set; }
-
-    [Option("--auth-mode", Description = "Caller authorization mode: auto (default), device, or token.")]
-    public string? AuthMode { get; set; }
 
     [Option("--tag", Description = "Capability/routing tags advertised to the relay (repeatable or comma-separated).")]
     public string[]? Tags { get; set; }
@@ -105,7 +80,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
     [Option("--expose", Description = "Explicit tool names to probe and advertise in agent capabilities (repeatable or comma-separated).")]
     public string[]? ExposeTools { get; set; }
 
-    [Option("--require-e2ee", Description = "Require Stage 3 end-to-end encryption (--e2ee) for interactive executions.")]
+    [Option("--require-e2ee", Description = "Require end-to-end encryption (--e2ee) for interactive executions.")]
     public bool RequireE2ee { get; set; }
 
     [Option("--allow-cleartext-fallback", Description = "Allow 0600 file fallback on headless Unix environments without a keyring.")]
@@ -114,7 +89,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
     [Option("--skip-probe", Description = "Skip probing GET /healthz on the relay.")]
     public bool SkipProbe { get; set; }
 
-    [Option("--no-join-code", Description = "Skip issuing a self-contained dmj1_... join token on startup.")]
+    [Option("--no-join-code", Description = "Skip issuing a self-contained dmj1_... join token on startup (useful for reconnecting paired hosts).")]
     public bool NoJoinCode { get; set; }
 
     [Option("--join-code-ttl", Description = "Join code lifetime in seconds (30-3600, default: 900).")]
@@ -123,10 +98,19 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
     [Option("--join-code-uses", Description = "Maximum number of uses for the issued join code (1-20, default: 1).")]
     public int JoinCodeUses { get; set; } = MirrorProtocolConstants.JoinCodeDefaultMaxUses;
 
-    [Option("--events-json", Description = "Emit single-line NDJSON lifecycle events (schemaVersion: 1) to stderr.")]
+    [Option("-f|--foreground", Description = "Run the mirror agent attached in the foreground with interactive stdin hotkeys (i/s/q) instead of installing a background service.")]
+    public bool Foreground { get; set; }
+
+    [Option("--list-codes", Description = "List active one-time join code metadata (never prints plaintext codes) and exit.")]
+    public bool ListCodes { get; set; }
+
+    [Option("--clear-codes", Description = "Clear active one-time join codes and exit.")]
+    public bool ClearCodes { get; set; }
+
+    [Option("--events-json", Description = "Emit single-line NDJSON lifecycle events (schemaVersion: 1) to stderr (requires --foreground).")]
     public bool EventsJson { get; set; }
 
-    [Option("--policy-file", Description = "Optional JSON file configuring Stage 3 execution policy.")]
+    [Option("--policy-file", Description = "Optional JSON file configuring execution policy.")]
     public string? PolicyFile { get; set; }
 
     [Option("--allow", Description = "Allowlist executable names (repeatable or comma-separated).")]
@@ -147,16 +131,47 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
     [Option("--timeout", Description = "Relay health probe timeout in seconds (default: 15).")]
     public int TimeoutSeconds { get; set; } = 15;
 
-    [Option("-d|--background", Description = "Install and start the user-level background agent service, issue a 15-minute join token, and exit immediately.")]
-    public bool Background { get; set; }
-
-    [Option("--dotrack-path", Description = "Optional explicit path to the dotrack executable when using --background.")]
+    [Option("--dotrack-path", Description = "Optional explicit path to the dotrack executable embedded into the background service.")]
     public string? DotrackPath { get; set; }
 
     /// <inheritdoc />
     public override async Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        if (ListCodes && ClearCodes)
+        {
+            throw new CommandUsageException(
+                "--list-codes and --clear-codes cannot be used together.",
+                "mirror up",
+                "--clear-codes");
+        }
+
+        if ((ListCodes || ClearCodes) && Foreground)
+        {
+            throw new CommandUsageException(
+                "--list-codes and --clear-codes cannot be combined with --foreground.",
+                "mirror up",
+                "--foreground");
+        }
+
+        if (EventsJson && !Foreground)
+        {
+            throw new CommandUsageException(
+                "--events-json requires --foreground (-f).",
+                "mirror up",
+                "--events-json");
+        }
+
+        if (ListCodes)
+        {
+            return ExecuteListCodes(context);
+        }
+
+        if (ClearCodes)
+        {
+            return ExecuteClearCodes(context);
+        }
 
         if (TimeoutSeconds <= 0)
         {
@@ -220,6 +235,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                 {
                     SchemaVersion = ControlPlaneSchema.CurrentVersion,
                     Ok = true,
+                    Background = !Foreground,
                     AlreadyRunning = true,
                     existingState.Pid,
                     AgentId = validatedAgentId,
@@ -263,10 +279,6 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             }
         }
 
-        var effectiveAuthModeRaw = !string.IsNullOrWhiteSpace(AuthMode) ? AuthMode : settings.AuthMode;
-        var parsedAuthMode = MirrorAuthModeParser.Parse(effectiveAuthModeRaw, "mirror up");
-        var canonicalAuthMode = parsedAuthMode.ToString().ToLowerInvariant();
-
         var basePolicy = string.IsNullOrWhiteSpace(PolicyFile)
             ? AgentPolicyConfig.Unrestricted
             : AgentPolicyFileLoader.LoadFromFile(PolicyFile, "mirror up");
@@ -304,6 +316,10 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
 
         var explicitTags = NormalizeOrNull(Tags);
         var explicitExposeTools = NormalizeOrNull(ExposeTools);
+        var explicitAllowCommands = NormalizeOrNull(AllowCommands);
+        var explicitDenyCommands = NormalizeOrNull(DenyCommands);
+        var explicitAllowCwds = NormalizeOrNull(AllowCwds);
+        var explicitAllowEnvKeys = NormalizeOrNull(AllowEnvKeys);
         var effectiveRequireE2ee = RequireE2ee || settings.RequireE2ee;
         var profileName = MirrorProfileSettingsStore.SanitizeProfileName(context.ActiveProfile);
 
@@ -315,7 +331,6 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             Tags = explicitTags ?? current.Tags,
             ExposeTools = explicitExposeTools ?? current.ExposeTools,
             RequireE2ee = RequireE2ee ? true : current.RequireE2ee,
-            AuthMode = !string.IsNullOrWhiteSpace(AuthMode) ? canonicalAuthMode : (current.AuthMode ?? canonicalAuthMode),
             AllowCleartextSecretFallback = AllowCleartextFallback ? true : current.AllowCleartextSecretFallback,
         });
 
@@ -353,16 +368,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             throw new CommandUsageException($"Working directory does not exist: '{effectiveWorkDir}'.", "mirror up", "--workdir");
         }
 
-        var callerToken = _credentialResolver.Resolve(context.Secrets, MirrorSecretKind.CallerToken, validatedAgentId);
-        if (parsedAuthMode == MirrorAuthMode.Token && !callerToken.HasValue)
-        {
-            throw new CommandUsageException(
-                $"Caller token is required by default (fail-closed) in --auth-mode token for '{validatedAgentId}'.",
-                "mirror up",
-                "--auth-mode");
-        }
-
-        var configWarnings = MirrorSetupConfigShadowDetector.DetectOverrides(
+        var configWarnings = MirrorConfigShadowDetector.DetectOverrides(
             context,
             profileName,
             savedRelayUrl: normalizedRelayUrl,
@@ -373,20 +379,11 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             context.Output.WriteDiagnostic($"[mirror:config_shadowed] {warning}");
         }
 
-        IssuedJoinTokenResult? initialToken = null;
-        if (!NoJoinCode)
-        {
-            initialToken = _agentControlPlane.IssueJoinToken(
-                context.Paths.DataDirectory,
-                validatedAgentId,
-                normalizedRelayUrl,
-                JoinCodeTtlSeconds,
-                JoinCodeUses,
-                label: Background ? "up-background" : "up",
-                agentFingerprint: identity.Fingerprint);
-        }
+        var effectiveExposeTools = explicitExposeTools ?? (persistedProfile.ExposeTools is { Count: > 0 } ? persistedProfile.ExposeTools : null);
+        var effectiveTags = explicitTags ?? (persistedProfile.Tags is { Count: > 0 } ? persistedProfile.Tags : null);
 
-        if (Background)
+        // Default mode: install and start user-level background service, issue a 15m join token, and exit immediately.
+        if (!Foreground)
         {
             var serviceResult = await _serviceManager.InstallAsync(
                 new AgentServiceInstallOptions
@@ -397,13 +394,24 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                     RelayUrl = normalizedRelayUrl,
                     AgentId = validatedAgentId,
                     WorkDir = effectiveWorkDir,
+                    PolicyFile = string.IsNullOrWhiteSpace(PolicyFile) ? null : Path.GetFullPath(PolicyFile.Trim()),
+                    RequireE2ee = effectiveRequireE2ee,
+                    NoShell = NoShell,
+                    AllowCleartextFallback = allowFallback,
+                    Tags = effectiveTags,
+                    ExposeTools = effectiveExposeTools,
+                    AllowCommands = explicitAllowCommands,
+                    DenyCommands = explicitDenyCommands,
+                    AllowCwds = explicitAllowCwds,
+                    AllowEnvKeys = explicitAllowEnvKeys,
                     StartImmediately = true,
                 },
                 cancellationToken).ConfigureAwait(false);
 
             if (!serviceResult.Ok)
             {
-                context.Output.WriteError($"[mirror:{serviceResult.ErrorCode ?? "service_error"}] {serviceResult.Message}");
+                var failureMessage = $"{serviceResult.Message} {ForegroundFallbackTip}";
+                context.Output.WriteError($"[mirror:{serviceResult.ErrorCode ?? "service_error"}] {failureMessage}");
                 if (context.Format == OutputFormat.Json)
                 {
                     context.Output.WriteJson(new
@@ -417,11 +425,25 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                         serviceResult.ServiceName,
                         serviceResult.Platform,
                         ErrorCode = serviceResult.ErrorCode ?? "service_error",
-                        serviceResult.Message,
+                        Message = failureMessage,
+                        Tip = ForegroundFallbackTip,
                     });
                 }
 
                 return ExitCodes.RuntimeError;
+            }
+
+            IssuedJoinTokenResult? bgToken = null;
+            if (!NoJoinCode)
+            {
+                bgToken = _agentControlPlane.IssueJoinToken(
+                    context.Paths.DataDirectory,
+                    validatedAgentId,
+                    normalizedRelayUrl,
+                    JoinCodeTtlSeconds,
+                    JoinCodeUses,
+                    label: "up",
+                    agentFingerprint: identity.Fingerprint);
             }
 
             if (context.Format == OutputFormat.Json)
@@ -440,10 +462,10 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                     serviceResult.ServiceName,
                     serviceResult.DefinitionPath,
                     serviceResult.LogFilePath,
-                    JoinCode = initialToken?.JoinCode,
-                    JoinToken = initialToken?.JoinToken,
-                    JoinCommand = initialToken?.JoinCommand,
-                    JoinCodeExpiresAt = initialToken?.ExpiresAt,
+                    JoinCode = bgToken?.JoinCode,
+                    JoinToken = bgToken?.JoinToken,
+                    JoinCommand = bgToken?.JoinCommand,
+                    JoinCodeExpiresAt = bgToken?.ExpiresAt,
                 });
             }
             else
@@ -453,20 +475,34 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                 context.Output.WriteResultLine($"  Relay       : {normalizedRelayUrl}");
                 context.Output.WriteResultLine($"  Fingerprint : {identity.Fingerprint}");
                 context.Output.WriteResultLine($"  Log File    : {serviceResult.LogFilePath}");
-                if (initialToken is not null)
+                if (bgToken is not null)
                 {
-                    context.Output.WriteResultLine($"  Join Token  : {initialToken.JoinToken}");
-                    context.Output.WriteResultLine($"  Expires At  : {initialToken.ExpiresAt} ({JoinCodeTtlSeconds}s, uses={JoinCodeUses})");
+                    context.Output.WriteResultLine($"  Join Token  : {bgToken.JoinToken}");
+                    context.Output.WriteResultLine($"  Expires At  : {bgToken.ExpiresAt} ({JoinCodeTtlSeconds}s, uses={JoinCodeUses})");
                     context.Output.WriteResultLine("Run on client host:");
-                    context.Output.WriteResultLine($"  {initialToken.JoinCommand}");
+                    context.Output.WriteResultLine($"  {bgToken.JoinCommand}");
                 }
             }
 
             return ExitCodes.Success;
         }
 
+        // Foreground mode (-f|--foreground): attach in current terminal with interactive stdin hotkeys.
+        IssuedJoinTokenResult? initialToken = null;
+        if (!NoJoinCode)
+        {
+            initialToken = _agentControlPlane.IssueJoinToken(
+                context.Paths.DataDirectory,
+                validatedAgentId,
+                normalizedRelayUrl,
+                JoinCodeTtlSeconds,
+                JoinCodeUses,
+                label: "up-foreground",
+                agentFingerprint: identity.Fingerprint);
+        }
+
         var stderr = context.Output.StandardError;
-        stderr.WriteLine($"Mirror agent starting: agentId={validatedAgentId} relay={normalizedRelayUrl} fingerprint={identity.Fingerprint}");
+        stderr.WriteLine($"Mirror agent starting in foreground: agentId={validatedAgentId} relay={normalizedRelayUrl} fingerprint={identity.Fingerprint}");
         if (initialToken is not null)
         {
             stderr.WriteLine($"  Join Token : {initialToken.JoinToken}");
@@ -478,17 +514,15 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         stderr.WriteLine("  Interactive commands (type line + Enter): [i] new join token | [s] status | [q] stop");
         stderr.Flush();
 
-        var effectiveExposeTools = explicitExposeTools ?? (persistedProfile.ExposeTools is { Count: > 0 } ? persistedProfile.ExposeTools : null);
         var mergedPolicy = AgentPolicyFileLoader.MergeCliOverrides(
             basePolicy,
-            allowCommands: NormalizeOrNull(AllowCommands),
-            denyCommands: NormalizeOrNull(DenyCommands),
-            allowCwds: NormalizeOrNull(AllowCwds),
+            allowCommands: explicitAllowCommands,
+            denyCommands: explicitDenyCommands,
+            allowCwds: explicitAllowCwds,
             allowShell: NoShell ? false : null,
-            allowEnvKeys: NormalizeOrNull(AllowEnvKeys),
+            allowEnvKeys: explicitAllowEnvKeys,
             exposeTools: effectiveExposeTools,
             requireE2ee: effectiveRequireE2ee ? true : null);
-        var effectiveTags = explicitTags ?? (persistedProfile.Tags is { Count: > 0 } ? persistedProfile.Tags : null);
         var capabilities = _capabilityProber.BuildCapabilities(mergedPolicy);
 
         using var hotkeyStopCts = new CancellationTokenSource();
@@ -515,9 +549,6 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                 AgentFingerprint = identity.Fingerprint,
                 AgentPrivateKeySeed = agentSeed,
                 WorkDir = effectiveWorkDir,
-                ExpectedCallerToken = parsedAuthMode == MirrorAuthMode.Device ? null : callerToken.Value,
-                AllowNoCallerToken = false,
-                AuthMode = parsedAuthMode,
                 AgentVersion = MirrorProtocolConstants.DefaultRelayVersion,
                 DataDirectory = context.Paths.DataDirectory,
                 Tags = effectiveTags,
@@ -558,6 +589,79 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         }
 
         return exitCode;
+    }
+
+    private int ExecuteListCodes(ICommandContext context)
+    {
+        var filterAgent = !string.IsNullOrWhiteSpace(AgentId)
+            ? AgentIdValidator.ValidateOrThrow(AgentId, "mirror up", "--agent-id")
+            : null;
+        var active = _joinCodeStore.ListActive(context.Paths.DataDirectory, filterAgent);
+
+        if (context.Format == OutputFormat.Json)
+        {
+            context.Output.WriteJson(new
+            {
+                SchemaVersion = ControlPlaneSchema.CurrentVersion,
+                Ok = true,
+                Action = "list-codes",
+                Count = active.Count,
+                Codes = active.Select(static c => new
+                {
+                    c.Id,
+                    c.AgentId,
+                    c.Label,
+                    c.CreatedAt,
+                    c.ExpiresAt,
+                    c.MaxUses,
+                    c.RemainingUses,
+                    c.FailedAttempts,
+                }),
+            });
+        }
+        else if (active.Count == 0)
+        {
+            context.Output.WriteResultLine("No active join codes.");
+        }
+        else
+        {
+            context.Output.WriteResultLine($"Active join codes ({active.Count}):");
+            foreach (var c in active)
+            {
+                var labelSuffix = string.IsNullOrWhiteSpace(c.Label) ? string.Empty : $" label={c.Label}";
+                context.Output.WriteResultLine(
+                    $"  {c.Id}  agent={c.AgentId ?? "*"}  remaining={c.RemainingUses}/{c.MaxUses}  failed={c.FailedAttempts}/{MirrorProtocolConstants.JoinCodeMaxFailedAttempts}  expires={c.ExpiresAt}{labelSuffix}");
+            }
+        }
+
+        return ExitCodes.Success;
+    }
+
+    private int ExecuteClearCodes(ICommandContext context)
+    {
+        var filterAgent = !string.IsNullOrWhiteSpace(AgentId)
+            ? AgentIdValidator.ValidateOrThrow(AgentId, "mirror up", "--agent-id")
+            : null;
+        var clearedCount = _joinCodeStore.Clear(context.Paths.DataDirectory, filterAgent);
+
+        if (context.Format == OutputFormat.Json)
+        {
+            context.Output.WriteJson(new
+            {
+                SchemaVersion = ControlPlaneSchema.CurrentVersion,
+                Ok = true,
+                Action = "clear-codes",
+                AgentId = filterAgent,
+                ClearedCount = clearedCount,
+            });
+        }
+        else
+        {
+            var scope = filterAgent is null ? "all agents" : $"agent '{filterAgent}'";
+            context.Output.WriteResultLine($"Cleared {clearedCount} active join code(s) for {scope}.");
+        }
+
+        return ExitCodes.Success;
     }
 
     private async Task RunForegroundHotkeyLoopAsync(
@@ -637,7 +741,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                         var stateName = status.RuntimeState?.State ?? "unknown";
                         var gen = status.RuntimeState?.Generation ?? 0;
                         stderr.WriteLine(
-                            $"[mirror:status] agentId={agentId} state={stateName} generation={gen} activeSessions={status.ActiveSessions.Count} trustedDevices={status.TrustedDeviceCount} pendingPairings={status.PendingPairingCount} activeJoinCodes={status.ActiveJoinCodeCount}");
+                            $"[mirror:status] agentId={agentId} state={stateName} generation={gen} activeSessions={status.ActiveSessions.Count} trustedDevices={status.TrustedDeviceCount} activeJoinCodes={status.ActiveJoinCodeCount}");
                         stderr.Flush();
                     }
                     catch (Exception ex)

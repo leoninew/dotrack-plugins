@@ -40,41 +40,26 @@ public sealed class MirrorFileTransferE2ETests(MirrorE2EFixture fixture)
         await using var agentProc = fixture.StartDotrackBackground(
             agentHome,
             [
-                "mirror", "setup", "agent",
+                "mirror", "up", "--foreground",
                 "-r", relay.BaseUrl,
                 "-a", agentId,
                 "--workdir", workDir,
                 "--allow-cleartext-fallback",
-                "--start",
             ]);
 
-        var joinCodeLine = await agentProc.WaitForStderrMatchAsync(
-            static line => line.Contains("One-time join code:", StringComparison.Ordinal),
+        var joinTokenLine = await agentProc.WaitForStderrMatchAsync(
+            static line => line.Contains("dmj1_", StringComparison.Ordinal),
             TimeSpan.FromSeconds(20));
-        var codeMatch = Regex.Match(joinCodeLine, @"One-time join code:\s*([A-Z2-9]{4}-[A-Z2-9]{4})");
-        Assert.True(codeMatch.Success, $"Could not parse join code from: '{joinCodeLine}'");
-        var joinCode = codeMatch.Groups[1].Value;
+        var joinToken = MirrorE2EFixture.ExtractJoinToken(joinTokenLine);
 
         await agentProc.WaitForStderrMatchAsync(
             static line => line.Contains("[mirror:connected]", StringComparison.Ordinal),
             TimeSpan.FromSeconds(20));
 
-        // Zero-approval client pairing via join code (saves defaultE2ee=true and pinned agent public key).
-        var setupClient = await fixture.RunDotrackAsync(
-            clientHome,
-            [
-                "mirror", "setup", "client",
-                "-r", relay.BaseUrl,
-                "-t", agentId,
-                "--label", "FileTransferClient",
-                "--join-code", joinCode,
-                "--allow-cleartext-fallback",
-                "--timeout", "30",
-                "--output", "json",
-            ]);
-        Assert.True(
-            setupClient.ExitCode == ExitCodes.Success,
-            $"setup client failed (exit {setupClient.ExitCode}):\nSTDOUT:\n{setupClient.Stdout}\nSTDERR:\n{setupClient.Stderr}");
+        // Zero-approval client pairing via dmj1_ join token (saves defaultE2ee=true and pinned agent public key).
+        using (await fixture.JoinWithTokenAsync(clientHome, joinToken, label: "FileTransferClient"))
+        {
+        }
 
         // 1. Large 6.5 MiB binary file upload with E2EE (inherited defaultE2ee) + 1 MiB window + 256 KiB chunk + NDJSON progress.
         const int largeSize = 6 * 1024 * 1024 + 512 * 1024;
@@ -326,39 +311,26 @@ public sealed class MirrorFileTransferE2ETests(MirrorE2EFixture fixture)
         await using var agentProc = fixture.StartDotrackBackground(
             agentHome,
             [
-                "mirror", "setup", "agent",
+                "mirror", "up", "--foreground",
                 "-r", relay.BaseUrl,
                 "-a", agentId,
                 "--workdir", workDir,
                 "--policy-file", policyFile,
                 "--allow-cleartext-fallback",
-                "--start",
             ]);
 
-        var joinCodeLine = await agentProc.WaitForStderrMatchAsync(
-            static line => line.Contains("One-time join code:", StringComparison.Ordinal),
+        var joinTokenLine = await agentProc.WaitForStderrMatchAsync(
+            static line => line.Contains("dmj1_", StringComparison.Ordinal),
             TimeSpan.FromSeconds(20));
-        var joinCode = Regex.Match(joinCodeLine, @"One-time join code:\s*([A-Z2-9]{4}-[A-Z2-9]{4})").Groups[1].Value;
+        var joinToken = MirrorE2EFixture.ExtractJoinToken(joinTokenLine);
         await agentProc.WaitForStderrMatchAsync(
             static line => line.Contains("[mirror:connected]", StringComparison.Ordinal),
             TimeSpan.FromSeconds(20));
 
-        var setupClient = await fixture.RunDotrackAsync(
-            clientHome,
-            [
-                "mirror", "setup", "client",
-                "-r", relay.BaseUrl,
-                "-t", agentId,
-                "--join-code", joinCode,
-                "--allow-cleartext-fallback",
-                "--timeout", "30",
-                "--output", "json",
-            ]);
-        Assert.Equal(ExitCodes.Success, setupClient.ExitCode);
         string clientDeviceId;
-        using (var doc = JsonDocument.Parse(setupClient.Stdout))
+        using (var doc = await fixture.JoinWithTokenAsync(clientHome, joinToken))
         {
-            clientDeviceId = doc.RootElement.GetProperty("deviceId").GetString()!;
+            clientDeviceId = doc.RootElement.GetProperty("clientDeviceId").GetString()!;
         }
 
         // 1. Read-only policy denies upload (`policy_denied`).

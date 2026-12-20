@@ -5,6 +5,7 @@ using Dotrack.Abstractions.Output;
 using Dotrack.Plugin.Mirror.Agent;
 using Dotrack.Plugin.Mirror.Commands;
 using Dotrack.Plugin.Mirror.Configuration;
+using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Exec;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Security;
@@ -79,7 +80,8 @@ public sealed class MirrorExecCommandTests : IDisposable
 
         var connector = new FakeWebSocketConnector((_, _) => Task.FromResult(new MirrorWebSocketFrameChannel(clientWs)));
         var execRunner = new MirrorExecRunner(connector);
-        var resolver = new MirrorCredentialResolver(new FakeEnvironmentVariableProvider());
+        var identityStore = new DeviceIdentityStore();
+        var trustStore = new TrustedDeviceStore();
 
         var ctx = new FakeCommandContext(
             OutputFormat.Text,
@@ -88,12 +90,14 @@ public sealed class MirrorExecCommandTests : IDisposable
                 [MirrorConfigurationKeys.RelayUrl] = "https://relay.example.com",
                 [MirrorConfigurationKeys.DefaultTarget] = "target-01",
             },
-            isInputRedirected: false)
+            isInputRedirected: false,
+            tempRoot: _tempRoot)
         {
             UnmatchedTokens = ["cmd", "arg1"],
         };
+        TestDeviceAuthHelper.SeedClientIdentity(ctx, identityStore, trustStore, "target-01", "https://relay.example.com");
 
-        var cmd = new MirrorExecCommand(execRunner, resolver);
+        var cmd = new MirrorExecCommand(execRunner, identityStore, trustStore);
         var exitCode = await cmd.ExecuteAsync(ctx);
         await serverTask;
 
@@ -106,7 +110,8 @@ public sealed class MirrorExecCommandTests : IDisposable
     {
         var connector = new FakeWebSocketConnector((_, _) => throw new InvalidOperationException("Should not connect."));
         var execRunner = new MirrorExecRunner(connector);
-        var resolver = new MirrorCredentialResolver(new FakeEnvironmentVariableProvider());
+        var identityStore = new DeviceIdentityStore();
+        var trustStore = new TrustedDeviceStore();
 
         var config = new Dictionary<string, string?>
         {
@@ -115,17 +120,17 @@ public sealed class MirrorExecCommandTests : IDisposable
         };
 
         // Empty UnmatchedTokens -> exit 2 (CommandUsageException)
-        var emptyCtx = new FakeCommandContext(OutputFormat.Text, config) { UnmatchedTokens = [] };
-        var cmd = new MirrorExecCommand(execRunner, resolver);
+        var emptyCtx = new FakeCommandContext(OutputFormat.Text, config, tempRoot: _tempRoot) { UnmatchedTokens = [] };
+        var cmd = new MirrorExecCommand(execRunner, identityStore, trustStore);
         await Assert.ThrowsAsync<CommandUsageException>(() => cmd.ExecuteAsync(emptyCtx));
 
         // Malformed --env -> exit 2
-        var badEnvCtx = new FakeCommandContext(OutputFormat.Text, config) { UnmatchedTokens = ["echo", "hi"] };
-        var badEnvCmd = new MirrorExecCommand(execRunner, resolver) { Env = ["MISSING_EQUALS"] };
+        var badEnvCtx = new FakeCommandContext(OutputFormat.Text, config, tempRoot: _tempRoot) { UnmatchedTokens = ["echo", "hi"] };
+        var badEnvCmd = new MirrorExecCommand(execRunner, identityStore, trustStore) { Env = ["MISSING_EQUALS"] };
         await Assert.ThrowsAsync<CommandUsageException>(() => badEnvCmd.ExecuteAsync(badEnvCtx));
 
         // Negative --timeout -> exit 2
-        var negTimeoutCmd = new MirrorExecCommand(execRunner, resolver) { TimeoutSeconds = -5 };
+        var negTimeoutCmd = new MirrorExecCommand(execRunner, identityStore, trustStore) { TimeoutSeconds = -5 };
         await Assert.ThrowsAsync<CommandUsageException>(() => negTimeoutCmd.ExecuteAsync(badEnvCtx));
     }
 
@@ -155,7 +160,8 @@ public sealed class MirrorExecCommandTests : IDisposable
             Assert.NotNull(openFrame);
             var open = openFrame.Value.DecodeJsonPayload<ExecOpenPayload>();
             Assert.True(open.HasStdin);
-            Assert.Equal("tok_caller_binary", open.CallerToken);
+            Assert.Equal("mdt_device_binary_token", open.DeviceAuthToken);
+            Assert.False(string.IsNullOrWhiteSpace(open.ClientDeviceId));
             Assert.Equal("1", open.Env!["FOO"]);
 
             // Read stdin chunks until Fin
@@ -204,22 +210,24 @@ public sealed class MirrorExecCommandTests : IDisposable
         });
 
         var store = new InMemorySecretStore();
-        store.SetSecret(MirrorProtocolConstants.SecretStoreScope, "caller-token:bin-agent", "tok_caller_binary");
+        var identityStore = new DeviceIdentityStore();
+        var trustStore = new TrustedDeviceStore();
 
         var connector = new FakeWebSocketConnector((_, _) => Task.FromResult(new MirrorWebSocketFrameChannel(clientWs)));
         var execRunner = new MirrorExecRunner(connector);
-        var resolver = new MirrorCredentialResolver(new FakeEnvironmentVariableProvider());
 
         var ctx = new FakeCommandContext(
             OutputFormat.Text,
             secretStore: store,
             stdinBytes: stdinBinary,
-            isInputRedirected: true)
+            isInputRedirected: true,
+            tempRoot: _tempRoot)
         {
             UnmatchedTokens = ["cat"],
         };
+        TestDeviceAuthHelper.SeedClientIdentity(ctx, identityStore, trustStore, "bin-agent", "http://127.0.0.1:8080", cachedToken: "mdt_device_binary_token");
 
-        var cmd = new MirrorExecCommand(execRunner, resolver)
+        var cmd = new MirrorExecCommand(execRunner, identityStore, trustStore)
         {
             Relay = "http://127.0.0.1:8080",
             Target = "bin-agent",
@@ -259,10 +267,12 @@ public sealed class MirrorExecCommandTests : IDisposable
         });
 
         var execRunner1 = new MirrorExecRunner(new FakeWebSocketConnector((_, _) => Task.FromResult(new MirrorWebSocketFrameChannel(clientWs1))));
-        var resolver = new MirrorCredentialResolver(new FakeEnvironmentVariableProvider());
+        var identityStore = new DeviceIdentityStore();
+        var trustStore = new TrustedDeviceStore();
 
-        var jsonCtx = new FakeCommandContext(OutputFormat.Json, isInputRedirected: true) { UnmatchedTokens = ["test-cmd"] };
-        var cmd1 = new MirrorExecCommand(execRunner1, resolver)
+        var jsonCtx = new FakeCommandContext(OutputFormat.Json, isInputRedirected: true, tempRoot: _tempRoot) { UnmatchedTokens = ["test-cmd"] };
+        TestDeviceAuthHelper.SeedClientIdentity(jsonCtx, identityStore, trustStore, "node-json", "https://relay.example.com");
+        var cmd1 = new MirrorExecCommand(execRunner1, identityStore, trustStore)
         {
             Relay = "https://relay.example.com",
             Target = "node-json",
@@ -301,8 +311,9 @@ public sealed class MirrorExecCommandTests : IDisposable
         });
 
         var execRunner2 = new MirrorExecRunner(new FakeWebSocketConnector((_, _) => Task.FromResult(new MirrorWebSocketFrameChannel(clientWs2))));
-        var errCtx = new FakeCommandContext(OutputFormat.Json, isInputRedirected: false) { UnmatchedTokens = ["echo", "hi"] };
-        var cmd2 = new MirrorExecCommand(execRunner2, resolver)
+        var errCtx = new FakeCommandContext(OutputFormat.Json, secretStore: jsonCtx.SecretStore, isInputRedirected: false, tempRoot: _tempRoot) { UnmatchedTokens = ["echo", "hi"] };
+        TestDeviceAuthHelper.SeedClientIdentity(errCtx, identityStore, trustStore, "offline-node", "https://relay.example.com");
+        var cmd2 = new MirrorExecCommand(execRunner2, identityStore, trustStore)
         {
             Relay = "https://relay.example.com",
             Target = "offline-node",
@@ -360,7 +371,10 @@ public sealed class MirrorExecCommandTests : IDisposable
         });
 
         var runner = new MirrorExecRunner(new FakeWebSocketConnector((_, _) => Task.FromResult(new MirrorWebSocketFrameChannel(clientWs))));
-        var ctx = new FakeCommandContext(OutputFormat.Json, isInputRedirected: false);
+        var ctx = new FakeCommandContext(OutputFormat.Json, isInputRedirected: false, tempRoot: _tempRoot);
+        var identityStore = new DeviceIdentityStore();
+        var trustStore = new TrustedDeviceStore();
+        var (clientId, _) = TestDeviceAuthHelper.SeedClientIdentity(ctx, identityStore, trustStore, "slow-node", "https://relay.example.com");
 
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
         var exitCode = await runner.ExecuteAsync(
@@ -368,6 +382,7 @@ public sealed class MirrorExecCommandTests : IDisposable
             {
                 RelayBaseUri = new Uri("https://relay.example.com"),
                 TargetAgentId = "slow-node",
+                ClientDeviceId = clientId.DeviceId,
                 Argv = ["sleep", "60"],
                 CancelGracePeriod = TimeSpan.FromMilliseconds(200),
             },
@@ -389,7 +404,37 @@ public sealed class MirrorExecCommandTests : IDisposable
     [Fact]
     public async Task EndToEndInMemory_ExecAndRemoteProcessExecutor_RunsRealCommandWithEnvAndExitCode()
     {
-        const string callerToken = "tok_e2e_in_memory_123456";
+        var store = new InMemorySecretStore();
+        var identityStore = new DeviceIdentityStore();
+        var trustStore = new TrustedDeviceStore();
+
+        var shellCmd = OperatingSystem.IsWindows()
+            ? "echo VAL=%MIRROR_TEST_VAR% && exit /b 42"
+            : "echo VAL=$MIRROR_TEST_VAR && exit 42";
+
+        var ctx = new FakeCommandContext(OutputFormat.Json, secretStore: store, isInputRedirected: false, tempRoot: _tempRoot)
+        {
+            UnmatchedTokens = [shellCmd],
+        };
+        var clientIdentity = identityStore.EnsureInitialized(
+            ctx.Paths.DataDirectory,
+            ctx.Secrets,
+            new DeviceInitOptions { AllowCleartextFallback = true }).Identity;
+        var clientSeed = identityStore.TryGetPrivateKeySeed(ctx.Secrets)!;
+        var clientKeys = Ed25519DeviceCrypto.FromSeedBase64Url(clientSeed);
+
+        var agentDataDir = Path.Combine(_tempRoot, "agent-data");
+        Directory.CreateDirectory(agentDataDir);
+        var auth = TestDeviceAuthHelper.CreateAuthorizedDevice(
+            agentDataDir,
+            "inmem-agent",
+            clientDeviceId: clientIdentity.DeviceId,
+            clientKeys: clientKeys);
+        ctx.Secrets.SetSecret(
+            MirrorProtocolConstants.SecretStoreScope,
+            MirrorSecretKeys.DeviceGrantTokenPrefix + "inmem-agent",
+            auth.DeviceToken);
+
         var (execClientWs, bridgeToExecWs) = InMemoryWebSocket.CreatePair();
         var (agentWs, bridgeToAgentWs) = InMemoryWebSocket.CreatePair();
 
@@ -402,8 +447,7 @@ public sealed class MirrorExecCommandTests : IDisposable
                 AgentId = "inmem-agent",
                 Generation = 1,
                 DefaultWorkDir = _tempRoot,
-                ExpectedCallerToken = callerToken,
-                AllowNoCallerToken = false,
+                DeviceAuthService = auth.DeviceAuth,
             },
             agentSender,
             agentDiag);
@@ -467,22 +511,9 @@ public sealed class MirrorExecCommandTests : IDisposable
             await Task.WhenAny(execToAgent, agentToExec);
         });
 
-        var store = new InMemorySecretStore();
-        store.SetSecret(MirrorProtocolConstants.SecretStoreScope, "caller-token:inmem-agent", callerToken);
-
         var execRunner = new MirrorExecRunner(new FakeWebSocketConnector((_, _) => Task.FromResult(new MirrorWebSocketFrameChannel(execClientWs))));
-        var resolver = new MirrorCredentialResolver(new FakeEnvironmentVariableProvider());
 
-        var shellCmd = OperatingSystem.IsWindows()
-            ? "echo VAL=%MIRROR_TEST_VAR% && exit /b 42"
-            : "echo VAL=$MIRROR_TEST_VAR && exit 42";
-
-        var ctx = new FakeCommandContext(OutputFormat.Json, secretStore: store, isInputRedirected: false)
-        {
-            UnmatchedTokens = [shellCmd],
-        };
-
-        var cmd = new MirrorExecCommand(execRunner, resolver)
+        var cmd = new MirrorExecCommand(execRunner, identityStore, trustStore)
         {
             Relay = "http://127.0.0.1:8080",
             Target = "inmem-agent",

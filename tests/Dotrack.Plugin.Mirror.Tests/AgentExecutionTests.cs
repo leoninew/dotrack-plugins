@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Dotrack.Abstractions.Commands;
 using Dotrack.Plugin.Mirror.Agent;
-using Dotrack.Plugin.Mirror.Commands;
+using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Security;
 using Dotrack.Plugin.Mirror.Tests.TestHelpers;
@@ -38,55 +38,62 @@ public sealed class AgentExecutionTests : IDisposable
     }
 
     [Fact]
-    public async Task MirrorAgentCommand_FailClosed_ValidatesAuthModeAndDoesNotRequireAgentSecret()
+    public async Task RemoteProcessExecutor_RejectsUnauthenticatedAndRevokedDeviceRequests()
     {
-        var connector = new FakeWebSocketConnector((_, _) => throw new InvalidOperationException("Should not connect on usage error."));
-        var runner = new MirrorAgentRunner(connector);
-        var env = new FakeEnvironmentVariableProvider();
-        var resolver = new MirrorCredentialResolver(env);
-        var store = new InMemorySecretStore();
-        var ctx = new FakeCommandContext(secretStore: store, tempRoot: _tempRoot);
+        var (agentWs, relayWs) = InMemoryWebSocket.CreatePair();
+        await using var agentChannel = new MirrorWebSocketFrameChannel(agentWs);
+        await using var relayChannel = new MirrorWebSocketFrameChannel(relayWs);
+        await using var sender = new PrioritizedFrameSender(agentChannel);
+        using var diag = new StringWriter();
 
-        // 1. Missing callerToken in --auth-mode token with AllowNoCallerToken=false -> CommandUsageException (fail-closed)
-        var cmdFailClosed = new MirrorAgentCommand(runner, resolver)
-        {
-            Relay = "https://relay.example.com",
-            AgentId = "agent-01",
-            WorkDir = _tempRoot,
-            AuthMode = "token",
-            AllowNoCallerToken = false,
-        };
-        var ex = await Assert.ThrowsAsync<CommandUsageException>(() => cmdFailClosed.ExecuteAsync(ctx));
-        Assert.Contains("fail-closed", ex.Message, StringComparison.OrdinalIgnoreCase);
+        var auth = TestDeviceAuthHelper.CreateAuthorizedDevice(_tempRoot, "node-auth-strict");
 
-        // 2. --auth-mode device forbids --allow-no-caller-token -> CommandUsageException (exit 2)
-        var cmdDeviceAnon = new MirrorAgentCommand(runner, resolver)
-        {
-            Relay = "https://relay.example.com",
-            AgentId = "agent-01",
-            WorkDir = _tempRoot,
-            AuthMode = "device",
-            AllowNoCallerToken = true,
-        };
-        await Assert.ThrowsAsync<CommandUsageException>(() => cmdDeviceAnon.ExecuteAsync(ctx));
+        await using var executor = new RemoteProcessExecutor(
+            new AgentExecutionOptions
+            {
+                AgentId = "node-auth-strict",
+                Generation = 1,
+                DefaultWorkDir = _tempRoot,
+                DeviceAuthService = auth.DeviceAuth,
+            },
+            sender,
+            diag);
 
-        // 3. Invalid --auth-mode value -> CommandUsageException (exit 2)
-        var cmdBadMode = new MirrorAgentCommand(runner, resolver)
+        // 1. Missing device auth token -> STREAM_RESET(device_not_trusted)
+        executor.HandleExecOpen(1, new ExecOpenPayload
         {
-            Relay = "https://relay.example.com",
-            AgentId = "agent-01",
-            WorkDir = _tempRoot,
-            AuthMode = "invalid-mode",
-        };
-        await Assert.ThrowsAsync<CommandUsageException>(() => cmdBadMode.ExecuteAsync(ctx));
+            AgentId = "node-auth-strict",
+            RequestId = "req_no_token",
+            Argv = ["echo", "nope"],
+            Shell = true,
+        });
+        var noTokenReset = await ReceiveWithTimeoutAsync(relayChannel);
+        Assert.Equal(MirrorFrameType.StreamReset, noTokenReset.Type);
+        Assert.Equal(MirrorErrorCodes.DeviceNotTrusted, noTokenReset.DecodeJsonPayload<StreamResetPayload>().Code);
+
+        // 2. Revoked device token -> STREAM_RESET(device_revoked)
+        auth.TrustStore.RevokeDevice(_tempRoot, auth.GrantId);
+        executor.HandleExecOpen(2, new ExecOpenPayload
+        {
+            AgentId = "node-auth-strict",
+            RequestId = "req_revoked",
+            ClientDeviceId = auth.ClientDeviceId,
+            DeviceAuthToken = auth.DeviceToken,
+            Argv = ["echo", "nope"],
+            Shell = true,
+        });
+        var revokedReset = await ReceiveWithTimeoutAsync(relayChannel);
+        Assert.Equal(MirrorFrameType.StreamReset, revokedReset.Type);
+        Assert.Equal(MirrorErrorCodes.DeviceRevoked, revokedReset.DecodeJsonPayload<StreamResetPayload>().Code);
     }
 
     [Fact]
-    public async Task RemoteProcessExecutor_VerifiesCallerTokenAndWritesLeakFreeAuditLog()
+    public async Task RemoteProcessExecutor_VerifiesEd25519DeviceTokenAndWritesLeakFreeAuditLog()
     {
-        const string expectedCallerToken = "tok_expected_secret_caller_999999";
-        const string wrongCallerToken = "tok_wrong_secret_caller_111111";
+        const string wrongDeviceToken = "mdt_wrong_secret_device_token_111111";
         const string secretEnvValue = "env_secret_value_do_not_log_777";
+
+        var auth = TestDeviceAuthHelper.CreateAuthorizedDevice(_tempRoot, "node-a1");
 
         var (agentWs, relayWs) = InMemoryWebSocket.CreatePair();
         await using var agentChannel = new MirrorWebSocketFrameChannel(agentWs);
@@ -103,19 +110,19 @@ public sealed class AgentExecutionTests : IDisposable
                 AgentId = "node-a1",
                 Generation = 3,
                 DefaultWorkDir = _tempRoot,
-                ExpectedCallerToken = expectedCallerToken,
-                AllowNoCallerToken = false,
+                DeviceAuthService = auth.DeviceAuth,
                 AuditWriter = auditWriter,
             },
             sender,
             diag);
 
-        // 1. Invalid callerToken is rejected with STREAM_RESET(caller_auth_failed)
+        // 1. Invalid deviceAuthToken is rejected with STREAM_RESET(device_token_expired)
         executor.HandleExecOpen(1, new ExecOpenPayload
         {
             AgentId = "node-a1",
             RequestId = "req_bad_auth",
-            CallerToken = wrongCallerToken,
+            ClientDeviceId = auth.ClientDeviceId,
+            DeviceAuthToken = wrongDeviceToken,
             Argv = ["echo", "nope"],
             Shell = true,
             Env = new Dictionary<string, string> { ["MY_SECRET_KEY"] = secretEnvValue },
@@ -125,14 +132,15 @@ public sealed class AgentExecutionTests : IDisposable
         Assert.Equal(MirrorFrameType.StreamReset, resetFrame.Type);
         Assert.Equal(1u, resetFrame.StreamId);
         var reset = resetFrame.DecodeJsonPayload<StreamResetPayload>();
-        Assert.Equal(MirrorErrorCodes.CallerAuthFailed, reset.Code);
+        Assert.Equal(MirrorErrorCodes.DeviceTokenExpired, reset.Code);
 
-        // 2. Valid callerToken executes command and completes cleanly
+        // 2. Valid Ed25519 deviceAuthToken executes command and completes cleanly
         executor.HandleExecOpen(2, new ExecOpenPayload
         {
             AgentId = "node-a1",
             RequestId = "req_good_auth",
-            CallerToken = expectedCallerToken,
+            ClientDeviceId = auth.ClientDeviceId,
+            DeviceAuthToken = auth.DeviceToken,
             Argv = ["echo mirror-auth-ok"],
             Shell = true,
             Env = new Dictionary<string, string> { ["MY_SECRET_KEY"] = secretEnvValue },
@@ -150,8 +158,8 @@ public sealed class AgentExecutionTests : IDisposable
         await WaitForFileLinesAsync(auditPath, expectedCount: 2);
 
         var auditContent = await File.ReadAllTextAsync(auditPath, Encoding.UTF8);
-        Assert.DoesNotContain(expectedCallerToken, auditContent, StringComparison.Ordinal);
-        Assert.DoesNotContain(wrongCallerToken, auditContent, StringComparison.Ordinal);
+        Assert.DoesNotContain(auth.DeviceToken, auditContent, StringComparison.Ordinal);
+        Assert.DoesNotContain(wrongDeviceToken, auditContent, StringComparison.Ordinal);
         Assert.DoesNotContain(secretEnvValue, auditContent, StringComparison.Ordinal);
 
         var lines = auditContent.Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -159,11 +167,14 @@ public sealed class AgentExecutionTests : IDisposable
 
         using var firstAudit = JsonDocument.Parse(lines[0]);
         Assert.Equal("req_bad_auth", firstAudit.RootElement.GetProperty("requestId").GetString());
-        Assert.Equal(MirrorErrorCodes.CallerAuthFailed, firstAudit.RootElement.GetProperty("outcome").GetString());
+        Assert.Equal(MirrorErrorCodes.DeviceTokenExpired, firstAudit.RootElement.GetProperty("outcome").GetString());
 
         using var secondAudit = JsonDocument.Parse(lines[1]);
         Assert.Equal("req_good_auth", secondAudit.RootElement.GetProperty("requestId").GetString());
         Assert.Equal("completed", secondAudit.RootElement.GetProperty("outcome").GetString());
+        Assert.Equal("device", secondAudit.RootElement.GetProperty("authMethod").GetString());
+        Assert.Equal(auth.ClientDeviceId, secondAudit.RootElement.GetProperty("clientDeviceId").GetString());
+        Assert.Equal(auth.GrantId, secondAudit.RootElement.GetProperty("grantId").GetString());
         Assert.Equal(0, secondAudit.RootElement.GetProperty("exitCode").GetInt32());
         var envKeys = secondAudit.RootElement.GetProperty("envKeys").EnumerateArray().Select(static e => e.GetString()).ToArray();
         Assert.Contains("MY_SECRET_KEY", envKeys);
@@ -220,13 +231,15 @@ public sealed class AgentExecutionTests : IDisposable
         await using var sender = new PrioritizedFrameSender(agentChannel, dataQueueCapacity: 16);
         using var diag = new StringWriter();
 
+        var auth = TestDeviceAuthHelper.CreateAuthorizedDevice(_tempRoot, "node-big");
+
         await using var executor = new RemoteProcessExecutor(
             new AgentExecutionOptions
             {
                 AgentId = "node-big",
                 Generation = 1,
                 DefaultWorkDir = _tempRoot,
-                AllowNoCallerToken = true,
+                DeviceAuthService = auth.DeviceAuth,
                 StreamWindowBytes = MirrorProtocolConstants.StreamWindowBytes,
                 WindowReplenishThresholdBytes = MirrorProtocolConstants.WindowReplenishThresholdBytes,
                 MaxChunkBytes = MirrorProtocolConstants.MaxChunkBytes,
@@ -239,6 +252,8 @@ public sealed class AgentExecutionTests : IDisposable
         {
             AgentId = "node-big",
             RequestId = "req_big_2mb",
+            ClientDeviceId = auth.ClientDeviceId,
+            DeviceAuthToken = auth.DeviceToken,
             Argv = argv,
             Shell = shell,
         });
@@ -309,13 +324,15 @@ public sealed class AgentExecutionTests : IDisposable
         await using var sender = new PrioritizedFrameSender(agentChannel);
         using var diag = new StringWriter();
 
+        var auth = TestDeviceAuthHelper.CreateAuthorizedDevice(_tempRoot, "node-tree");
+
         await using var executor = new RemoteProcessExecutor(
             new AgentExecutionOptions
             {
                 AgentId = "node-tree",
                 Generation = 1,
                 DefaultWorkDir = _tempRoot,
-                AllowNoCallerToken = true,
+                DeviceAuthService = auth.DeviceAuth,
                 SignalGracePeriod = TimeSpan.FromMilliseconds(200),
             },
             sender,
@@ -326,6 +343,8 @@ public sealed class AgentExecutionTests : IDisposable
         {
             AgentId = "node-tree",
             RequestId = "req_tree_kill",
+            ClientDeviceId = auth.ClientDeviceId,
+            DeviceAuthToken = auth.DeviceToken,
             Argv = argv,
             Shell = shell,
         });
@@ -381,13 +400,15 @@ public sealed class AgentExecutionTests : IDisposable
         await using var sender = new PrioritizedFrameSender(agentChannel);
         using var diag = new StringWriter();
 
+        var auth = TestDeviceAuthHelper.CreateAuthorizedDevice(_tempRoot, "node-edge");
+
         await using var executor = new RemoteProcessExecutor(
             new AgentExecutionOptions
             {
                 AgentId = "node-edge",
                 Generation = 1,
                 DefaultWorkDir = _tempRoot,
-                AllowNoCallerToken = true,
+                DeviceAuthService = auth.DeviceAuth,
                 MaxConcurrentStreams = 1,
             },
             sender,
@@ -398,6 +419,8 @@ public sealed class AgentExecutionTests : IDisposable
         {
             AgentId = "node-edge",
             RequestId = "req_missing_exe",
+            ClientDeviceId = auth.ClientDeviceId,
+            DeviceAuthToken = auth.DeviceToken,
             Argv = ["definitely_nonexistent_mirror_binary_xyz_98765"],
             Shell = false,
         });
@@ -412,6 +435,8 @@ public sealed class AgentExecutionTests : IDisposable
         {
             AgentId = "node-edge",
             RequestId = "req_timeout",
+            ClientDeviceId = auth.ClientDeviceId,
+            DeviceAuthToken = auth.DeviceToken,
             Argv = sleepArgv,
             Shell = sleepShell,
             TimeoutSec = 1,
@@ -426,6 +451,8 @@ public sealed class AgentExecutionTests : IDisposable
         {
             AgentId = "node-edge",
             RequestId = "req_over_limit",
+            ClientDeviceId = auth.ClientDeviceId,
+            DeviceAuthToken = auth.DeviceToken,
             Argv = ["echo", "blocked"],
             Shell = true,
         });
@@ -500,7 +527,6 @@ public sealed class AgentExecutionTests : IDisposable
                 AgentFingerprint = agentKeys.Fingerprint,
                 AgentPrivateKeySeed = agentKeys.SeedBase64Url,
                 WorkDir = _tempRoot,
-                AllowNoCallerToken = true,
                 DataDirectory = _tempRoot,
             },
             authStderr);
@@ -603,7 +629,6 @@ public sealed class AgentExecutionTests : IDisposable
                 AgentFingerprint = agentKeys.Fingerprint,
                 AgentPrivateKeySeed = agentKeys.SeedBase64Url,
                 WorkDir = _tempRoot,
-                AllowNoCallerToken = true,
                 ReconnectMinMs = 500,
                 ReconnectMaxMs = 4000,
                 DataDirectory = _tempRoot,
@@ -626,13 +651,15 @@ public sealed class AgentExecutionTests : IDisposable
         await using var sender = new PrioritizedFrameSender(agentChannel);
         using var diag = new StringWriter();
 
+        var auth = TestDeviceAuthHelper.CreateAuthorizedDevice(_tempRoot, "node-pipe-race");
+
         await using var executor = new RemoteProcessExecutor(
             new AgentExecutionOptions
             {
                 AgentId = "node-pipe-race",
                 Generation = 1,
                 DefaultWorkDir = _tempRoot,
-                AllowNoCallerToken = true,
+                DeviceAuthService = auth.DeviceAuth,
             },
             sender,
             diag);
@@ -651,6 +678,8 @@ public sealed class AgentExecutionTests : IDisposable
             {
                 AgentId = "node-pipe-race",
                 RequestId = $"req_pipe_{streamId}",
+                ClientDeviceId = auth.ClientDeviceId,
+                DeviceAuthToken = auth.DeviceToken,
                 Argv = argv,
                 Shell = shell,
                 HasStdin = true,

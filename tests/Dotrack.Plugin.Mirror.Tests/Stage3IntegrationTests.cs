@@ -44,9 +44,9 @@ public sealed class Stage3IntegrationTests : IDisposable
     [Fact]
     public async Task RemoteProcessExecutor_PolicyDeniedAndRequireE2ee_SendStreamResetAndWriteAuditWithoutSecrets()
     {
-        const string callerToken = "tok_policy_audit_secret_999";
         var auditPath = Path.Combine(_tempRoot, "audit.jsonl");
         using var auditWriter = new AuditLogWriter(auditPath);
+        var auth = TestDeviceAuthHelper.CreateAuthorizedDevice(_tempRoot, "policy-agent");
 
         var (agentWs, relayWs) = InMemoryWebSocket.CreatePair();
         await using var agentChannel = new MirrorWebSocketFrameChannel(agentWs);
@@ -66,8 +66,7 @@ public sealed class Stage3IntegrationTests : IDisposable
                 AgentId = "policy-agent",
                 Generation = 3,
                 DefaultWorkDir = _tempRoot,
-                ExpectedCallerToken = callerToken,
-                AuthMode = MirrorAuthMode.Token,
+                DeviceAuthService = auth.DeviceAuth,
                 PolicyEvaluator = new AgentPolicyEvaluator(policy),
                 AuditWriter = auditWriter,
             },
@@ -79,7 +78,8 @@ public sealed class Stage3IntegrationTests : IDisposable
         {
             RequestId = "req_no_e2ee",
             AgentId = "policy-agent",
-            CallerToken = callerToken,
+            ClientDeviceId = auth.ClientDeviceId,
+            DeviceAuthToken = auth.DeviceToken,
             Argv = ["dotnet", "--version"],
         });
 
@@ -95,7 +95,8 @@ public sealed class Stage3IntegrationTests : IDisposable
         {
             RequestId = "req_disallowed_cmd",
             AgentId = "policy-agent",
-            CallerToken = callerToken,
+            ClientDeviceId = auth.ClientDeviceId,
+            DeviceAuthToken = auth.DeviceToken,
             Argv = ["curl", "https://example.com"],
             E2ee = new E2eeHandshakePayload
             {
@@ -112,7 +113,7 @@ public sealed class Stage3IntegrationTests : IDisposable
 
         var lines = await WaitForFileLinesAsync(auditPath, expectedLines: 2);
         var allText = string.Join('\n', lines);
-        Assert.DoesNotContain(callerToken, allText, StringComparison.Ordinal);
+        Assert.DoesNotContain(auth.DeviceToken, allText, StringComparison.Ordinal);
 
         using var doc1 = JsonDocument.Parse(lines[0]);
         Assert.Equal(MirrorErrorCodes.E2eeRequired, doc1.RootElement.GetProperty("outcome").GetString());
@@ -126,7 +127,6 @@ public sealed class Stage3IntegrationTests : IDisposable
     [Fact]
     public async Task EndToEndInMemory_E2eeStreaming_EncryptsStdinAndLargeStdoutAndRejectsTampering()
     {
-        const string callerToken = "tok_e2ee_stream_123";
         const string secretSentinel = "SUPER_SECRET_E2EE_PAYLOAD_XYZ_987654321";
 
         // Part A: Full bidirectional E2EE (stdin -> stdout + >128 KiB output across multiple chunks & window replenishment)
@@ -139,6 +139,11 @@ public sealed class Stage3IntegrationTests : IDisposable
 
         var agentIdentity = Ed25519DeviceCrypto.GenerateKeyPair();
         const string agentDeviceId = "dev-e2eeagent0001";
+        var auth = TestDeviceAuthHelper.CreateAuthorizedDevice(
+            _tempRoot,
+            "e2ee-agent",
+            agentDeviceId: agentDeviceId,
+            agentKeys: agentIdentity);
 
         await using var executor = new RemoteProcessExecutor(
             new AgentExecutionOptions
@@ -146,8 +151,7 @@ public sealed class Stage3IntegrationTests : IDisposable
                 AgentId = "e2ee-agent",
                 Generation = 1,
                 DefaultWorkDir = _tempRoot,
-                ExpectedCallerToken = callerToken,
-                AuthMode = MirrorAuthMode.Token,
+                DeviceAuthService = auth.DeviceAuth,
                 PolicyEvaluator = new AgentPolicyEvaluator(new AgentPolicyConfig { RequireE2ee = true }),
                 AgentDeviceId = agentDeviceId,
                 AgentPublicKey = agentIdentity.PublicKeyBase64Url,
@@ -267,13 +271,18 @@ public sealed class Stage3IntegrationTests : IDisposable
             stdinText: expectedInput,
             tempRoot: _tempRoot,
             isInputRedirected: true);
+        execCtx.SecretStore.SetSecret(
+            MirrorProtocolConstants.SecretStoreScope,
+            MirrorSecretKeys.BuildDeviceGrantTokenKey("e2ee-agent"),
+            auth.DeviceToken);
 
         var exitCode = await execRunner.ExecuteAsync(
             new MirrorExecOptions
             {
                 RelayBaseUri = new Uri("https://relay.example.com"),
                 TargetAgentId = "e2ee-agent",
-                CallerToken = callerToken,
+                ClientDeviceId = auth.ClientDeviceId,
+                DevicePrivateKeySeed = auth.ClientKeys.SeedBase64Url,
                 Argv = [shellCmd, .. shellArgs],
                 Shell = false,
                 HasStdin = true,
@@ -359,13 +368,14 @@ public sealed class Stage3IntegrationTests : IDisposable
         });
 
         var tamperRunner = new MirrorExecRunner(new FakeWebSocketConnector((_, _) => Task.FromResult(new MirrorWebSocketFrameChannel(tamperClientWs))));
-        var tamperCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot, isInputRedirected: false);
+        var tamperCtx = new FakeCommandContext(OutputFormat.Json, secretStore: execCtx.SecretStore, tempRoot: _tempRoot, isInputRedirected: false);
         var tamperExit = await tamperRunner.ExecuteAsync(
             new MirrorExecOptions
             {
                 RelayBaseUri = new Uri("https://relay.example.com"),
                 TargetAgentId = "e2ee-agent",
-                CallerToken = callerToken,
+                ClientDeviceId = auth.ClientDeviceId,
+                DevicePrivateKeySeed = auth.ClientKeys.SeedBase64Url,
                 Argv = ["echo", "hi"],
                 UseE2ee = true,
             },
@@ -383,7 +393,6 @@ public sealed class Stage3IntegrationTests : IDisposable
     {
         var connector = new FakeWebSocketConnector((_, _) => throw new InvalidOperationException("Should not connect."));
         var execRunner = new MirrorExecRunner(connector);
-        var resolver = new MirrorCredentialResolver(new FakeEnvironmentVariableProvider());
 
         var ctx = new FakeCommandContext(
             OutputFormat.Text,
@@ -397,7 +406,7 @@ public sealed class Stage3IntegrationTests : IDisposable
             UnmatchedTokens = ["--", "echo", "hello"],
         };
 
-        var cmd = new MirrorExecCommand(execRunner, resolver)
+        var cmd = new MirrorExecCommand(execRunner, new DeviceIdentityStore(), new TrustedDeviceStore())
         {
             E2ee = true,
             Detach = true,
@@ -529,15 +538,26 @@ public sealed class Stage3IntegrationTests : IDisposable
     [Fact]
     public async Task MirrorAgentRunner_AdvertisesTagsCapabilities_AndHandlesAuthorizedJobControlAndDetach()
     {
-        const string callerToken = "tok_caller_stage3_01";
         var agentKp = Ed25519DeviceCrypto.GenerateKeyPair();
         const string agentDeviceId = "dev-capsagent0001";
+        var clientKp = Ed25519DeviceCrypto.GenerateKeyPair();
+        const string clientDeviceId = "dev-capsclient001";
+        var runnerDataDir = Path.Combine(_tempRoot, "runner-data");
+        var trustStore = new TrustedDeviceStore();
+        _ = trustStore.ApproveDirect(
+            runnerDataDir,
+            clientDeviceId: clientDeviceId,
+            deviceLabel: "caps-client",
+            keyAlgorithm: MirrorProtocolConstants.DeviceKeyAlgorithmEd25519,
+            clientPublicKey: clientKp.PublicKeyBase64Url,
+            clientFingerprint: clientKp.Fingerprint);
+
         var (agentWs, relayWs) = InMemoryWebSocket.CreatePair();
         await using var relayChannel = new MirrorWebSocketFrameChannel(relayWs);
 
         using var runnerCts = new CancellationTokenSource();
         var connector = new FakeWebSocketConnector((_, _) => Task.FromResult(new MirrorWebSocketFrameChannel(agentWs)));
-        var runner = new MirrorAgentRunner(connector);
+        var runner = new MirrorAgentRunner(connector, trustStore: trustStore);
         using var stderr = new StringWriter();
 
         var runnerTask = runner.RunAsync(
@@ -550,9 +570,7 @@ public sealed class Stage3IntegrationTests : IDisposable
                 AgentFingerprint = agentKp.Fingerprint,
                 AgentPrivateKeySeed = agentKp.SeedBase64Url,
                 WorkDir = _tempRoot,
-                ExpectedCallerToken = callerToken,
-                AuthMode = MirrorAuthMode.Token,
-                DataDirectory = Path.Combine(_tempRoot, "runner-data"),
+                DataDirectory = runnerDataDir,
                 Tags = ["linux", "gpu"],
                 Policy = new AgentPolicyConfig
                 {
@@ -606,7 +624,39 @@ public sealed class Stage3IntegrationTests : IDisposable
                 MaxChunkBytes = MirrorProtocolConstants.MaxChunkBytes,
             }));
 
-        // 2. Unauthorized JOB_CONTROL rejected with caller_auth_failed
+        // Exchange a real Ed25519 device token over the live tunnel
+        await relayChannel.SendFrameAsync(MirrorFrame.CreateJson(
+            MirrorFrameType.DeviceAuthChallenge,
+            0,
+            MirrorFrameFlags.Fin,
+            new DeviceAuthChallengePayload
+            {
+                RequestId = "rpc_caps_chl",
+                AgentId = "caps-agent-01",
+                ClientDeviceId = clientDeviceId,
+            }));
+        var chlRes = (await relayChannel.ReceiveFrameAsync())!.Value.DecodeJsonPayload<DeviceAuthChallengeResultPayload>();
+        Assert.True(chlRes.Ok);
+        var sig = Ed25519DeviceCrypto.SignBase64Url(
+            clientKp.SeedBase64Url,
+            Ed25519DeviceCrypto.BuildDeviceAuthMessage("caps-agent-01", clientDeviceId, chlRes.ChallengeId!, chlRes.Nonce!));
+        await relayChannel.SendFrameAsync(MirrorFrame.CreateJson(
+            MirrorFrameType.DeviceAuthExchange,
+            0,
+            MirrorFrameFlags.Fin,
+            new DeviceAuthExchangePayload
+            {
+                RequestId = "rpc_caps_ex",
+                AgentId = "caps-agent-01",
+                ChallengeId = chlRes.ChallengeId!,
+                ClientDeviceId = clientDeviceId,
+                Signature = sig,
+            }));
+        var exRes = (await relayChannel.ReceiveFrameAsync())!.Value.DecodeJsonPayload<DeviceAuthExchangeResultPayload>();
+        Assert.True(exRes.Ok);
+        var deviceToken = exRes.DeviceToken!;
+
+        // 2. Unauthorized JOB_CONTROL rejected with device_not_trusted
         await relayChannel.SendFrameAsync(MirrorFrame.CreateJson(
             MirrorFrameType.JobControl,
             0,
@@ -624,7 +674,7 @@ public sealed class Stage3IntegrationTests : IDisposable
         Assert.Equal(MirrorFrameType.JobControlResult, badJobResFrame.Value.Type);
         var badJobRes = badJobResFrame.Value.DecodeJsonPayload<JobControlResultPayload>();
         Assert.False(badJobRes.Ok);
-        Assert.Equal(MirrorErrorCodes.CallerAuthFailed, badJobRes.ErrorCode);
+        Assert.Equal(MirrorErrorCodes.DeviceNotTrusted, badJobRes.ErrorCode);
 
         // 3. Start a detached job via EXEC_OPEN(detach=true)
         var (detCmd, detArgs) = BuildFastEchoCommand("detached-hello");
@@ -636,7 +686,8 @@ public sealed class Stage3IntegrationTests : IDisposable
             {
                 RequestId = "req_detach_01",
                 AgentId = "caps-agent-01",
-                CallerToken = callerToken,
+                ClientDeviceId = clientDeviceId,
+                DeviceAuthToken = deviceToken,
                 Argv = [detCmd, .. detArgs],
                 Shell = false,
                 Detach = true,
@@ -663,7 +714,8 @@ public sealed class Stage3IntegrationTests : IDisposable
                 RequestId = "rpc_list_ok",
                 AgentId = "caps-agent-01",
                 Action = "list",
-                CallerToken = callerToken,
+                ClientDeviceId = clientDeviceId,
+                DeviceAuthToken = deviceToken,
             }));
 
         var okJobResFrame = await relayChannel.ReceiveFrameAsync();
@@ -881,7 +933,7 @@ public sealed class Stage3IntegrationTests : IDisposable
 
         // 1. mirror targets --tag gpu
         var targetsCtx = new FakeCommandContext(OutputFormat.Text, configDict, secretStore: sharedCtx.SecretStore, tempRoot: _tempRoot);
-        var targetsCmd = new MirrorTargetsCommand(relayClient, resolver) { Tag = "gpu" };
+        var targetsCmd = new MirrorTargetsCommand(relayClient, resolver, identityStore) { Tag = "gpu" };
         Assert.Equal(ExitCodes.Success, await targetsCmd.ExecuteAsync(targetsCtx));
         Assert.Contains("gpu-01", targetsCtx.OutputWriter.StdoutText);
         Assert.Contains("policy=allowlist", targetsCtx.OutputWriter.StdoutText);
@@ -889,7 +941,7 @@ public sealed class Stage3IntegrationTests : IDisposable
 
         // 2. mirror capabilities gpu-01 (JSON) & offline agent (255)
         var capsCtx = new FakeCommandContext(OutputFormat.Json, configDict, secretStore: sharedCtx.SecretStore, tempRoot: _tempRoot);
-        var capsCmd = new MirrorCapabilitiesCommand(relayClient, resolver) { TargetArgument = "gpu-01" };
+        var capsCmd = new MirrorCapabilitiesCommand(relayClient, resolver, identityStore, trustStore) { TargetArgument = "gpu-01" };
         Assert.Equal(ExitCodes.Success, await capsCmd.ExecuteAsync(capsCtx));
         using (var doc = JsonDocument.Parse(capsCtx.OutputWriter.StdoutText))
         {
@@ -898,13 +950,13 @@ public sealed class Stage3IntegrationTests : IDisposable
         }
 
         var offlineCapsCtx = new FakeCommandContext(OutputFormat.Json, configDict, secretStore: sharedCtx.SecretStore, tempRoot: _tempRoot);
-        var offlineCapsExit = await new MirrorCapabilitiesCommand(relayClient, resolver) { Target = "offline-agent" }.ExecuteAsync(offlineCapsCtx);
+        var offlineCapsExit = await new MirrorCapabilitiesCommand(relayClient, resolver, identityStore, trustStore) { Target = "offline-agent" }.ExecuteAsync(offlineCapsCtx);
         Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, offlineCapsExit);
         Assert.Contains("[mirror:agent_offline]", offlineCapsCtx.OutputWriter.StderrText);
 
         // 3. mirror jobs list: hits expired cached token -> silently refreshes once -> succeeds and updates cache
         var jobsListCtx = new FakeCommandContext(OutputFormat.Json, configDict, secretStore: sharedCtx.SecretStore, tempRoot: _tempRoot);
-        var jobsListCmd = new MirrorJobsListCommand(relayClient, resolver, identityStore, trustStore);
+        var jobsListCmd = new MirrorJobsListCommand(relayClient, identityStore, trustStore);
         Assert.Equal(ExitCodes.Success, await jobsListCmd.ExecuteAsync(jobsListCtx));
         Assert.Equal(1, challengeCount);
         Assert.Equal(1, exchangeCount);
@@ -913,7 +965,7 @@ public sealed class Stage3IntegrationTests : IDisposable
 
         // 4. mirror jobs logs reuses fresh cached token without extra challenge/exchange
         var jobsLogsCtx = new FakeCommandContext(OutputFormat.Text, configDict, secretStore: sharedCtx.SecretStore, tempRoot: _tempRoot);
-        var jobsLogsCmd = new MirrorJobsLogsCommand(relayClient, resolver, identityStore, trustStore) { JobId = "job_0123456789abcdef" };
+        var jobsLogsCmd = new MirrorJobsLogsCommand(relayClient, identityStore, trustStore) { JobId = "job_0123456789abcdef" };
         Assert.Equal(ExitCodes.Success, await jobsLogsCmd.ExecuteAsync(jobsLogsCtx));
         Assert.Equal(1, challengeCount);
         Assert.Equal("all green\n", jobsLogsCtx.OutputWriter.StdoutText);
@@ -921,14 +973,14 @@ public sealed class Stage3IntegrationTests : IDisposable
 
         // 5. mirror jobs status on unknown jobId returns 255 with [mirror:job_not_found]
         var missingJobCtx = new FakeCommandContext(OutputFormat.Json, configDict, secretStore: sharedCtx.SecretStore, tempRoot: _tempRoot);
-        var missingJobExit = await new MirrorJobsStatusCommand(relayClient, resolver, identityStore, trustStore) { JobId = "job_0000000000000000" }.ExecuteAsync(missingJobCtx);
+        var missingJobExit = await new MirrorJobsStatusCommand(relayClient, identityStore, trustStore) { JobId = "job_0000000000000000" }.ExecuteAsync(missingJobCtx);
         Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, missingJobExit);
         Assert.Contains("[mirror:job_not_found]", missingJobCtx.OutputWriter.StderrText);
 
         // 6. Revoked device clears cached token and returns 255 with [mirror:device_revoked]
         revokeOnNextJobCall = true;
         var revokedCtx = new FakeCommandContext(OutputFormat.Json, configDict, secretStore: sharedCtx.SecretStore, tempRoot: _tempRoot);
-        var revokedExit = await new MirrorJobsListCommand(relayClient, resolver, identityStore, trustStore).ExecuteAsync(revokedCtx);
+        var revokedExit = await new MirrorJobsListCommand(relayClient, identityStore, trustStore).ExecuteAsync(revokedCtx);
         Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, revokedExit);
         Assert.Contains("[mirror:device_revoked]", revokedCtx.OutputWriter.StderrText);
         Assert.Null(sharedCtx.SecretStore.TryGetSecret(MirrorProtocolConstants.SecretStoreScope, cacheKey));

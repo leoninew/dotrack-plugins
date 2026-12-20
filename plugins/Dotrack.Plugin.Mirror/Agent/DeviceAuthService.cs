@@ -73,12 +73,11 @@ public sealed class DeviceAuthService
     }
 
     /// <summary>
-    /// Verifies an incoming <c>PAIR_REQUEST</c> from the relay.
-    /// Returns an immediate rejection <see cref="PairDecisionPayload"/> when proof/key/timestamp validation fails;
-    /// otherwise persists to <c>pending-pairings.json</c>, writes an operator confirmation banner to <paramref name="stderrWriter"/>,
-    /// and returns <see langword="null"/>.
+    /// Verifies an incoming <c>PAIR_REQUEST</c> from the relay using mandatory one-time <c>joinProof</c> validation.
+    /// Always returns an immediate <see cref="PairDecisionPayload"/>: rejects invalid proofs with <c>invalid_proof</c>,
+    /// rejects missing or invalid <c>joinProof</c> with <c>join_code_invalid</c>, and approves valid requests directly.
     /// </summary>
-    public PairDecisionPayload? HandlePairRequest(PairRequestPayload request, TextWriter stderrWriter)
+    public PairDecisionPayload HandlePairRequest(PairRequestPayload request, TextWriter stderrWriter)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(stderrWriter);
@@ -96,95 +95,70 @@ public sealed class DeviceAuthService
             };
         }
 
+        if (string.IsNullOrEmpty(request.JoinProof))
+        {
+            stderrWriter.WriteLine(
+                $"[mirror:pair_auto_rejected] agentId={_agentId} deviceId={request.ClientDeviceId} reason={MirrorErrorCodes.JoinCodeInvalid}");
+            stderrWriter.Flush();
+            return new PairDecisionPayload
+            {
+                RequestId = request.RequestId,
+                Approved = false,
+                ClientDeviceId = request.ClientDeviceId,
+                Reason = MirrorErrorCodes.JoinCodeInvalid,
+            };
+        }
+
         var deviceLabel = string.IsNullOrWhiteSpace(request.DeviceLabel)
             ? request.ClientDeviceId
             : request.DeviceLabel.Trim();
 
-        // Stage join-code: when joinProof is supplied, atomically verify/consume against join-codes.json
-        // and immediately approve or reject (never entering pending-pairings.json or logging plaintext secrets).
-        if (!string.IsNullOrEmpty(request.JoinProof))
+        var consumeResult = _joinCodeStore.TryConsumeMatchingProof(
+            _dataDirectory,
+            _agentId,
+            request.ClientDeviceId,
+            request.ClientPublicKey,
+            request.ClientProofIssuedAt,
+            request.JoinProof,
+            now);
+
+        if (!consumeResult.Matched)
         {
-            var consumeResult = _joinCodeStore.TryConsumeMatchingProof(
-                _dataDirectory,
-                _agentId,
-                request.ClientDeviceId,
-                request.ClientPublicKey,
-                request.ClientProofIssuedAt,
-                request.JoinProof,
-                now);
-
-            if (!consumeResult.Matched)
-            {
-                stderrWriter.WriteLine(
-                    $"[mirror:pair_auto_rejected] agentId={_agentId} deviceId={request.ClientDeviceId} reason={MirrorErrorCodes.JoinCodeInvalid}");
-                stderrWriter.Flush();
-                return new PairDecisionPayload
-                {
-                    RequestId = request.RequestId,
-                    Approved = false,
-                    ClientDeviceId = request.ClientDeviceId,
-                    Reason = MirrorErrorCodes.JoinCodeInvalid,
-                };
-            }
-
-            var trustedRecord = _trustStore.ApproveDirect(
-                _dataDirectory,
-                request.ClientDeviceId,
-                deviceLabel,
-                request.ClientKeyAlgorithm,
-                request.ClientPublicKey,
-                computedFingerprint!,
-                now);
-
             stderrWriter.WriteLine(
-                $"[mirror:pair_auto_approved] agentId={_agentId} deviceId={trustedRecord.DeviceId} label={trustedRecord.Label} fingerprint={trustedRecord.Fingerprint} grantId={trustedRecord.GrantId} codeId={consumeResult.CodeId} remainingUses={consumeResult.RemainingUses}");
+                $"[mirror:pair_auto_rejected] agentId={_agentId} deviceId={request.ClientDeviceId} reason={MirrorErrorCodes.JoinCodeInvalid}");
             stderrWriter.Flush();
-
             return new PairDecisionPayload
             {
                 RequestId = request.RequestId,
-                Approved = true,
-                GrantId = trustedRecord.GrantId,
-                ClientDeviceId = trustedRecord.DeviceId,
-                AgentDeviceId = _agentDeviceId,
-                AgentPublicKey = _agentPublicKey,
-                AgentFingerprint = _agentFingerprint,
+                Approved = false,
+                ClientDeviceId = request.ClientDeviceId,
+                Reason = MirrorErrorCodes.JoinCodeInvalid,
             };
         }
 
-        var pending = new PendingPairingRecord
-        {
-            RequestId = request.RequestId,
-            AgentId = request.AgentId,
-            DeviceLabel = deviceLabel,
-            ConfirmCode = request.ConfirmCode,
-            ExpiresAt = request.ExpiresAt,
-            ClientDeviceId = request.ClientDeviceId,
-            ClientKeyAlgorithm = request.ClientKeyAlgorithm,
-            ClientPublicKey = request.ClientPublicKey,
-            ClientFingerprint = computedFingerprint!,
-            ReceivedAt = now.ToString("O"),
-        };
-
-        _trustStore.AddOrUpdatePendingPairing(_dataDirectory, pending, now);
+        var trustedRecord = _trustStore.ApproveDirect(
+            _dataDirectory,
+            request.ClientDeviceId,
+            deviceLabel,
+            request.ClientKeyAlgorithm,
+            request.ClientPublicKey,
+            computedFingerprint!,
+            now);
 
         stderrWriter.WriteLine(
-            $"[mirror:pair-request] Incoming device pairing request for '{_agentId}':");
-        stderrWriter.WriteLine(
-            $"  Confirm Code : {pending.ConfirmCode}");
-        stderrWriter.WriteLine(
-            $"  Device       : {pending.ClientDeviceId} ({pending.DeviceLabel})");
-        stderrWriter.WriteLine(
-            $"  Fingerprint  : {pending.ClientFingerprint}");
-        stderrWriter.WriteLine(
-            $"  Expires At   : {pending.ExpiresAt}");
-        stderrWriter.WriteLine(
-            $"  Approve with : dotrack mirror trust approve {pending.ConfirmCode}");
-        stderrWriter.WriteLine(
-            $"  Reject with  : dotrack mirror trust reject {pending.ConfirmCode}");
+            $"[mirror:pair_auto_approved] agentId={_agentId} deviceId={trustedRecord.DeviceId} label={trustedRecord.Label} fingerprint={trustedRecord.Fingerprint} grantId={trustedRecord.GrantId} codeId={consumeResult.CodeId} remainingUses={consumeResult.RemainingUses}");
         stderrWriter.Flush();
 
-        return null;
+        return new PairDecisionPayload
+        {
+            RequestId = request.RequestId,
+            Approved = true,
+            GrantId = trustedRecord.GrantId,
+            ClientDeviceId = trustedRecord.DeviceId,
+            AgentDeviceId = _agentDeviceId,
+            AgentPublicKey = _agentPublicKey,
+            AgentFingerprint = _agentFingerprint,
+        };
     }
 
     /// <summary>
