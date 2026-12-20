@@ -122,8 +122,8 @@ bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle
 ## 发布渠道约定
 
 - **统一触发标签**：推送标签 `dotrack-plugin-mirror-v<semver>` 触发 `.github/workflows/release-mirror-plugin.yml`（同时支持 `workflow_dispatch` 手动演练）。
-- **插件 NuGet 包（`nuget.org`）**：仅推送 `dotrack-plugin-mirror.<semver>.nupkg` 至 `nuget.org` 并留存 Actions Artifact（**绝不附加到 GitHub Releases**），用户通过 `dotrack plugin install dotrack-plugin-mirror` 安装。
-- **绿色便携包（GitHub Releases）**：基于 `leoninew/dotrack` 对应版本宿主二进制与本次插件包自动组装 6 平台（`win/linux/osx` × `x64/arm64`）便携包与 `checksums.txt`，仅将便携包与校验和发布至 GitHub Release `dotrack-plugin-mirror-v<semver>`（若 `leoninew/dotrack` 为私有仓库，需在仓库 Secret 中配置具备只读 `Contents` 权限的 `DOTRACK_REPO_TOKEN`）。
+- **插件 NuGet 包（Actions Artifact / 可选 `nuget.org`）**：始终打包并归档为 Actions Artifact，当配置了 `vars.NUGET_USER`（OIDC Trusted Publishing）或 `secrets.NUGET_API_KEY` 时自动推送至 `nuget.org`；未配置时跳过推送不阻断发布，且**绝不附加到 GitHub Releases**。
+- **绿色便携包（GitHub Releases）**：通过只读 Deploy Key（`secrets.DOTRACK_DEPLOY_KEY`）拉取 `leoninew/dotrack` 对应版本源码，并行构建 6 平台（`win/linux/osx` × `x64/arm64`）自包含绿色便携包并完成 `linux-x64` 裸机冒烟，仅将 6 个便携包与统一 `checksums.txt` 发布至 GitHub Release `dotrack-plugin-mirror-v<semver>`。
 - **Go 中继**：流水线不产出中继二进制与容器镜像发布资产；Go 中继源码仍随 `ci.yml` 执行 `go vet` / `go test -race` 并在本地按需通过 `scripts/build-relay.sh` 或 `Dockerfile` 构建。
 
 ## 文档导航
@@ -134,6 +134,7 @@ bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle
 - 极简配对、一控多多机与控制面（`mirror-multihost-and-join-token`）：[意图](docs/intent/20261220-mirror-multihost-and-join-token.md)、[计划](docs/plan/20261220-mirror-multihost-and-join-token.md)、[验收报告](docs/verification/20261220-mirror-multihost-and-join-token.md)
 - 用户级后台服务与 `dm` 快捷垫片（`mirror-service-and-shortcuts`）：[意图](docs/intent/20261220-mirror-service-and-shortcuts.md)、[计划](docs/plan/20261220-mirror-service-and-shortcuts.md)、[验收报告](docs/verification/20261220-mirror-service-and-shortcuts.md)
 - 兼容层全量清理与命令收口（`mirror-compat-cleanup`）：[意图](docs/intent/20261220-mirror-compat-cleanup.md)、[计划](docs/plan/20261220-mirror-compat-cleanup.md)、[验收报告](docs/verification/20261220-mirror-compat-cleanup.md)
+- 公网低带宽文件传输与中继心跳加固（`mirror-transfer-resilience`）：[意图](docs/intent/20261220-mirror-transfer-resilience.md)、[计划](docs/plan/20261220-mirror-transfer-resilience.md)、[验收报告](docs/verification/20261220-mirror-transfer-resilience.md)
 - 早期演进阶段：
   - 阶段 1（`mirror-mvp`）：[意图](docs/intent/20261217-mirror-mvp.md)、[计划](docs/plan/20261217-mirror-mvp.md)、[验收报告](docs/verification/20261217-mirror-mvp.md)
   - 阶段 2（`mirror-device-auth`）：[意图](docs/intent/20261217-mirror-device-auth.md)、[计划](docs/plan/20261217-mirror-device-auth.md)、[验收报告](docs/verification/20261217-mirror-device-auth.md)

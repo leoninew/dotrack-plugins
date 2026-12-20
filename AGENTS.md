@@ -29,7 +29,7 @@
   - 中继 `agents.json` Schema v2 仅存 Ed25519 公钥与指纹（不做 v1/对称 `agentSecret` 兼容），公网模式强制 TLS 或 `trusted-proxy`，仅局域网/本地测试允许显式 `--allow-insecure-http`。
 - **分渠道发布契约**：
   - 推送标签 `dotrack-plugin-mirror-v*` 触发 `release-mirror-plugin.yml`；
-  - `.nupkg` 插件包仅发布至 `nuget.org` 并留存 Actions Artifact，严禁附加到 GitHub Releases；
+  - `.nupkg` 插件包仅归档为 Actions Artifact 并在配置凭据时发布至 `nuget.org`，严禁附加到 GitHub Releases；
   - 6 平台绿色便携包（`dotrack-plugin-mirror-bundle-<ver>-<rid>.{zip,tar.gz}` + `checksums.txt`）发布至 GitHub Releases `dotrack-plugin-mirror-v*`；
   - GitHub Actions 流水线不制作 Go 中继二进制与容器镜像资产。
 - **分阶段推进**：每阶段使用独立 SpecFlow 文档推进并在验收后由用户授权提交/发布。
