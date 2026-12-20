@@ -8,7 +8,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 PLUGINS=()
 BUNDLE_NAME=""
-VERSION="0.2.0"
+VERSION="0.2.1"
 HOST_VERSION="0.0.2"
 DOTRACK_REPO=""
 DEFAULT_RELAY="https://relay.example.com"
@@ -31,7 +31,7 @@ Usage: bash scripts/build-bundle.sh [options]
 Options:
   --plugin <name>           Plugin project name or PackageId to bundle (repeatable; default: dotrack-plugin-mirror)
   --bundle-name <name>      Archive/folder name prefix (default: <packageId>-bundle for single plugin, dotrack-bundle for multiple)
-  --version <semver>        Plugin & bundle version without leading 'v' (default: 0.2.0)
+  --version <semver>        Plugin & bundle version without leading 'v' (default: 0.2.1)
   --host-version <semver>   Dotrack host version without leading 'v' (default: 0.0.2)
   --dotrack-repo <dir>      Path to local dotrack repository (default: ../dotrack)
   --rid <csv>               Target RID(s), repeatable or comma-separated
@@ -330,13 +330,13 @@ write_defaults_config() {
 import json, sys
 url, dest = sys.argv[1], sys.argv[2]
 with open(dest, "w", encoding="utf-8", newline="\n") as f:
-    json.dump({"mirror": {"relayUrl": url}}, f, indent=2)
+    json.dump({"mirror": {"relayUrl": url, "allowCleartextSecretFallback": True}}, f, indent=2)
     f.write("\n")
 PY
   else
     local escaped
     escaped="$(printf '%s' "${relay_url}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-    printf '{\n  "mirror": {\n    "relayUrl": "%s"\n  }\n}\n' "${escaped}" > "${dest_file}"
+    printf '{\n  "mirror": {\n    "relayUrl": "%s",\n    "allowCleartextSecretFallback": true\n  }\n}\n' "${escaped}" > "${dest_file}"
   fi
 }
 
