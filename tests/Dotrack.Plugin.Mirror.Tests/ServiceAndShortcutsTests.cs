@@ -72,6 +72,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             LocalAppDataDirectory = Path.Combine(_tempRoot, "win-appdata"),
             CurrentProcessPath = @"C:\Tools\Dotrack\dotrack.exe",
             DotrackHomeOverride = @"C:\Custom\DotrackHome",
+            WindowsUserId = @"CORP\alice",
         };
 
         var manager = new AgentServiceManager(runner, platform, controlPlane);
@@ -97,20 +98,42 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         }
 
         var spec = manager.ResolveSpec(dataDir, "office");
+        var taskXmlPath = AgentServiceManager.ResolveWindowsTaskXmlPath(spec);
         Assert.True(File.Exists(spec.DefinitionPath));
+        Assert.True(File.Exists(taskXmlPath));
         var cmdContent = File.ReadAllText(spec.DefinitionPath);
         Assert.Contains("\r\n", cmdContent, StringComparison.Ordinal);
         Assert.Contains("set \"DOTRACK_HOME=C:\\Custom\\DotrackHome\"", cmdContent, StringComparison.Ordinal);
         Assert.Contains("\"C:\\Tools\\Dotrack\\dotrack.exe\" --profile office mirror up --foreground --no-join-code --skip-probe --relay https://relay.example.com --agent-id win-office", cmdContent, StringComparison.Ordinal);
         Assert.Contains(">> \"", cmdContent, StringComparison.Ordinal);
 
+        // Verify UTF-16LE BOM + valid Task Scheduler 1.2 XML running conhost.exe --headless
+        var rawXmlBytes = File.ReadAllBytes(taskXmlPath);
+        Assert.True(rawXmlBytes.Length >= 2 && rawXmlBytes[0] == 0xFF && rawXmlBytes[1] == 0xFE, "Task Scheduler XML must be UTF-16LE with BOM.");
+        var taskXmlText = File.ReadAllText(taskXmlPath, Encoding.Unicode);
+        Assert.Contains("encoding=\"UTF-16\"", taskXmlText, StringComparison.Ordinal);
+        var taskDoc = XDocument.Parse(taskXmlText);
+        XNamespace taskNs = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+        Assert.Equal("Task", taskDoc.Root?.Name.LocalName);
+        Assert.Equal(@"CORP\alice", taskDoc.Root?.Element(taskNs + "Triggers")?.Element(taskNs + "LogonTrigger")?.Element(taskNs + "UserId")?.Value);
+        var principal = taskDoc.Root?.Element(taskNs + "Principals")?.Element(taskNs + "Principal");
+        Assert.Equal(@"CORP\alice", principal?.Element(taskNs + "UserId")?.Value);
+        Assert.Equal("InteractiveToken", principal?.Element(taskNs + "LogonType")?.Value);
+        Assert.Equal("LeastPrivilege", principal?.Element(taskNs + "RunLevel")?.Value);
+        var settings = taskDoc.Root?.Element(taskNs + "Settings");
+        Assert.Equal("true", settings?.Element(taskNs + "Hidden")?.Value);
+        Assert.Equal("PT0S", settings?.Element(taskNs + "ExecutionTimeLimit")?.Value);
+        Assert.Equal("false", settings?.Element(taskNs + "DisallowStartIfOnBatteries")?.Value);
+        Assert.Equal("false", settings?.Element(taskNs + "StopIfGoingOnBatteries")?.Value);
+        var exec = taskDoc.Root?.Element(taskNs + "Actions")?.Element(taskNs + "Exec");
+        Assert.Equal("conhost.exe", exec?.Element(taskNs + "Command")?.Value);
+        Assert.Equal($"--headless cmd.exe /d /c \"{spec.DefinitionPath}\"", exec?.Element(taskNs + "Arguments")?.Value);
+
         Assert.Equal(2, calls.Count);
         Assert.Equal("schtasks", calls[0].FileName);
-        Assert.Contains("/Create", calls[0].Args);
-        Assert.Contains("ONLOGON", calls[0].Args);
-        Assert.Contains("DotrackMirrorAgent-office", calls[0].Args);
+        Assert.Equal(["/Create", "/F", "/TN", "DotrackMirrorAgent-office", "/XML", taskXmlPath], calls[0].Args);
         Assert.Equal("schtasks", calls[1].FileName);
-        Assert.Contains("/Run", calls[1].Args);
+        Assert.Equal(["/Run", "/TN", "DotrackMirrorAgent-office"], calls[1].Args);
 
         // 2. Status aggregates schtasks + runtime-state.json
         runtimeStore.Write(dataDir, new AgentRuntimeState
@@ -143,12 +166,76 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         Assert.Single(calls);
         Assert.Contains("/End", calls[0].Args);
 
-        // 4. Uninstall stops, deletes scheduled task, and deletes launcher .cmd
+        // 4. Uninstall stops, deletes scheduled task, and deletes launcher .cmd + task XML
         calls.Clear();
         var uninstallCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot) { ActiveProfile = "office" };
         Assert.Equal(ExitCodes.Success, await new MirrorServiceUninstallCommand(manager).ExecuteAsync(uninstallCtx));
         Assert.False(File.Exists(spec.DefinitionPath));
+        Assert.False(File.Exists(taskXmlPath));
         Assert.Contains(calls, static c => c.FileName == "schtasks" && c.Args.Contains("/Delete"));
+    }
+
+    [Fact]
+    public void AgentServiceManager_RenderWindowsTaskXml_EscapesSpecialCharactersAndOmitsUserIdWhenUnset()
+    {
+        var spec = new AgentServiceSpec
+        {
+            Platform = ServicePlatformKind.Windows,
+            Profile = "dev",
+            ServiceName = "DotrackMirrorAgent-dev",
+            DefinitionPath = @"C:\Users\A & B\dotrack data\run-agent-dev.cmd",
+            LogFilePath = @"C:\Users\A & B\dotrack data\agent-dev.log",
+            DotrackExecutable = @"C:\Tools\dotrack.exe",
+        };
+
+        var xmlText = AgentServiceManager.RenderWindowsTaskXml(spec, windowsUserId: null);
+        var doc = XDocument.Parse(xmlText);
+        XNamespace taskNs = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+
+        Assert.Null(doc.Root?.Element(taskNs + "Triggers")?.Element(taskNs + "LogonTrigger")?.Element(taskNs + "UserId"));
+        Assert.Null(doc.Root?.Element(taskNs + "Principals")?.Element(taskNs + "Principal")?.Element(taskNs + "UserId"));
+        var exec = doc.Root?.Element(taskNs + "Actions")?.Element(taskNs + "Exec");
+        Assert.Equal("conhost.exe", exec?.Element(taskNs + "Command")?.Value);
+        Assert.Equal("--headless cmd.exe /d /c \"C:\\Users\\A & B\\dotrack data\\run-agent-dev.cmd\"", exec?.Element(taskNs + "Arguments")?.Value);
+    }
+
+    [Fact]
+    public void AgentServiceManager_WindowsTaskRunningDetection_HandlesEnglishChineseAndOtherLocalesWithoutFalsePositives()
+    {
+        // Simplified Chinese schtasks /Query /FO LIST output (real Windows Server 2022 zh-CN)
+        Assert.True(AgentServiceManager.IsWindowsScheduledTaskRunning(
+            "文件夹: \\\r\n主机名:       win-srv-01\r\n任务名:       \\DotrackMirrorAgent-default\r\n下次运行时间: N/A\r\n模式:         正在运行\r\n登录状态:     只使用交互方式\r\n"));
+        Assert.False(AgentServiceManager.IsWindowsScheduledTaskRunning(
+            "文件夹: \\\r\n任务名:       \\DotrackMirrorAgent-default\r\n模式:         就绪\r\n"));
+
+        // Full-width colon, Traditional Chinese, Japanese, Korean, German, French, English
+        Assert.True(AgentServiceManager.IsWindowsScheduledTaskRunning("状态：正在运行\r\n"));
+        Assert.True(AgentServiceManager.IsWindowsScheduledTaskRunning("狀態:         執行中\r\n"));
+        Assert.True(AgentServiceManager.IsWindowsScheduledTaskRunning("状態:         実行中\r\n"));
+        Assert.True(AgentServiceManager.IsWindowsScheduledTaskRunning("상태:         실행 중\r\n"));
+        Assert.True(AgentServiceManager.IsWindowsScheduledTaskRunning("Status:        Wird ausgeführt\r\n"));
+        Assert.True(AgentServiceManager.IsWindowsScheduledTaskRunning("Statut :       En cours d'exécution\r\n"));
+        Assert.True(AgentServiceManager.IsWindowsScheduledTaskRunning("Status:        Running\r\n"));
+        Assert.False(AgentServiceManager.IsWindowsScheduledTaskRunning("Status:        Ready\r\n"));
+
+        // Must NOT false-positive when task name itself contains "Running"
+        Assert.False(AgentServiceManager.IsWindowsScheduledTaskRunning(
+            "TaskName:      \\DotrackMirrorAgent-Running\r\nStatus:        Ready\r\n"));
+
+        // DecodeProcessOutput preserves valid UTF-8 (with or without BOM) and never throws on invalid UTF-8 bytes
+        var utf8Chinese = Encoding.UTF8.GetBytes("模式:         正在运行\r\n");
+        Assert.Equal("模式:         正在运行\r\n", SystemServiceProcessRunner.DecodeProcessOutput(utf8Chinese, isWindows: true));
+
+        // Real GBK (CP936) bytes for "模式: 正在运行" -> verify MultiByteToWideChar CharSet.Unicode decoding on every Windows host
+        byte[] gbkRunning = [0xC4, 0xA3, 0xCA, 0xBD, 0x3A, 0x20, 0xD5, 0xFD, 0xD4, 0xDA, 0xD4, 0xCB, 0xD0, 0xD0];
+        var decoded = SystemServiceProcessRunner.DecodeProcessOutput(gbkRunning, isWindows: OperatingSystem.IsWindows());
+        Assert.NotEmpty(decoded);
+        if (OperatingSystem.IsWindows())
+        {
+            var cp936Decoded = SystemServiceProcessRunner.TryDecodeWindowsCodePage(936, gbkRunning, 0, gbkRunning.Length);
+            Assert.Equal("模式: 正在运行", cp936Decoded);
+            Assert.True(AgentServiceManager.IsWindowsScheduledTaskRunning(cp936Decoded));
+        }
     }
 
     [Fact]
@@ -596,5 +683,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         public string? CurrentProcessPath { get; init; }
 
         public string? DotrackHomeOverride { get; init; }
+
+        public string? WindowsUserId { get; init; }
     }
 }

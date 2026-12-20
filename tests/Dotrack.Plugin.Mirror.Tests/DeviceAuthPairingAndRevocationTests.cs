@@ -850,6 +850,69 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         Assert.Equal(MirrorErrorCodes.DeviceRevoked, ex.ErrorCode);
     }
 
+    [Fact]
+    public async Task RelayHttpClient_UnstructuredHttp404AndGatewayErrors_MapToAccurateCodesAndIncludeEndpointUrl()
+    {
+        var healthStatusCode = 404;
+
+        await using var server = new LocalHttpMockServer(req =>
+        {
+            if (req.Method == "GET" && req.Path == "/healthz")
+            {
+                return MockHttpResponse.Text(healthStatusCode, "404 page not found\n");
+            }
+
+            return MockHttpResponse.Text(404, "not found");
+        });
+
+        using var httpClient = new HttpClient();
+        var client = new RelayHttpClient(httpClient);
+
+        // 1. /healthz 404 (e.g. deleted Traefik route) must report relay_unreachable with full URL, NOT pairing_expired
+        var health404 = await Assert.ThrowsAsync<RelayRequestException>(() => client.GetHealthAsync(server.BaseUri));
+        Assert.Equal(MirrorErrorCodes.RelayUnreachable, health404.ErrorCode);
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, health404.StatusCode);
+        Assert.Contains("/healthz", health404.Message, StringComparison.Ordinal);
+        Assert.Contains("404", health404.Message, StringComparison.Ordinal);
+
+        // 2. /healthz 503 and 502 must report relay_unreachable with URL
+        healthStatusCode = 503;
+        var health503 = await Assert.ThrowsAsync<RelayRequestException>(() => client.GetHealthAsync(server.BaseUri));
+        Assert.Equal(MirrorErrorCodes.RelayUnreachable, health503.ErrorCode);
+        Assert.Contains("/healthz", health503.Message, StringComparison.Ordinal);
+
+        healthStatusCode = 502;
+        var health502 = await Assert.ThrowsAsync<RelayRequestException>(() => client.GetHealthAsync(server.BaseUri));
+        Assert.Equal(MirrorErrorCodes.RelayUnreachable, health502.ErrorCode);
+        Assert.Contains("/healthz", health502.Message, StringComparison.Ordinal);
+
+        // 3. /v1/agents 404 maps to relay_unreachable with URL
+        var agents404 = await Assert.ThrowsAsync<RelayRequestException>(() => client.GetAgentsAsync(server.BaseUri, bearerToken: null));
+        Assert.Equal(MirrorErrorCodes.RelayUnreachable, agents404.ErrorCode);
+        Assert.Contains("/v1/agents", agents404.Message, StringComparison.Ordinal);
+
+        // 4. Endpoint-specific 404 fallback codes stay preserved
+        var pairing404 = await Assert.ThrowsAsync<RelayRequestException>(() =>
+            client.GetPairingStatusAsync(server.BaseUri, "pair_missing", "claim_secret"));
+        Assert.Equal(MirrorErrorCodes.PairingExpired, pairing404.ErrorCode);
+        Assert.Contains("/v1/pairings/pair_missing", pairing404.Message, StringComparison.Ordinal);
+
+        var agentDetail404 = await Assert.ThrowsAsync<RelayRequestException>(() =>
+            client.GetAgentAsync(server.BaseUri, "node-01", bearerToken: null));
+        Assert.Equal(MirrorErrorCodes.AgentOffline, agentDetail404.ErrorCode);
+        Assert.Contains("/v1/agents/node-01", agentDetail404.Message, StringComparison.Ordinal);
+
+        var job404 = await Assert.ThrowsAsync<RelayRequestException>(() =>
+            client.SendJobControlAsync(server.BaseUri, new JobControlHttpRequest
+            {
+                AgentId = "node-01",
+                Action = "status",
+                JobId = "job_123",
+            }));
+        Assert.Equal(MirrorErrorCodes.JobNotFound, job404.ErrorCode);
+        Assert.Contains("/v1/jobs", job404.Message, StringComparison.Ordinal);
+    }
+
     private static async Task<MirrorFrame> ReceiveFrameWithTimeoutAsync(MirrorWebSocketFrameChannel channel, int timeoutSeconds = 5)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));

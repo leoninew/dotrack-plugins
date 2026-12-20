@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using Dotrack.Plugin.Mirror.Security;
 
@@ -9,7 +10,7 @@ namespace Dotrack.Plugin.Mirror.Service;
 /// </summary>
 public enum ServicePlatformKind
 {
-    /// <summary>Windows user-level Task Scheduler (<c>schtasks /SC ONLOGON</c>).</summary>
+    /// <summary>Windows user-level Task Scheduler (<c>schtasks /Create /XML</c> + <c>conhost.exe --headless</c>).</summary>
     Windows,
 
     /// <summary>Linux user-level systemd (<c>systemctl --user</c>).</summary>
@@ -62,6 +63,12 @@ public interface IServicePlatformProvider
 
     /// <summary>Optional <c>DOTRACK_HOME</c> environment variable override, if set.</summary>
     string? DotrackHomeOverride { get; }
+
+    /// <summary>
+    /// Optional Windows account identifier (<c>DOMAIN\User</c> or <c>User</c>) used for
+    /// non-admin user-scoped <c>LogonTrigger</c> Task Scheduler XML registration.
+    /// </summary>
+    string? WindowsUserId => null;
 }
 
 /// <summary>
@@ -69,6 +76,10 @@ public interface IServicePlatformProvider
 /// </summary>
 public sealed class SystemServiceProcessRunner : IServiceProcessRunner
 {
+    private const uint WindowsCpOemcp = 1;
+    private static readonly UTF8Encoding StrictUtf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static readonly UTF8Encoding LenientUtf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
+
     /// <inheritdoc />
     public async Task<ServiceProcessResult> RunAsync(
         string fileName,
@@ -85,8 +96,6 @@ public sealed class SystemServiceProcessRunner : IServiceProcessRunner
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
         };
 
         foreach (var arg in arguments)
@@ -107,8 +116,8 @@ public sealed class SystemServiceProcessRunner : IServiceProcessRunner
             return new ServiceProcessResult(127, string.Empty, $"Executable '{fileName}' not found: {ex.Message}");
         }
 
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        var stdoutTask = ReadAllBytesAsync(process.StandardOutput.BaseStream, cancellationToken);
+        var stderrTask = ReadAllBytesAsync(process.StandardError.BaseStream, cancellationToken);
 
         try
         {
@@ -131,9 +140,94 @@ public sealed class SystemServiceProcessRunner : IServiceProcessRunner
             throw;
         }
 
-        var stdout = await stdoutTask.ConfigureAwait(false);
-        var stderr = await stderrTask.ConfigureAwait(false);
+        var stdoutBytes = await stdoutTask.ConfigureAwait(false);
+        var stderrBytes = await stderrTask.ConfigureAwait(false);
+        var isWindows = OperatingSystem.IsWindows();
+        var stdout = DecodeProcessOutput(stdoutBytes, isWindows);
+        var stderr = DecodeProcessOutput(stderrBytes, isWindows);
         return new ServiceProcessResult(process.ExitCode, stdout, stderr);
+    }
+
+    internal static string DecodeProcessOutput(byte[] bytes, bool isWindows)
+    {
+        if (bytes.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var offset = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+        var count = bytes.Length - offset;
+        if (count == 0)
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            return StrictUtf8NoBom.GetString(bytes, offset, count);
+        }
+        catch (DecoderFallbackException)
+        {
+            if (isWindows && OperatingSystem.IsWindows())
+            {
+                var oemDecoded = TryDecodeWindowsOem(bytes, offset, count);
+                if (oemDecoded is not null)
+                {
+                    return oemDecoded;
+                }
+            }
+
+            return LenientUtf8NoBom.GetString(bytes, offset, count);
+        }
+    }
+
+    private static async Task<byte[]> ReadAllBytesAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
+        return buffer.ToArray();
+    }
+
+    private static string? TryDecodeWindowsOem(byte[] bytes, int offset, int count) =>
+        TryDecodeWindowsCodePage(WindowsCpOemcp, bytes, offset, count);
+
+    internal static string? TryDecodeWindowsCodePage(uint codePage, byte[] bytes, int offset, int count)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        try
+        {
+            var slice = offset == 0 && count == bytes.Length ? bytes : bytes[offset..(offset + count)];
+            var requiredChars = NativeMethods.MultiByteToWideChar(codePage, 0, slice, slice.Length, null, 0);
+            if (requiredChars <= 0)
+            {
+                return null;
+            }
+
+            var chars = new char[requiredChars];
+            var written = NativeMethods.MultiByteToWideChar(codePage, 0, slice, slice.Length, chars, chars.Length);
+            return written > 0 ? new string(chars, 0, written) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static class NativeMethods
+    {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        internal static extern int MultiByteToWideChar(
+            uint codePage,
+            uint dwFlags,
+            byte[] lpMultiByteStr,
+            int cbMultiByte,
+            [Out] char[]? lpWideCharStr,
+            int cchWideChar);
     }
 }
 
@@ -180,6 +274,26 @@ public sealed class SystemServicePlatformProvider : IServicePlatformProvider
     /// <inheritdoc />
     public string? DotrackHomeOverride =>
         NormalizeOptional(_envProvider.GetEnvironmentVariable("DOTRACK_HOME"));
+
+    /// <inheritdoc />
+    public string? WindowsUserId => ResolveWindowsUserId();
+
+    private static string? ResolveWindowsUserId()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        var user = NormalizeOptional(Environment.UserName);
+        if (string.IsNullOrEmpty(user))
+        {
+            return null;
+        }
+
+        var domain = NormalizeOptional(Environment.UserDomainName);
+        return string.IsNullOrEmpty(domain) ? user : $"{domain}\\{user}";
+    }
 
     private static string? NormalizeOptional(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();

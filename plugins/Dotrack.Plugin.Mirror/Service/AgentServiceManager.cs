@@ -6,13 +6,28 @@ using Dotrack.Plugin.Mirror.ControlPlane;
 namespace Dotrack.Plugin.Mirror.Service;
 
 /// <summary>
-/// Non-admin user-level background service manager supporting Windows (<c>schtasks /SC ONLOGON</c> + launcher <c>.cmd</c>),
+/// Non-admin user-level background service manager supporting Windows (<c>schtasks /Create /XML</c> +
+/// <c>conhost.exe --headless</c> + launcher <c>.cmd</c>),
 /// Linux (<c>systemd --user</c>), and macOS (<c>launchd</c> LaunchAgent), integrated with
 /// <see cref="IAgentControlPlane"/> for graceful shutdown and unified runtime status.
 /// </summary>
 public sealed class AgentServiceManager
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly HashSet<string> WindowsTaskRunningStates = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Running",
+        "正在运行",
+        "執行中",
+        "実行中",
+        "실행 중",
+        "Wird ausgeführt",
+        "En cours d'exécution",
+        "En ejecución",
+        "Выполняется",
+        "Em execução",
+        "In esecuzione",
+    };
 
     private readonly IServiceProcessRunner _processRunner;
     private readonly IServicePlatformProvider _platformProvider;
@@ -132,6 +147,85 @@ public sealed class AgentServiceManager
     }
 
     /// <summary>
+    /// Resolves the sibling Windows Task Scheduler XML definition path for a Windows <see cref="AgentServiceSpec"/>.
+    /// </summary>
+    public static string ResolveWindowsTaskXmlPath(AgentServiceSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        var dir = Path.GetDirectoryName(spec.DefinitionPath) ?? string.Empty;
+        return Path.GetFullPath(Path.Combine(dir, $"task-{spec.Profile}.xml"));
+    }
+
+    /// <summary>
+    /// Renders a UTF-16 Windows Task Scheduler 1.2 XML definition that runs <see cref="AgentServiceSpec.DefinitionPath"/>
+    /// via <c>conhost.exe --headless</c> under the current user's least-privilege interactive token with no console window,
+    /// no 72-hour execution timeout, and no battery kill policy.
+    /// </summary>
+    public static string RenderWindowsTaskXml(AgentServiceSpec spec, string? windowsUserId = null)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+
+        var trimmedUserId = string.IsNullOrWhiteSpace(windowsUserId) ? null : windowsUserId.Trim();
+        var escapedProfile = XmlEscape(spec.Profile);
+        var escapedLauncherPath = XmlEscape(spec.DefinitionPath);
+
+        var sb = new StringBuilder();
+        sb.Append("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n");
+        sb.Append("<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n");
+        sb.Append("  <RegistrationInfo>\r\n");
+        sb.Append($"    <Description>Dotrack Mirror Agent ({escapedProfile})</Description>\r\n");
+        sb.Append("  </RegistrationInfo>\r\n");
+        sb.Append("  <Triggers>\r\n");
+        sb.Append("    <LogonTrigger>\r\n");
+        sb.Append("      <Enabled>true</Enabled>\r\n");
+        if (!string.IsNullOrEmpty(trimmedUserId))
+        {
+            sb.Append($"      <UserId>{XmlEscape(trimmedUserId)}</UserId>\r\n");
+        }
+
+        sb.Append("    </LogonTrigger>\r\n");
+        sb.Append("  </Triggers>\r\n");
+        sb.Append("  <Principals>\r\n");
+        sb.Append("    <Principal id=\"Author\">\r\n");
+        if (!string.IsNullOrEmpty(trimmedUserId))
+        {
+            sb.Append($"      <UserId>{XmlEscape(trimmedUserId)}</UserId>\r\n");
+        }
+
+        sb.Append("      <LogonType>InteractiveToken</LogonType>\r\n");
+        sb.Append("      <RunLevel>LeastPrivilege</RunLevel>\r\n");
+        sb.Append("    </Principal>\r\n");
+        sb.Append("  </Principals>\r\n");
+        sb.Append("  <Settings>\r\n");
+        sb.Append("    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n");
+        sb.Append("    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n");
+        sb.Append("    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n");
+        sb.Append("    <AllowHardTerminate>true</AllowHardTerminate>\r\n");
+        sb.Append("    <StartWhenAvailable>true</StartWhenAvailable>\r\n");
+        sb.Append("    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n");
+        sb.Append("    <IdleSettings>\r\n");
+        sb.Append("      <StopOnIdleEnd>false</StopOnIdleEnd>\r\n");
+        sb.Append("      <RestartOnIdle>false</RestartOnIdle>\r\n");
+        sb.Append("    </IdleSettings>\r\n");
+        sb.Append("    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n");
+        sb.Append("    <Enabled>true</Enabled>\r\n");
+        sb.Append("    <Hidden>true</Hidden>\r\n");
+        sb.Append("    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n");
+        sb.Append("    <WakeToRun>false</WakeToRun>\r\n");
+        sb.Append("    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n");
+        sb.Append("    <Priority>7</Priority>\r\n");
+        sb.Append("  </Settings>\r\n");
+        sb.Append("  <Actions Context=\"Author\">\r\n");
+        sb.Append("    <Exec>\r\n");
+        sb.Append("      <Command>conhost.exe</Command>\r\n");
+        sb.Append($"      <Arguments>--headless cmd.exe /d /c &quot;{escapedLauncherPath}&quot;</Arguments>\r\n");
+        sb.Append("    </Exec>\r\n");
+        sb.Append("  </Actions>\r\n");
+        sb.Append("</Task>\r\n");
+        return sb.ToString();
+    }
+
+    /// <summary>
     /// Installs (or updates) the user-level background service definition and optionally starts it immediately.
     /// </summary>
     public async Task<AgentServiceOperationResult> InstallAsync(
@@ -154,9 +248,13 @@ public sealed class AgentServiceManager
         {
             case ServicePlatformKind.Windows:
             {
+                var taskXmlPath = ResolveWindowsTaskXmlPath(spec);
+                var taskXml = RenderWindowsTaskXml(spec, _platformProvider.WindowsUserId);
+                WriteTextAtomic(taskXmlPath, taskXml, Encoding.Unicode);
+
                 var create = await _processRunner.RunAsync(
                     "schtasks",
-                    ["/Create", "/F", "/SC", "ONLOGON", "/TN", spec.ServiceName, "/TR", $"\"{spec.DefinitionPath}\""],
+                    ["/Create", "/F", "/TN", spec.ServiceName, "/XML", taskXmlPath],
                     cancellationToken).ConfigureAwait(false);
                 if (create.ExitCode != 0)
                 {
@@ -375,6 +473,15 @@ public sealed class AgentServiceManager
             File.Delete(spec.DefinitionPath);
         }
 
+        if (spec.Platform == ServicePlatformKind.Windows)
+        {
+            var taskXmlPath = ResolveWindowsTaskXmlPath(spec);
+            if (File.Exists(taskXmlPath))
+            {
+                File.Delete(taskXmlPath);
+            }
+        }
+
         if (spec.Platform == ServicePlatformKind.Linux)
         {
             _ = await _processRunner.RunAsync("systemctl", ["--user", "daemon-reload"], cancellationToken).ConfigureAwait(false);
@@ -421,7 +528,7 @@ public sealed class AgentServiceManager
                 }
                 else
                 {
-                    running = query.StandardOutput.Contains("Running", StringComparison.OrdinalIgnoreCase);
+                    running = IsWindowsScheduledTaskRunning(query.StandardOutput);
                     serviceState = running ? "running" : "ready";
                 }
 
@@ -532,6 +639,32 @@ public sealed class AgentServiceManager
             LineCount = resultLines.Length,
             Lines = resultLines,
         };
+    }
+
+    internal static bool IsWindowsScheduledTaskRunning(string? queryOutput)
+    {
+        if (string.IsNullOrWhiteSpace(queryOutput))
+        {
+            return false;
+        }
+
+        using var reader = new StringReader(queryOutput);
+        while (reader.ReadLine() is { } line)
+        {
+            var colonIndex = line.IndexOfAny([':', '：']);
+            if (colonIndex < 0 || colonIndex + 1 >= line.Length)
+            {
+                continue;
+            }
+
+            var value = line[(colonIndex + 1)..].Trim();
+            if (WindowsTaskRunningStates.Contains(value))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private bool TryRequestGracefulStop(string dataDirectory)
@@ -740,7 +873,10 @@ public sealed class AgentServiceManager
         return sb.ToString();
     }
 
-    private static void WriteTextAtomic(string path, string content)
+    private static void WriteTextAtomic(string path, string content) =>
+        WriteTextAtomic(path, content, Utf8NoBom);
+
+    private static void WriteTextAtomic(string path, string content, Encoding encoding)
     {
         var dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrWhiteSpace(dir))
@@ -751,7 +887,7 @@ public sealed class AgentServiceManager
         var tmpPath = path + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
         try
         {
-            File.WriteAllText(tmpPath, content, Utf8NoBom);
+            File.WriteAllText(tmpPath, content, encoding);
             File.Move(tmpPath, path, overwrite: true);
         }
         finally

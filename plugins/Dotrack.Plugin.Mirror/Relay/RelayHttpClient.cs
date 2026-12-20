@@ -119,7 +119,11 @@ public sealed class RelayHttpClient : IRelayHttpClient
 
         var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, "/healthz");
         using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
-        return await SendAndDeserializeAsync<RelayHealthResponse>(request, cancellationToken).ConfigureAwait(false);
+        return await SendAndDeserializeAsync<RelayHealthResponse>(
+            request,
+            cancellationToken,
+            notFoundFallbackCode: MirrorErrorCodes.RelayUnreachable,
+            serviceUnavailableFallbackCode: MirrorErrorCodes.RelayUnreachable).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -140,7 +144,11 @@ public sealed class RelayHttpClient : IRelayHttpClient
         using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
         ApplyRelayApiAuth(request, relativePath, bearerToken, deviceAuth);
 
-        return await SendAndDeserializeAsync<RelayAgentsResponse>(request, cancellationToken).ConfigureAwait(false);
+        return await SendAndDeserializeAsync<RelayAgentsResponse>(
+            request,
+            cancellationToken,
+            notFoundFallbackCode: MirrorErrorCodes.RelayUnreachable,
+            serviceUnavailableFallbackCode: MirrorErrorCodes.RelayUnreachable).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -245,7 +253,10 @@ public sealed class RelayHttpClient : IRelayHttpClient
         var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, $"/v1/pairings/{Uri.EscapeDataString(requestId.Trim())}");
         using var httpRequest = new HttpRequestMessage(HttpMethod.Get, endpoint);
         httpRequest.Headers.TryAddWithoutValidation(MirrorProtocolConstants.ClaimSecretHeader, claimSecret);
-        return await SendAndDeserializeAsync<PairingStatusResponse>(httpRequest, cancellationToken).ConfigureAwait(false);
+        return await SendAndDeserializeAsync<PairingStatusResponse>(
+            httpRequest,
+            cancellationToken,
+            notFoundFallbackCode: MirrorErrorCodes.PairingExpired).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -288,7 +299,8 @@ public sealed class RelayHttpClient : IRelayHttpClient
     private async Task<T> SendAndDeserializeAsync<T>(
         HttpRequestMessage request,
         CancellationToken cancellationToken,
-        string notFoundFallbackCode = MirrorErrorCodes.PairingExpired)
+        string notFoundFallbackCode = MirrorErrorCodes.RelayUnreachable,
+        string serviceUnavailableFallbackCode = MirrorErrorCodes.AgentOffline)
     {
         try
         {
@@ -303,11 +315,14 @@ public sealed class RelayHttpClient : IRelayHttpClient
                 var parsedError = TryParseError(body);
                 var errorCode = !string.IsNullOrWhiteSpace(parsedError?.Code)
                     ? parsedError.Code
-                    : MapFallbackStatusErrorCode(response.StatusCode, notFoundFallbackCode);
+                    : MapFallbackStatusErrorCode(response.StatusCode, notFoundFallbackCode, serviceUnavailableFallbackCode);
 
+                var reasonSuffix = string.IsNullOrWhiteSpace(response.ReasonPhrase)
+                    ? string.Empty
+                    : $" {response.ReasonPhrase.Trim()}";
                 var message = !string.IsNullOrWhiteSpace(parsedError?.Message)
                     ? parsedError.Message
-                    : $"Relay returned HTTP {(int)response.StatusCode} {response.ReasonPhrase}.";
+                    : $"Relay endpoint '{request.RequestUri}' returned HTTP {(int)response.StatusCode}{reasonSuffix}.";
 
                 throw new RelayRequestException(errorCode, message, response.StatusCode);
             }
@@ -354,13 +369,18 @@ public sealed class RelayHttpClient : IRelayHttpClient
         }
     }
 
-    private static string MapFallbackStatusErrorCode(HttpStatusCode statusCode, string notFoundFallbackCode) => statusCode switch
+    private static string MapFallbackStatusErrorCode(
+        HttpStatusCode statusCode,
+        string notFoundFallbackCode,
+        string serviceUnavailableFallbackCode) => statusCode switch
     {
         HttpStatusCode.Unauthorized => MirrorErrorCodes.Unauthorized,
         HttpStatusCode.Forbidden => MirrorErrorCodes.DeviceNotTrusted,
         HttpStatusCode.NotFound => notFoundFallbackCode,
         HttpStatusCode.TooManyRequests => MirrorErrorCodes.PairingRateLimited,
-        HttpStatusCode.ServiceUnavailable => MirrorErrorCodes.AgentOffline,
+        HttpStatusCode.BadGateway => MirrorErrorCodes.RelayUnreachable,
+        HttpStatusCode.ServiceUnavailable => serviceUnavailableFallbackCode,
+        HttpStatusCode.GatewayTimeout => MirrorErrorCodes.RelayUnreachable,
         HttpStatusCode.BadRequest => MirrorErrorCodes.InvalidRequest,
         _ => MirrorErrorCodes.InternalError,
     };
