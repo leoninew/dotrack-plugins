@@ -8,7 +8,7 @@
 
 ```text
 dotrack-plugins/
-├── .github/workflows/                      # CI 与分渠道发布流水线（.nupkg 仅推 nuget.org，中继二进制仅发 GitHub Release）
+├── .github/workflows/                      # CI 与分渠道发布流水线（.nupkg 仅推 nuget.org，绿色便携包发布至 GitHub Releases）
 ├── docs/
 │   ├── guides/mirror-usage.md              # 完整使用、双渠道部署、一控多、后台服务、快捷垫片、安全与运维指南
 │   └── intent|plan|task|verification/      # 分阶段 SpecFlow 文档与验收记录
@@ -121,9 +121,10 @@ bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle
 
 ## 发布渠道约定
 
-- **插件 NuGet 包（`nuget.org`）**：推送标签 `dotrack-plugin-mirror-v<semver>` 触发 `.github/workflows/release-mirror-plugin.yml`，仅推送 `dotrack-plugin-mirror.<semver>.nupkg` 至 `nuget.org`（不附加到 GitHub Releases），用户通过 `dotrack plugin install dotrack-plugin-mirror` 安装。
-- **中继多平台二进制（GitHub Releases）**：推送标签 `dotrack-plugin-mirror-relay-v<semver>` 触发 `.github/workflows/release-mirror-relay.yml`，仅上传 5 平台 `dotrack-plugin-mirror-relay` 可执行文件与 `checksums.txt` 至 GitHub Release。
-- **绿色便携包**：当前通过 `scripts/build-bundle.sh` 本地按需打包生成 `.zip` / `.tar.gz` 与 `checksums.txt`（未自动接入发布流水线或 OBS）。
+- **统一触发标签**：推送标签 `dotrack-plugin-mirror-v<semver>` 触发 `.github/workflows/release-mirror-plugin.yml`（同时支持 `workflow_dispatch` 手动演练）。
+- **插件 NuGet 包（`nuget.org`）**：仅推送 `dotrack-plugin-mirror.<semver>.nupkg` 至 `nuget.org` 并留存 Actions Artifact（**绝不附加到 GitHub Releases**），用户通过 `dotrack plugin install dotrack-plugin-mirror` 安装。
+- **绿色便携包（GitHub Releases）**：基于 `leoninew/dotrack` 对应版本宿主二进制与本次插件包自动组装 6 平台（`win/linux/osx` × `x64/arm64`）便携包与 `checksums.txt`，仅将便携包与校验和发布至 GitHub Release `dotrack-plugin-mirror-v<semver>`（若 `leoninew/dotrack` 为私有仓库，需在仓库 Secret 中配置具备只读 `Contents` 权限的 `DOTRACK_REPO_TOKEN`）。
+- **Go 中继**：流水线不产出中继二进制与容器镜像发布资产；Go 中继源码仍随 `ci.yml` 执行 `go vet` / `go test -race` 并在本地按需通过 `scripts/build-relay.sh` 或 `Dockerfile` 构建。
 
 ## 文档导航
 

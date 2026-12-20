@@ -5,7 +5,7 @@
 `dotrack-plugins` 是基于 `Dotrack` 平台底座（`v0.0.2+` / `HostApiVersion 0.2`，双 LTS：`net8.0` 与 `net10.0`）的官方多插件仓库，首批承载「命令行镜像（`mirror`）」插件（NuGet 包标识 `dotrack-plugin-mirror`）及其配套的轻量 Go 多平台中继服务（`dotrack-plugin-mirror-relay`），并保持平级可扩展目录结构，支持在同一仓库持续新增更多 Dotrack 官方插件。
 
 目录结构（保持原目录不移动）：
-- `.github/workflows/`：CI 与分渠道发布工作流（插件 `.nupkg` 仅推 `nuget.org`，原生中继二进制仅发 GitHub Releases `dotrack-plugin-mirror-relay-v*`）
+- `.github/workflows/`：CI 与分渠道发布工作流（插件 `.nupkg` 仅推 `nuget.org`，6 平台绿色便携包发 GitHub Releases `dotrack-plugin-mirror-v*`；不制作中继二进制与容器镜像发布流水线）
 - `docs/`：分阶段 SpecFlow 文档（`intent/`、`plan/`、`task/`、`verification/`）与使用运维指南
 - `protocol/mirror-v1/`：跨语言二进制帧协议规范与 JSON/二进制契约测试夹具（Go 中继与 .NET 插件共用）
 - `relays/dotrack-plugin-mirror-relay/`：独立 Go module 中继服务（`github.com/leoninew/dotrack-plugins/relays/dotrack-plugin-mirror-relay`，多平台单二进制 + 多架构 Dockerfile，借鉴 `conflua/gate` 复用隧道架构）
@@ -28,8 +28,10 @@
   - 控制帧（`streamId == 0`：心跳、鉴权、取消、配对、撤销、任务控制）严格抢占数据帧，带单流滑动窗口背压防 OOM，单调 `generation` 替换旧连接；
   - 中继 `agents.json` Schema v2 仅存 Ed25519 公钥与指纹（不做 v1/对称 `agentSecret` 兼容），公网模式强制 TLS 或 `trusted-proxy`，仅局域网/本地测试允许显式 `--allow-insecure-http`。
 - **分渠道发布契约**：
-  - `.nupkg` 插件包仅发布至 `nuget.org`（Tag `dotrack-plugin-mirror-v*`），严禁附加到 GitHub Releases；
-  - 原生伴生二进制（5 平台 `dotrack-plugin-mirror-relay` + `checksums.txt`）仅发布至 GitHub Releases（Tag `dotrack-plugin-mirror-relay-v*`）。
+  - 推送标签 `dotrack-plugin-mirror-v*` 触发 `release-mirror-plugin.yml`；
+  - `.nupkg` 插件包仅发布至 `nuget.org` 并留存 Actions Artifact，严禁附加到 GitHub Releases；
+  - 6 平台绿色便携包（`dotrack-plugin-mirror-bundle-<ver>-<rid>.{zip,tar.gz}` + `checksums.txt`）发布至 GitHub Releases `dotrack-plugin-mirror-v*`；
+  - GitHub Actions 流水线不制作 Go 中继二进制与容器镜像资产。
 - **分阶段推进**：每阶段使用独立 SpecFlow 文档推进并在验收后由用户授权提交/发布。
 
 ## 本地联调说明（`Dotrack 0.0.2` 未发布至 NuGet.org 前）

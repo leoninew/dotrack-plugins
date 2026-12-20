@@ -11,6 +11,8 @@ BUNDLE_NAME=""
 VERSION="0.2.1"
 HOST_VERSION="0.0.2"
 DOTRACK_REPO=""
+HOST_DIST=""
+PACKAGES_DIR=""
 DEFAULT_RELAY="https://relay.example.com"
 OUTPUT_DIR="${REPO_ROOT}/artifacts/bundle-dist"
 SKIP_TESTS="false"
@@ -18,6 +20,7 @@ RIDS=()
 
 DEFAULT_RIDS=(
   "win-x64"
+  "win-arm64"
   "linux-x64"
   "linux-arm64"
   "osx-arm64"
@@ -33,10 +36,14 @@ Options:
   --bundle-name <name>      Archive/folder name prefix (default: <packageId>-bundle for single plugin, dotrack-bundle for multiple)
   --version <semver>        Plugin & bundle version without leading 'v' (default: 0.2.1)
   --host-version <semver>   Dotrack host version without leading 'v' (default: 0.0.2)
-  --dotrack-repo <dir>      Path to local dotrack repository (default: ../dotrack)
+  --dotrack-repo <dir>      Path to local dotrack repository (default: ../dotrack; unused when --host-dist is set)
+  --host-dist <dir>         Directory containing prebuilt dotrack-<host-version>-<rid>.{zip,tar.gz} host archives
+                            (skips building Dotrack host from --dotrack-repo; verifies checksums.txt if present)
+  --packages-dir <dir>      Directory containing pre-packed <packageId>.<version>.nupkg plugin package(s)
+                            (skips running scripts/pack-plugins.sh)
   --rid <csv>               Target RID(s), repeatable or comma-separated
                             Supported: win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64, osx-x64
-                            Default: win-x64,linux-x64,linux-arm64,osx-arm64,osx-x64
+                            Default: win-x64,win-arm64,linux-x64,linux-arm64,osx-arm64,osx-x64
   --default-relay <url>     Default mirror relay URL for defaults/config.json
                             (default: https://relay.example.com; pass "" to skip writing defaults/config.json)
   --output <dir>            Output directory for bundle archives and checksums.txt (default: ./artifacts/bundle-dist)
@@ -70,6 +77,16 @@ while [[ $# -gt 0 ]]; do
     --dotrack-repo)
       [[ $# -ge 2 ]] || { echo "Error: --dotrack-repo requires a value." >&2; exit 2; }
       DOTRACK_REPO="$2"
+      shift 2
+      ;;
+    --host-dist)
+      [[ $# -ge 2 ]] || { echo "Error: --host-dist requires a value." >&2; exit 2; }
+      HOST_DIST="$2"
+      shift 2
+      ;;
+    --packages-dir)
+      [[ $# -ge 2 ]] || { echo "Error: --packages-dir requires a value." >&2; exit 2; }
+      PACKAGES_DIR="$2"
       shift 2
       ;;
     --rid)
@@ -129,18 +146,35 @@ if [[ "${#RIDS[@]}" -eq 0 ]]; then
   RIDS=("${DEFAULT_RIDS[@]}")
 fi
 
-if [[ -z "${DOTRACK_REPO}" ]]; then
-  DOTRACK_REPO="${REPO_ROOT}/../dotrack"
+HOST_PUBLISH_SCRIPT=""
+if [[ -n "${HOST_DIST}" ]]; then
+  if [[ ! -d "${HOST_DIST}" ]]; then
+    echo "Error: prebuilt host archive directory not found: ${HOST_DIST}" >&2
+    exit 1
+  fi
+  HOST_DIST="$(cd "${HOST_DIST}" && pwd)"
+else
+  if [[ -z "${DOTRACK_REPO}" ]]; then
+    DOTRACK_REPO="${REPO_ROOT}/../dotrack"
+  fi
+  if [[ ! -d "${DOTRACK_REPO}" ]]; then
+    echo "Error: dotrack repository directory not found: ${DOTRACK_REPO}" >&2
+    exit 1
+  fi
+  DOTRACK_REPO="$(cd "${DOTRACK_REPO}" && pwd)"
+  HOST_PUBLISH_SCRIPT="${DOTRACK_REPO}/scripts/publish-host-binaries.sh"
+  if [[ ! -f "${HOST_PUBLISH_SCRIPT}" ]]; then
+    echo "Error: host publish script not found: ${HOST_PUBLISH_SCRIPT}" >&2
+    exit 1
+  fi
 fi
-if [[ ! -d "${DOTRACK_REPO}" ]]; then
-  echo "Error: dotrack repository directory not found: ${DOTRACK_REPO}" >&2
-  exit 1
-fi
-DOTRACK_REPO="$(cd "${DOTRACK_REPO}" && pwd)"
-HOST_PUBLISH_SCRIPT="${DOTRACK_REPO}/scripts/publish-host-binaries.sh"
-if [[ ! -f "${HOST_PUBLISH_SCRIPT}" ]]; then
-  echo "Error: host publish script not found: ${HOST_PUBLISH_SCRIPT}" >&2
-  exit 1
+
+if [[ -n "${PACKAGES_DIR}" ]]; then
+  if [[ ! -d "${PACKAGES_DIR}" ]]; then
+    echo "Error: pre-packed plugin packages directory not found: ${PACKAGES_DIR}" >&2
+    exit 1
+  fi
+  PACKAGES_DIR="$(cd "${PACKAGES_DIR}" && pwd)"
 fi
 
 is_supported_rid() {
@@ -406,20 +440,25 @@ else
   echo "    Relay:   (skipped)"
 fi
 
-# 1. Pack selected plugins via scripts/pack-plugins.sh.
-PACK_ARGS=(
-  "--version" "${VERSION}"
-  "--output" "${PKG_OUT_DIR}"
-)
-for pkg_id in "${SELECTED_PKG_IDS[@]}"; do
-  PACK_ARGS+=("--plugin" "${pkg_id}")
-done
-if [[ "${SKIP_TESTS}" == "true" ]]; then
-  PACK_ARGS+=("--skip-tests")
-fi
+# 1. Pack selected plugins via scripts/pack-plugins.sh (or reuse pre-packed --packages-dir).
+if [[ -n "${PACKAGES_DIR}" ]]; then
+  PKG_OUT_DIR="${PACKAGES_DIR}"
+  echo "==> Step 1/4: Reusing pre-packed plugin package(s) from ${PKG_OUT_DIR}..."
+else
+  PACK_ARGS=(
+    "--version" "${VERSION}"
+    "--output" "${PKG_OUT_DIR}"
+  )
+  for pkg_id in "${SELECTED_PKG_IDS[@]}"; do
+    PACK_ARGS+=("--plugin" "${pkg_id}")
+  done
+  if [[ "${SKIP_TESTS}" == "true" ]]; then
+    PACK_ARGS+=("--skip-tests")
+  fi
 
-echo "==> Step 1/4: Packing plugin NuGet package(s)..."
-bash "${REPO_ROOT}/scripts/pack-plugins.sh" "${PACK_ARGS[@]}"
+  echo "==> Step 1/4: Packing plugin NuGet package(s)..."
+  bash "${REPO_ROOT}/scripts/pack-plugins.sh" "${PACK_ARGS[@]}"
+fi
 
 # 2. Unpack .nupkg payload (dotrack-plugin.json + full dotrack/ directory) without NuGet metadata.
 echo "==> Step 2/4: Extracting bundled plugin payload(s)..."
@@ -461,21 +500,57 @@ for pkg_id in "${SELECTED_PKG_IDS[@]}"; do
   echo "  -> staged bundled-plugins/${pkg_id}/ (dotrack-plugin.json + complete dotrack/)"
 done
 
-# 3. Publish self-contained single-file Dotrack host binaries for all requested RIDs.
-RID_CSV=""
-for rid in "${VALID_RIDS[@]}"; do
-  if [[ -n "${RID_CSV}" ]]; then
-    RID_CSV="${RID_CSV},${rid}"
-  else
-    RID_CSV="${rid}"
-  fi
-done
+# 3. Publish self-contained single-file Dotrack host binaries (or reuse prebuilt --host-dist).
+if [[ -n "${HOST_DIST}" ]]; then
+  HOST_OUT_DIR="${HOST_DIST}"
+  echo "==> Step 3/4: Verifying prebuilt Dotrack host v${HOST_VERSION} archives in ${HOST_OUT_DIR}..."
+  for rid in "${VALID_RIDS[@]}"; do
+    if [[ "${rid}" == win-* ]]; then
+      expected_archive="dotrack-${HOST_VERSION}-${rid}.zip"
+    else
+      expected_archive="dotrack-${HOST_VERSION}-${rid}.tar.gz"
+    fi
+    if [[ ! -f "${HOST_OUT_DIR}/${expected_archive}" ]]; then
+      echo "Error: missing prebuilt host archive '${expected_archive}' in ${HOST_OUT_DIR}." >&2
+      ls -la "${HOST_OUT_DIR}" >&2
+      exit 1
+    fi
+    if [[ -f "${HOST_OUT_DIR}/checksums.txt" ]]; then
+      expected_hash="$(awk -v target="${expected_archive}" '{
+        f = $2
+        sub(/^\*/, "", f)
+        if (f == target) {
+          print tolower($1)
+          exit
+        }
+      }' "${HOST_OUT_DIR}/checksums.txt")"
+      if [[ -z "${expected_hash}" ]]; then
+        echo "Error: checksum entry for '${expected_archive}' not found in ${HOST_OUT_DIR}/checksums.txt." >&2
+        exit 1
+      fi
+      actual_hash="$(cd "${HOST_OUT_DIR}" && hash_file "${expected_archive}" | awk '{print tolower($1)}')"
+      if [[ "${actual_hash}" != "${expected_hash}" ]]; then
+        echo "Error: SHA-256 mismatch for '${expected_archive}': expected ${expected_hash}, got ${actual_hash}." >&2
+        exit 1
+      fi
+    fi
+  done
+else
+  RID_CSV=""
+  for rid in "${VALID_RIDS[@]}"; do
+    if [[ -n "${RID_CSV}" ]]; then
+      RID_CSV="${RID_CSV},${rid}"
+    else
+      RID_CSV="${rid}"
+    fi
+  done
 
-echo "==> Step 3/4: Publishing Dotrack host v${HOST_VERSION} for RID(s): ${RID_CSV}..."
-bash "${HOST_PUBLISH_SCRIPT}" \
-  --version "${HOST_VERSION}" \
-  --output "${HOST_OUT_DIR}" \
-  --rid "${RID_CSV}"
+  echo "==> Step 3/4: Publishing Dotrack host v${HOST_VERSION} for RID(s): ${RID_CSV}..."
+  bash "${HOST_PUBLISH_SCRIPT}" \
+    --version "${HOST_VERSION}" \
+    --output "${HOST_OUT_DIR}" \
+    --rid "${RID_CSV}"
+fi
 
 # 4. Assemble flat portable bundle archives per RID and generate checksums.txt.
 echo "==> Step 4/4: Assembling portable bundle archives..."
