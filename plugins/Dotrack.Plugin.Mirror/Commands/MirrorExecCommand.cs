@@ -15,6 +15,7 @@ namespace Dotrack.Plugin.Mirror.Commands;
 /// </summary>
 [Command(
     "exec",
+    Aliases = ["x"],
     Description = "Execute a command on a remote mirror agent (pass command after '--').",
     AllowUnmatchedTokens = true)]
 public sealed class MirrorExecCommand : CommandBase<MirrorRootCommand>

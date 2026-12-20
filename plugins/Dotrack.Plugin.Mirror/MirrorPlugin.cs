@@ -12,6 +12,8 @@ using Dotrack.Plugin.Mirror.Policy;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Relay;
 using Dotrack.Plugin.Mirror.Security;
+using Dotrack.Plugin.Mirror.Service;
+using Dotrack.Plugin.Mirror.Shortcuts;
 using Dotrack.Plugin.Mirror.Transfer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -53,6 +55,11 @@ public sealed class MirrorPlugin : IDotrackPlugin
         builder.Services.TryAddSingleton<AgentControlCommandStore>();
         builder.Services.TryAddSingleton<IAgentControlPlane, AgentControlPlane>();
         builder.Services.TryAddSingleton<IClientControlPlane, ClientControlPlane>();
+        builder.Services.TryAddSingleton<IServiceProcessRunner, SystemServiceProcessRunner>();
+        builder.Services.TryAddSingleton<IServicePlatformProvider>(static sp =>
+            new SystemServicePlatformProvider(sp.GetRequiredService<IEnvironmentVariableProvider>()));
+        builder.Services.TryAddSingleton<AgentServiceManager>();
+        builder.Services.TryAddSingleton<MirrorShortcutManager>();
         builder.Services.TryAddSingleton<MirrorAgentRunner>(static sp =>
             new MirrorAgentRunner(
                 sp.GetRequiredService<IMirrorWebSocketConnector>(),
@@ -80,6 +87,19 @@ public sealed class MirrorPlugin : IDotrackPlugin
         builder.AddCommand<MirrorUseCommand>();
         builder.AddCommand<MirrorStatusCommand>();
         builder.AddCommand<MirrorDisconnectCommand>();
+
+        builder.AddCommand<MirrorServiceCommand>();
+        builder.AddCommand<MirrorServiceInstallCommand>();
+        builder.AddCommand<MirrorServiceUninstallCommand>();
+        builder.AddCommand<MirrorServiceStartCommand>();
+        builder.AddCommand<MirrorServiceStopCommand>();
+        builder.AddCommand<MirrorServiceStatusCommand>();
+        builder.AddCommand<MirrorServiceLogsCommand>();
+
+        builder.AddCommand<MirrorShortcutCommand>();
+        builder.AddCommand<MirrorShortcutInstallCommand>();
+        builder.AddCommand<MirrorShortcutUninstallCommand>();
+        builder.AddCommand<MirrorShortcutStatusCommand>();
 
         builder.AddCommand<MirrorSetupCommand>();
         builder.AddCommand<MirrorSetupAgentCommand>();
@@ -150,9 +170,9 @@ public sealed class MirrorPlugin : IDotrackPlugin
 }
 
 /// <summary>
-/// Top-level command group for CLI mirroring (<c>dotrack mirror</c>).
+/// Top-level command group for CLI mirroring (<c>dotrack mirror</c> / <c>dotrack m</c>).
 /// </summary>
-[Command("mirror", Description = "Mirror and execute CLI commands across NAT/firewalls via mirror-relay.")]
+[Command("mirror", Aliases = ["m"], Description = "Mirror and execute CLI commands across NAT/firewalls via mirror-relay.")]
 public sealed class MirrorRootCommand : CommandBase
 {
 }

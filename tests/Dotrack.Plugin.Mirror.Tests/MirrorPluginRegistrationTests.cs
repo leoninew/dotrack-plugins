@@ -13,6 +13,8 @@ using Dotrack.Plugin.Mirror.Policy;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Relay;
 using Dotrack.Plugin.Mirror.Security;
+using Dotrack.Plugin.Mirror.Service;
+using Dotrack.Plugin.Mirror.Shortcuts;
 using Dotrack.Plugin.Mirror.Tests.TestHelpers;
 using Dotrack.Plugin.Mirror.Transfer;
 using Microsoft.Extensions.Configuration;
@@ -44,6 +46,17 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Contains(typeof(MirrorUseCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorStatusCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorDisconnectCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorServiceCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorServiceInstallCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorServiceUninstallCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorServiceStartCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorServiceStopCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorServiceStatusCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorServiceLogsCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorShortcutCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorShortcutInstallCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorShortcutUninstallCommand), builder.RegisteredCommands);
+        Assert.Contains(typeof(MirrorShortcutStatusCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorSetupCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorSetupAgentCommand), builder.RegisteredCommands);
         Assert.Contains(typeof(MirrorSetupClientCommand), builder.RegisteredCommands);
@@ -110,6 +123,20 @@ public sealed class MirrorPluginRegistrationTests
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(AgentControlCommandStore));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(IAgentControlPlane));
         Assert.Contains(builder.Services, static s => s.ServiceType == typeof(IClientControlPlane));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(IServiceProcessRunner));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(IServicePlatformProvider));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(AgentServiceManager));
+        Assert.Contains(builder.Services, static s => s.ServiceType == typeof(MirrorShortcutManager));
+
+        var rootAttr = typeof(MirrorRootCommand).GetCustomAttribute<CommandAttribute>();
+        Assert.NotNull(rootAttr);
+        Assert.Equal("mirror", rootAttr.Name);
+        Assert.Contains("m", rootAttr.Aliases);
+
+        var execAttr = typeof(MirrorExecCommand).GetCustomAttribute<CommandAttribute>();
+        Assert.NotNull(execAttr);
+        Assert.Equal("exec", execAttr.Name);
+        Assert.Contains("x", execAttr.Aliases);
 
         var setupAttr = typeof(MirrorSetupCommand).GetCustomAttribute<CommandAttribute>();
         Assert.NotNull(setupAttr);

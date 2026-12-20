@@ -1,32 +1,195 @@
 # Dotrack Mirror 使用与运维指南
 
-本指南涵盖 **`dotrack-plugin-mirror`**（工程 `Dotrack.Plugin.Mirror`，顶层命令 `dotrack mirror`）与轻量 Go 中继 `dotrack-plugin-mirror-relay` 的本地快速上手、统一双端 Ed25519 设备身份（阶段 4）、零信任设备配对与撤销、策略白名单与能力发现、本地命令映射/垫片、防中继 MITM 的端到端加密（E2EE）、后台异步任务、生产部署、凭据管理、`mirror exec` 用法细节以及构建测试流程。
+本指南涵盖 **`dotrack-plugin-mirror`**（工程 `Dotrack.Plugin.Mirror`，顶层命令 `dotrack mirror`，短别名 `dotrack m`）与轻量 Go 中继 `dotrack-plugin-mirror-relay` 的双渠道安装（绿色便携包与 NuGet）、三步极简配对（`up`/`join`）、一控多多机管理（`hosts`/`use`/`cp <alias>:`）、用户级后台常驻托管（`service`）、`dm` 快捷垫片（`shortcut`）、UI-Ready 控制面观测与双向断开（`status`/`disconnect`/`--events-json`/`runtime-state.json`）、统一双端 Ed25519 设备身份、零信任设备配对与撤销、策略白名单与能力发现、防中继 MITM 的端到端加密（E2EE）、后台异步任务、生产部署以及构建测试流程。
 
-## 1. 一行安装与前置条件
+## 1. 双渠道安装与极简三步上手
 
-### 1.1 一行安装 `dotrack` 与 `dotrack-plugin-mirror`（免装 `.NET SDK` / `dotnet tool`）
+### 1.1 双渠道安装
 
-`leoninew/dotrack` 通过 GitHub Releases 分发 6 平台自包含单文件 `dotrack` 二进制，内置完整运行时与 `NuGet.Protocol` 客户端，空白机器只需两条命令即可就绪：
+#### 渠道 A：绿色便携包（开箱即用，推荐快速落地）
+
+通过 `scripts/build-bundle.sh` 构建的便携包（`.zip` / `.tar.gz`）内置自包含单文件 `dotrack`（Linux 构建开启 `-p:InvariantGlobalization=true`，无 `.NET SDK`、无 `libicu` 也可直接运行）、`defaults/config.json`（只读 `BundledDefault` 默认配置层，默认中继 `https://relay.example.com`）与 `bundled-plugins/dotrack-plugin-mirror/`（扁平单版本只读 `[bundled]` 插件，永不写入 `<DataDir>/plugins.json`）。
 
 ```bash
-# Linux / macOS 一行安装 dotrack（强制校验 checksums.txt SHA-256；可追加 --with dotrack-plugin-mirror 一步装完）
+# 从源码打包便携包（支持 --plugin 可重复、--bundle-name、--default-relay、--rid、--output）
+bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle-dist
+
+# 校验并解压后直接运行（无需运行 plugin install）
+sha256sum -c ./artifacts/bundle-dist/checksums.txt
+tar -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-0.1.0-linux-x64.tar.gz
+./dotrack-plugin-mirror-bundle-0.1.0-linux-x64/dotrack plugin list
+# 输出中内置插件标记为 [bundled]（JSON 中为 "installKind": "bundled"）
+
+# 进阶：通过 NuGet 安装新版插件会自动覆盖内置版，卸载用户版后自动回退内置版
+./dotrack-plugin-mirror-bundle-0.1.0-linux-x64/dotrack plugin install dotrack-plugin-mirror
+./dotrack-plugin-mirror-bundle-0.1.0-linux-x64/dotrack plugin uninstall dotrack-plugin-mirror
+# 注意：仅以内置形式存在时，plugin uninstall/enable/disable/unlink 会保护只读目录并拒绝执行（exit 1）
+```
+
+> Windows 可解压 `dotrack-plugin-mirror-bundle-<ver>-win-x64.zip` 后直接调用 `./dotrack.exe`（路径支持正斜线）。
+
+#### 渠道 B：NuGet 插件生态（推荐多插件 / 开发者 / 进阶用户）
+
+`leoninew/dotrack` 通过 GitHub Releases 分发 6 平台自包含单文件 `dotrack` 二进制，内置完整运行时与 `NuGet.Protocol` 客户端：
+
+```bash
+# Linux / macOS 一行安装 dotrack（强制校验 checksums.txt SHA-256；
+# 同版本自动跳过下载，加 --force 强制重下；可追加 --with dotrack-plugin-mirror 一步装完且跳过已就绪插件）
 curl -fsSL https://raw.githubusercontent.com/leoninew/dotrack/main/scripts/install.sh | sh
 
-# Windows PowerShell 一行安装：
+# Windows PowerShell 一行安装（支持 -Force 与 -With dotrack-plugin-mirror）：
 # irm https://raw.githubusercontent.com/leoninew/dotrack/main/scripts/install.ps1 | iex
 
-# 一行安装 mirror 插件（从 nuget.org 拉取并隔离加载）
+# 从 nuget.org 安装并隔离加载 mirror 插件
 dotrack plugin install dotrack-plugin-mirror
 ```
 
 也可以直接使用仓库提供的一键引导脚本 `scripts/dotrack-plugin-mirror-{agent,client}.{bat,sh}` 自动完成安装、配置与接入。
 
-### 1.2 一行配置被控机与控制机（`dotrack mirror setup` / `init`）
+### 1.2 三步极简配对（`up` → `join` → `exec` / `cp`）
 
-`dotrack mirror setup`（别名 `init`）会将非机密默认项原子写入插件级多 Profile 设置 `<DataDir>/mirror/profiles/<profile>.json`（绝不写入任何密钥/令牌，且优先级严格低于显式 CLI 选项与 `dotrack config set`）：
+#### 第 1 步（被控机 A）：`dotrack mirror up`
+
+`mirror up` 自动完成 Ed25519 身份初始化、持久化 active Profile（`<DataDir>/mirror/profiles/<profile>.json`）、探测中继 `/healthz`（可 `--skip-probe`）、签发默认 **15 分钟**（`--join-code-ttl` `30`–`3600`，`--join-code-uses` `1`–`20`，传 `--no-join-code` 跳过）的自包含 `dmj1_...` 接入令牌（内含中继地址、`agentId`、一次性接入码与可选指纹 `f` 钉扎），并打印控制机一键复制命令：
 
 ```bash
-# 被控机（环境 A）：一行写入中继、目录、标签、强制 E2EE，初始化 Ed25519 身份、默认签发 5 分钟一次性接入码并立即上线
+# 前台运行（默认；控制台支持按行输入 i+Enter 热签发新令牌、s+Enter 查看状态、q+Enter 优雅停止）
+dotrack mirror up -r https://relay.example.com --workdir /workspace
+
+# 后台常驻运行（-d / --background）：安装并启动用户级后台服务、签发 dmj1_... 后立即返回释放终端
+dotrack mirror up -r https://relay.example.com --background
+
+# 智能复用：本机同一 agentId 已在运行时再次执行 `up`，会复用现有隧道（alreadyRunning: true）并仅签发新令牌
+dotrack mirror up --output json
+
+# 面向 GUI / 上层编排：向 stderr 输出 schemaVersion: 1 的 NDJSON 生命周期事件流
+dotrack mirror up -r https://relay.example.com --events-json
+```
+
+常用策略与身份选项与 `mirror agent` 对齐：`-a|--agent-id`、`--label`、`--auth-mode auto|device|token`、`--tag`、`--expose`、`--require-e2ee`、`--policy-file`、`--allow`、`--deny`、`--allow-cwd`、`--no-shell`、`--allow-env`、`--allow-cleartext-fallback`、`--timeout`。
+
+#### 第 2 步（控制机 B）：`dotrack mirror join <dmj1_...> --as <alias>`
+
+```bash
+# 粘贴令牌并指定本地唯一别名（一步完成指纹钉扎校验、零审批配对、默认开启 E2EE 与端到端 PING）
+dotrack mirror join dmj1_... --as win
+
+# 也支持从标准输入读取（-）或环境变量 DOTRACK_MIRROR_JOIN_TOKEN 传入（避免令牌出现在 shell 历史或进程列表）
+printf '%s\n' "$TOKEN" | dotrack mirror join - --as linux --tag prod
+```
+
+- 令牌带指纹 `f` 时，若配对返回的 Agent 公钥指纹不匹配，强制 fail-closed 返回 `[mirror:agent_identity_mismatch]`（退出码 `255`）且不写入 `paired-targets.json`；
+- 常用选项：`--as <alias>`、`--tag <tag>`、`--label <label>`、`--no-default`（不切换默认目标）、`--no-e2ee`、`--force-pair`、`--skip-probe`、`--allow-cleartext-fallback`、`--timeout`、`--output json`。
+
+#### 第 3 步（控制机 B）：执行命令与传文件
+
+```bash
+# 使用默认目标执行命令与传文件
+dotrack mirror exec -- whoami
+dotrack mirror cp ./file.txt win:file.txt
+
+# 短别名（mirror -> m，exec -> x）
+dotrack m x -- hostname
+```
+
+### 1.3 一控多多机管理与跨中继自动路由
+
+每台通过 `join` 或 `pair` 接入的主机都会将其 `agentId`、中继地址 `relayUrl`、钉扎公钥与可选本地别名/标签持久化在 `<DataDir>/mirror/paired-targets.json` 中，支持**单个控制机同时跨多个不同中继管理多台主机**：
+
+```bash
+# 查看已配对主机清单（hosts 支持别名 ls；带 * 为默认目标；--probe 并发端到端 PING 探测在线态与 RTT）
+dotrack mirror hosts
+dotrack mirror ls --probe --tag prod --output json
+
+# 切换 active Profile 的默认目标与对应中继
+dotrack mirror use win
+
+# 重命名或移除本地主机（remove 支持别名 rm，会自动清理缓存的 device-grant-token 与匹配的默认目标）
+dotrack mirror hosts rename win win-prod
+dotrack mirror hosts remove linux
+
+# 临时指定其他主机（自动路由至该主机所属中继）
+dotrack mirror exec -t win-prod -- hostname
+dotrack mirror cp -R -z ./dist win-prod:/workspace/dist
+```
+
+**非机密配置解析优先级（高 → 低）**：
+1. 显式 CLI 选项（如 `-r`、`-t`）
+2. 环境变量（`DOTRACK_MIRROR__*`，如 `DOTRACK_MIRROR__RELAYURL`）
+3. 已配对目标主机记录（`<DataDir>/mirror/paired-targets.json`，`-t <alias>` 或默认目标的 `relayUrl` 自动生效）
+4. 插件级 Profile 设置（`<DataDir>/mirror/profiles/<profile>.json`）
+5. 宿主 `IConfiguration`（含绿色便携包 `defaults/config.json` 的 `BundledDefault` 层与用户 `config.json`）
+6. 内置默认值
+
+### 1.4 用户级后台服务托管（`mirror service`，免管理员/免 `sudo`）
+
+`dotrack mirror service` 自动按当前平台生成用户级开机自启配置（全程无需管理员或 `sudo` 权限），日志统一落盘 `<DataDir>/mirror/logs/agent-<profile>.log`（零机密）：
+
+| 平台 | 用户级托管机制 | 定义 / 启动器路径 |
+| --- | --- | --- |
+| Windows | 用户级计划任务 `schtasks /SC ONLOGON`（任务名 `DotrackMirrorAgent-<profile>`） | `<DataDir>/mirror/service/run-agent-<profile>.cmd` |
+| Linux | `systemd --user` 单元（`systemctl --user`） | `$XDG_CONFIG_HOME/systemd/user/dotrack-mirror-agent-<profile>.service`（回退 `~/.config/systemd/user/`） |
+| macOS | `launchd` 用户代理（`launchctl`） | `~/Library/LaunchAgents/io.dotrack.mirror.agent.<profile>.plist` |
+
+```bash
+# 安装、启停、查看状态与尾部日志（全部支持 --output json，含 "schemaVersion": 1）
+dotrack mirror service install
+dotrack mirror service start
+dotrack mirror service status --output json
+dotrack mirror service logs
+dotrack mirror service stop       # 优先经控制面 IAgentControlPlane.StopAgent 优雅停机
+dotrack mirror service uninstall  # 优雅停机后卸载用户级服务定义
+```
+
+### 1.5 短别名与跨平台 `dm` 快捷垫片（`mirror shortcut`）
+
+- 顶层命令 `mirror` 提供短别名 **`m`**，`exec` 提供短别名 **`x`**（例如 `dotrack m hosts`、`dotrack m x -- hostname`）。
+- `dotrack mirror shortcut` 在指定目录（默认当前 `dotrack` 同目录或用户 bin 目录）生成零依赖的跨平台垫片：Windows 生成 `dm.cmd`，Linux/macOS 生成 `dm`（POSIX `sh`、`0755`）：
+
+```bash
+# 安装、查看与卸载快捷垫片（支持 --dir <dir>、--name <name> 默认 dm、--force、--output json）
+dotrack mirror shortcut install
+dotrack mirror shortcut status --output json
+dotrack mirror shortcut uninstall
+
+# 将垫片所在目录加入 PATH 后的高频调用方式：
+dm                         # 等价于 dotrack mirror --help
+dm hostname                # 等价于 dotrack mirror exec -- hostname
+dm @win hostname           # 剥离 @ 并转发为 dotrack mirror exec -t win -- hostname
+dm hosts                   # 已知子命令直接透传：dotrack mirror hosts
+dm cp ./a win:a            # 透传：dotrack mirror cp ./a win:a
+dm use win                 # 透传：dotrack mirror use win
+dm up                      # 透传：dotrack mirror up
+dm join dmj1_...           # 透传：dotrack mirror join dmj1_...
+```
+
+### 1.6 运行态观测与双向断开（UI-Ready 控制面契约）
+
+为未来桌面托盘/GUI 提供稳定无耦合的控制面契约（全部 JSON 输出均带 `"schemaVersion": 1`，且**零机密**）：
+
+- **`<DataDir>/mirror/runtime-state.json`**：运行中的 Agent 原子更新 `pid`、`agentId`、`relayUrl`、`state`（`starting`/`connecting`/`connected`/`reconnecting`/`stopped`）、`generation`、`startedAt`/`connectedAt`/`updatedAt` 与 `activeSessions`（含 `streamId`、`kind`、`clientDeviceId`、`grantId`、`e2ee`、`summary`）；
+- **`<DataDir>/mirror/control-commands.json`**：排队下发给运行中 Agent 的本地控制命令（`disconnect_session`/`disconnect_device`/`stop_agent`）；
+- **`--events-json`**：`mirror up` / `mirror agent` 向 `stderr` 输出单行 NDJSON 生命周期事件（如 `tunnel_connected`）。
+
+```bash
+# 聚合查看本机设备身份、Agent 实时运行态/活跃会话、信任统计与客户端主机清单
+dotrack mirror status
+dotrack mirror status --output json
+
+# 双向断开（四个选项互斥；--revoke 仅可与 --device 组合使用）
+dotrack mirror disconnect --stream 3                    # 精准中断单条活跃流（保留设备信任）
+dotrack mirror disconnect --device dev-laptop-01        # 中断某客户端全部活跃流
+dotrack mirror disconnect --device dev-laptop-01 --revoke  # 中断并同时永久撤销信任
+dotrack mirror disconnect --agent                       # 优雅停止本机运行中的 Agent
+dotrack mirror disconnect --host linux                  # 控制机侧：移除已配对主机并清缓存令牌
+```
+
+### 1.7 高级配置与兼容命令（`setup` / `invite`）
+
+除推荐的 `up`/`join` 流程外，仍完整保留原有的 `setup`（别名 `init`）与 `invite`（一次性短接入码 `XXXX-XXXX`）高级配置命令：
+
+```bash
+# 被控机（环境 A）：一行写入中继、目录、标签、强制 E2EE，默认签发 5 分钟一次性接入码并可选 --start
 dotrack mirror setup agent \
   -r https://your-relay.example.com \
   --workdir /workspace \
@@ -34,48 +197,33 @@ dotrack mirror setup agent \
   --expose git,dotnet \
   --require-e2ee \
   --start
-# 屏幕会打印形如 `dotrack mirror setup client -r ... -t <hostname> --join-code K7M9-P2XQ` 的一键复制命令；
-# 若不需要自动生成接入码可加 --no-join-code（自定义有效期用 --join-code-ttl <30..3600>）。
-# 仅配置不立即启动时去掉 --start，之后直接无参运行 `dotrack mirror agent` 即可。
+# 不需要自动生成接入码可加 --no-join-code；自定义有效期用 --join-code-ttl <30..3600>。
 
-# 控制机（环境 B）：携带一次性接入码直接免审批配对、钉扎公钥并执行 PING（默认 defaultE2ee=true）
+# 控制机（环境 B）：使用一次性接入码配对并默认开启 E2EE（无 --join-code 时走 6 位确认码人工审批）
 dotrack mirror setup client \
   -r https://your-relay.example.com \
   -t <被控机hostname> \
   --join-code K7M9-P2XQ
-# 完成后控制机直接零参数执行：
-dotrack mirror exec -- git status --short
-# 若不传 --join-code，则自动走原有 6 位确认码 + `dotrack mirror trust approve <6位确认码>` 人工审批；
-# 若单次需要明文执行可传 --no-e2ee；重新运行 `dotrack mirror setup client` 会幂等跳过已配对目标（加 --force-pair 强制重配）。
 ```
 
-#### 随时签发一次性接入码（`dotrack mirror invite`）
-
-被控机运行在后台或首次接入码过期/用毕后，可在被控机随时签发新的一次性接入码（默认 5 分钟有效期、单次消费即删、累计 5 次失败自动锁定销毁；中继仅透传基于 `HMAC-SHA256` 绑定客户端公钥的 `joinProof`，全程看不到明文码）：
+随时签发、查看与清理一次性短接入码（默认 5 分钟有效期、单次消费即删、累计 5 次失败自动锁定销毁；中继仅透传基于 `HMAC-SHA256` 绑定客户端公钥的 `joinProof`，全程看不到明文码）：
 
 ```bash
-# 签发 1 个默认 5 分钟、单次有效的接入码并打印可复制的客户端接入命令
-dotrack mirror invite
-
-# 自定义有效期、可用次数与备注
+dotrack mirror invite                                  # 签发默认 5 分钟单次接入码
 dotrack mirror invite --ttl 600 --uses 2 --label "team-laptop"
-
-# 查看当前活跃接入码元数据（严禁打印明文码）
-dotrack mirror invite --list
-
-# 立即清空当前活跃接入码（可加 -a <agentId> 仅清空指定节点）
-dotrack mirror invite --clear
+dotrack mirror invite --list                           # 查看元数据（不打印明文码）
+dotrack mirror invite --clear                          # 清空活跃接入码（可加 -a <agentId>）
 ```
 
-控制机除通过 `--join-code <XXXX-XXXX>` 传参外，也支持 `--join-code -` 从标准输入读取，或通过环境变量 `DOTRACK_MIRROR_JOIN_CODE` 传入（CLI 优先）；无效、已用完或过期的接入码会立即返回 `[mirror:join_code_invalid]`（退出码 `255`）。
+控制机除 `--join-code <XXXX-XXXX>` 外，也支持 `--join-code -` 从 stdin 读取或通过 `DOTRACK_MIRROR_JOIN_CODE` 传入（CLI 优先）；无效、已用完或过期接入码返回 `[mirror:join_code_invalid]`（退出码 `255`）。
 
-### 1.3 网络与标识符约束
+### 1.8 网络与标识符约束
 
 - 目标机器（环境 A）可主动出站访问中继的 HTTPS/WSS（或局域网 HTTP/WS）端口，无需开放入站端口。
 - 标识符格式约束：
   - `agentId`：`^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`（2–64 位，字母或数字开头，允许 `.`、`_`、`-`）；
   - `clientDeviceId`：`^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$`（4–64 位，默认自动生成 `dev-<16位小写hex>`）；
-  - `alias` 名称：`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`（1–64 位，字母或数字开头）。
+  - `alias` / 主机别名：`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`（1–64 位，字母或数字开头）。
 
 ## 2. 快速上手（局域网明文模式，5 分钟跑通）
 
@@ -143,9 +291,7 @@ dotrack mirror ping dev-box-01 -r http://127.0.0.1:8080
 dotrack mirror exec -r http://127.0.0.1:8080 -t dev-box-01 --e2ee -- git status --short
 ```
 
-可在 Dotrack 配置中设置非机密默认值以省略 `-r` 与 `-t`：
-- `mirror:relayUrl`：默认中继基址（如 `https://relay.example.com`）
-- `mirror:defaultTarget`：默认目标 `agentId`（如 `dev-box-01`）
+也可通过 `dotrack mirror join <dmj1_...> --as <alias>` 或 `dotrack mirror use <alias>` 将目标主机设为当前 Profile 默认目标，从而省略 `-r` 与 `-t`（详见 §1.2 与 §1.3）。
 
 ## 3. 统一双端 Ed25519 设备身份与零信任配对（阶段 2 & 阶段 4）
 
@@ -742,7 +888,7 @@ dotrack mirror pull /workspace/release.bin ./release.bin --output json --progres
 ### 9.1 Go 中继测试与 5 平台构建
 
 ```bash
-# 协议夹具（frames + device_auth + stage3 + unified_identity + join_code + file_transfer + file_transfer_ext）、Ed25519 握手与 API 签名、配对限流、并发/背压/重连/撤销/任务/文件流全量测试
+# 协议夹具（frames + device_auth + stage3 + unified_identity + join_code + file_transfer + file_transfer_ext + join_token）、Ed25519 握手与 API 签名、配对限流、并发/背压/重连/撤销/任务/文件流全量测试
 cd relays/dotrack-plugin-mirror-relay
 go vet ./...
 go test -race -count=1 ./...
@@ -775,6 +921,9 @@ dotnet test Dotrack.Plugins.sln -c Release --no-build
 
 ```bash
 bash scripts/pack-plugins.sh --output ./artifacts/packages
+
+# 打包包含自包含 dotrack + defaults/config.json + bundled-plugins/ 的绿色便携包
+bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle-dist
 ```
 
 使用 `--skip-tests` 可跳过测试直接打包，使用 `--plugin <name>` 可按项目名或 PackageId 过滤，使用 `--version <semver>` 可覆盖包版本号。

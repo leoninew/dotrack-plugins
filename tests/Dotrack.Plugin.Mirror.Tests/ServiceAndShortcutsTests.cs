@@ -1,0 +1,523 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Xml.Linq;
+using Dotrack.Abstractions.Commands;
+using Dotrack.Abstractions.Output;
+using Dotrack.Plugin.Mirror.Agent;
+using Dotrack.Plugin.Mirror.Commands;
+using Dotrack.Plugin.Mirror.Configuration;
+using Dotrack.Plugin.Mirror.ControlPlane;
+using Dotrack.Plugin.Mirror.Device;
+using Dotrack.Plugin.Mirror.Policy;
+using Dotrack.Plugin.Mirror.Protocol;
+using Dotrack.Plugin.Mirror.Relay;
+using Dotrack.Plugin.Mirror.Security;
+using Dotrack.Plugin.Mirror.Service;
+using Dotrack.Plugin.Mirror.Shortcuts;
+using Dotrack.Plugin.Mirror.Tests.TestHelpers;
+using Xunit;
+
+namespace Dotrack.Plugin.Mirror.Tests;
+
+public sealed class ServiceAndShortcutsTests : IDisposable
+{
+    private readonly string _tempRoot;
+
+    public ServiceAndShortcutsTests()
+    {
+        _tempRoot = Path.Combine(Path.GetTempPath(), "dotrack-mirror-p3-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_tempRoot);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempRoot))
+            {
+                Directory.Delete(_tempRoot, recursive: true);
+            }
+        }
+        catch
+        {
+            // Best-effort temp cleanup.
+        }
+    }
+
+    [Fact]
+    public async Task AgentServiceManager_Windows_InstallsQueriesStopsAndUninstallsUserTaskWithGracefulControlPlaneStop()
+    {
+        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => true);
+        var controlStore = new AgentControlCommandStore();
+        var controlPlane = new AgentControlPlane(runtimeStore, controlStore, new TrustedDeviceStore(), new JoinCodeStore());
+        var profileStore = new MirrorProfileSettingsStore();
+
+        var calls = new List<(string FileName, IReadOnlyList<string> Args)>();
+        var runner = new FakeServiceProcessRunner((file, args) =>
+        {
+            calls.Add((file, args.ToArray()));
+            if (file == "schtasks" && args.Contains("/Query"))
+            {
+                return new ServiceProcessResult(0, "TaskName: \\DotrackMirrorAgent-office\r\nStatus: Running\r\n", string.Empty);
+            }
+
+            return new ServiceProcessResult(0, "SUCCESS", string.Empty);
+        });
+
+        var platform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.Windows,
+            UserHomeDirectory = Path.Combine(_tempRoot, "win-home"),
+            LocalAppDataDirectory = Path.Combine(_tempRoot, "win-appdata"),
+            CurrentProcessPath = @"C:\Tools\Dotrack\dotrack.exe",
+            DotrackHomeOverride = @"C:\Custom\DotrackHome",
+        };
+
+        var manager = new AgentServiceManager(runner, platform, controlPlane);
+        var ctx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot) { ActiveProfile = "office" };
+        var dataDir = ctx.Paths.DataDirectory;
+
+        // 1. Install
+        var installCmd = new MirrorServiceInstallCommand(manager, profileStore)
+        {
+            Relay = "https://relay.example.com",
+            AgentId = "win-office",
+        };
+        Assert.Equal(ExitCodes.Success, await installCmd.ExecuteAsync(ctx));
+
+        using (var doc = JsonDocument.Parse(ctx.OutputWriter.StdoutText))
+        {
+            Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("windows", doc.RootElement.GetProperty("platform").GetString());
+            Assert.Equal("DotrackMirrorAgent-office", doc.RootElement.GetProperty("serviceName").GetString());
+            Assert.True(doc.RootElement.GetProperty("installed").GetBoolean());
+            Assert.True(doc.RootElement.GetProperty("running").GetBoolean());
+        }
+
+        var spec = manager.ResolveSpec(dataDir, "office");
+        Assert.True(File.Exists(spec.DefinitionPath));
+        var cmdContent = File.ReadAllText(spec.DefinitionPath);
+        Assert.Contains("\r\n", cmdContent, StringComparison.Ordinal);
+        Assert.Contains("set \"DOTRACK_HOME=C:\\Custom\\DotrackHome\"", cmdContent, StringComparison.Ordinal);
+        Assert.Contains("\"C:\\Tools\\Dotrack\\dotrack.exe\" --profile office mirror agent --relay https://relay.example.com --agent-id win-office", cmdContent, StringComparison.Ordinal);
+        Assert.Contains(">> \"", cmdContent, StringComparison.Ordinal);
+
+        Assert.Equal(2, calls.Count);
+        Assert.Equal("schtasks", calls[0].FileName);
+        Assert.Contains("/Create", calls[0].Args);
+        Assert.Contains("ONLOGON", calls[0].Args);
+        Assert.Contains("DotrackMirrorAgent-office", calls[0].Args);
+        Assert.Equal("schtasks", calls[1].FileName);
+        Assert.Contains("/Run", calls[1].Args);
+
+        // 2. Status aggregates schtasks + runtime-state.json
+        runtimeStore.Write(dataDir, new AgentRuntimeState
+        {
+            Pid = 9001,
+            AgentId = "win-office",
+            RelayUrl = "https://relay.example.com",
+            State = "connected",
+            Generation = 4,
+            StartedAt = DateTimeOffset.UtcNow.ToString("O"),
+        });
+
+        var statusCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot) { ActiveProfile = "office" };
+        Assert.Equal(ExitCodes.Success, await new MirrorServiceStatusCommand(manager).ExecuteAsync(statusCtx));
+        using (var statusDoc = JsonDocument.Parse(statusCtx.OutputWriter.StdoutText))
+        {
+            Assert.Equal(1, statusDoc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.True(statusDoc.RootElement.GetProperty("installed").GetBoolean());
+            Assert.True(statusDoc.RootElement.GetProperty("serviceRunning").GetBoolean());
+            Assert.Equal("running", statusDoc.RootElement.GetProperty("serviceState").GetString());
+            Assert.True(statusDoc.RootElement.GetProperty("agentAlive").GetBoolean());
+        }
+
+        // 3. Stop triggers graceful ControlPlane StopAgent AND schtasks /End
+        calls.Clear();
+        var stopCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot) { ActiveProfile = "office" };
+        Assert.Equal(ExitCodes.Success, await new MirrorServiceStopCommand(manager).ExecuteAsync(stopCtx));
+        var drained = controlStore.Drain(dataDir);
+        Assert.Contains(drained, static c => c.Action == ControlPlaneSchema.ActionStopAgent);
+        Assert.Single(calls);
+        Assert.Contains("/End", calls[0].Args);
+
+        // 4. Uninstall stops, deletes scheduled task, and deletes launcher .cmd
+        calls.Clear();
+        var uninstallCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot) { ActiveProfile = "office" };
+        Assert.Equal(ExitCodes.Success, await new MirrorServiceUninstallCommand(manager).ExecuteAsync(uninstallCtx));
+        Assert.False(File.Exists(spec.DefinitionPath));
+        Assert.Contains(calls, static c => c.FileName == "schtasks" && c.Args.Contains("/Delete"));
+    }
+
+    [Fact]
+    public async Task AgentServiceManager_LinuxSystemdUser_GeneratesPureLfUnitAndInvokesSystemctlUser()
+    {
+        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => false);
+        var controlPlane = new AgentControlPlane(runtimeStore, new AgentControlCommandStore(), new TrustedDeviceStore(), new JoinCodeStore());
+        var calls = new List<(string FileName, IReadOnlyList<string> Args)>();
+        var runner = new FakeServiceProcessRunner((file, args) =>
+        {
+            calls.Add((file, args.ToArray()));
+            if (file == "systemctl" && args.Contains("is-active"))
+            {
+                return new ServiceProcessResult(0, "active\n", string.Empty);
+            }
+
+            return new ServiceProcessResult(0, string.Empty, string.Empty);
+        });
+
+        var xdgConfig = Path.Combine(_tempRoot, "xdg-config");
+        var platform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.Linux,
+            UserHomeDirectory = Path.Combine(_tempRoot, "linux-home"),
+            XdgConfigHome = xdgConfig,
+            CurrentProcessPath = "/usr/local/bin/dotrack",
+            DotrackHomeOverride = "/srv/dotrack-home",
+        };
+
+        var manager = new AgentServiceManager(runner, platform, controlPlane);
+        var dataDir = Path.Combine(_tempRoot, "linux-data");
+
+        var installRes = await manager.InstallAsync(new AgentServiceInstallOptions
+        {
+            DataDirectory = dataDir,
+            ProfileName = "prod",
+            RelayUrl = "https://relay.example.com",
+            AgentId = "linux-node-01",
+            StartImmediately = true,
+        });
+
+        Assert.True(installRes.Ok);
+        Assert.Equal("linux", installRes.Platform);
+        Assert.Equal("dotrack-mirror-agent-prod.service", installRes.ServiceName);
+        Assert.StartsWith(Path.GetFullPath(Path.Combine(xdgConfig, "systemd", "user")), installRes.DefinitionPath, StringComparison.OrdinalIgnoreCase);
+
+        var unitText = File.ReadAllText(installRes.DefinitionPath);
+        Assert.DoesNotContain("\r", unitText, StringComparison.Ordinal);
+        Assert.Contains("[Unit]", unitText, StringComparison.Ordinal);
+        Assert.Contains("Environment=\"DOTRACK_HOME=/srv/dotrack-home\"", unitText, StringComparison.Ordinal);
+        Assert.Contains("ExecStart=\"/usr/local/bin/dotrack\" \"--profile\" \"prod\" \"mirror\" \"agent\" \"--relay\" \"https://relay.example.com\" \"--agent-id\" \"linux-node-01\"", unitText, StringComparison.Ordinal);
+        Assert.Contains("WantedBy=default.target", unitText, StringComparison.Ordinal);
+
+        Assert.Equal(2, calls.Count);
+        Assert.Equal(["--user", "daemon-reload"], calls[0].Args);
+        Assert.Equal(["--user", "enable", "--now", "dotrack-mirror-agent-prod.service"], calls[1].Args);
+
+        var status = await manager.GetStatusAsync(dataDir, "prod");
+        Assert.True(status.Installed);
+        Assert.True(status.ServiceRunning);
+        Assert.Equal("active", status.ServiceState);
+
+        calls.Clear();
+        var uninstall = await manager.UninstallAsync(dataDir, "prod");
+        Assert.True(uninstall.Ok);
+        Assert.False(File.Exists(installRes.DefinitionPath));
+        Assert.Equal(["--user", "disable", "--now", "dotrack-mirror-agent-prod.service"], calls[0].Args);
+        Assert.Equal(["--user", "daemon-reload"], calls[1].Args);
+    }
+
+    [Fact]
+    public async Task AgentServiceManager_MacOsLaunchd_GeneratesValidPlistAndInvokesLaunchctl()
+    {
+        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => false);
+        var controlPlane = new AgentControlPlane(runtimeStore, new AgentControlCommandStore(), new TrustedDeviceStore(), new JoinCodeStore());
+        var calls = new List<(string FileName, IReadOnlyList<string> Args)>();
+        var runner = new FakeServiceProcessRunner((file, args) =>
+        {
+            calls.Add((file, args.ToArray()));
+            if (file == "launchctl" && args[0] == "list")
+            {
+                return new ServiceProcessResult(0, "{\n  \"PID\" = 4567;\n};\n", string.Empty);
+            }
+
+            return new ServiceProcessResult(0, string.Empty, string.Empty);
+        });
+
+        var macHome = Path.Combine(_tempRoot, "mac-home");
+        var platform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.MacOS,
+            UserHomeDirectory = macHome,
+            CurrentProcessPath = "/opt/dotrack/dotrack",
+        };
+
+        var manager = new AgentServiceManager(runner, platform, controlPlane);
+        var dataDir = Path.Combine(_tempRoot, "mac-data");
+
+        var installRes = await manager.InstallAsync(new AgentServiceInstallOptions
+        {
+            DataDirectory = dataDir,
+            ProfileName = "macbook",
+            AgentId = "mac-studio",
+        });
+
+        Assert.True(installRes.Ok);
+        Assert.Equal("macos", installRes.Platform);
+        Assert.Equal("io.dotrack.mirror.agent.macbook", installRes.ServiceName);
+        Assert.EndsWith("io.dotrack.mirror.agent.macbook.plist", installRes.DefinitionPath, StringComparison.Ordinal);
+
+        var plistText = File.ReadAllText(installRes.DefinitionPath);
+        Assert.DoesNotContain("\r", plistText, StringComparison.Ordinal);
+        var xml = XDocument.Parse(plistText);
+        Assert.Equal("plist", xml.Root?.Name.LocalName);
+        Assert.Contains("io.dotrack.mirror.agent.macbook", plistText, StringComparison.Ordinal);
+        Assert.Contains("/opt/dotrack/dotrack", plistText, StringComparison.Ordinal);
+        Assert.Contains("<key>RunAtLoad</key>", plistText, StringComparison.Ordinal);
+
+        Assert.Contains(calls, static c => c.FileName == "launchctl" && c.Args[0] == "load" && c.Args[1] == "-w");
+
+        var status = await manager.GetStatusAsync(dataDir, "macbook");
+        Assert.True(status.Installed);
+        Assert.True(status.ServiceRunning);
+        Assert.Equal("running", status.ServiceState);
+
+        var uninstall = await manager.UninstallAsync(dataDir, "macbook");
+        Assert.True(uninstall.Ok);
+        Assert.False(File.Exists(installRes.DefinitionPath));
+    }
+
+    [Fact]
+    public async Task MirrorServiceLogsCommand_ReadsTailLinesWithSharedFileAccess()
+    {
+        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => false);
+        var controlPlane = new AgentControlPlane(runtimeStore, new AgentControlCommandStore(), new TrustedDeviceStore(), new JoinCodeStore());
+        var platform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.Linux,
+            UserHomeDirectory = _tempRoot,
+        };
+        var manager = new AgentServiceManager(new FakeServiceProcessRunner((_, _) => new ServiceProcessResult(0, "", "")), platform, controlPlane);
+
+        var ctx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        var spec = manager.ResolveSpec(ctx.Paths.DataDirectory, "default");
+        Directory.CreateDirectory(Path.GetDirectoryName(spec.LogFilePath)!);
+
+        // Keep an active write handle open (simulating a running background agent) while reading logs
+        using var writerStream = new FileStream(spec.LogFilePath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+        using var writer = new StreamWriter(writerStream, new UTF8Encoding(false)) { AutoFlush = true };
+        for (var i = 1; i <= 10; i++)
+        {
+            writer.WriteLine($"log-line-{i}");
+        }
+
+        var logsCmd = new MirrorServiceLogsCommand(manager) { Lines = 3 };
+        Assert.Equal(ExitCodes.Success, await logsCmd.ExecuteAsync(ctx));
+        using var doc = JsonDocument.Parse(ctx.OutputWriter.StdoutText);
+        Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
+        Assert.True(doc.RootElement.GetProperty("exists").GetBoolean());
+        Assert.Equal(3, doc.RootElement.GetProperty("lineCount").GetInt32());
+        var lines = doc.RootElement.GetProperty("lines").EnumerateArray().Select(static e => e.GetString()!).ToArray();
+        Assert.Equal(["log-line-8", "log-line-9", "log-line-10"], lines);
+    }
+
+    [Fact]
+    public async Task MirrorUpCommand_BackgroundFlag_InstallsServiceIssues15MinJoinTokenAndExitsImmediately()
+    {
+        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => false);
+        var controlStore = new AgentControlCommandStore();
+        var trustStore = new TrustedDeviceStore();
+        var joinCodeStore = new JoinCodeStore();
+        var identityStore = new DeviceIdentityStore();
+        var profileStore = new MirrorProfileSettingsStore();
+        var controlPlane = new AgentControlPlane(runtimeStore, controlStore, trustStore, joinCodeStore);
+
+        var serviceCalls = new List<(string FileName, IReadOnlyList<string> Args)>();
+        var serviceRunner = new FakeServiceProcessRunner((file, args) =>
+        {
+            serviceCalls.Add((file, args.ToArray()));
+            return new ServiceProcessResult(0, "OK", string.Empty);
+        });
+        var platform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.Linux,
+            UserHomeDirectory = Path.Combine(_tempRoot, "bg-home"),
+            XdgConfigHome = Path.Combine(_tempRoot, "bg-xdg"),
+            CurrentProcessPath = "/opt/dotrack/dotrack",
+        };
+        var serviceManager = new AgentServiceManager(serviceRunner, platform, controlPlane);
+
+        var foregroundConnectCalls = 0;
+        var agentRunner = new MirrorAgentRunner(
+            new FakeWebSocketConnector((_, _) =>
+            {
+                Interlocked.Increment(ref foregroundConnectCalls);
+                throw new InvalidOperationException("Foreground runner must not be invoked in --background mode.");
+            }),
+            trustStore: trustStore,
+            joinCodeStore: joinCodeStore,
+            runtimeStateStore: runtimeStore,
+            controlCommandStore: controlStore);
+
+        using var httpClient = new HttpClient();
+        var ctx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot) { ActiveProfile = "bg-prof" };
+        var cmd = new MirrorUpCommand(
+            new RelayHttpClient(httpClient),
+            identityStore,
+            profileStore,
+            agentRunner,
+            new MirrorCredentialResolver(ctx.EnvironmentProvider),
+            new ToolCapabilityProber(),
+            controlPlane,
+            runtimeStore,
+            serviceManager)
+        {
+            Relay = "https://relay.example.com",
+            AgentId = "bg-agent-01",
+            SkipProbe = true,
+            AllowCleartextFallback = true,
+            Background = true,
+        };
+
+        Assert.Equal(ExitCodes.Success, await cmd.ExecuteAsync(ctx));
+        Assert.Equal(0, foregroundConnectCalls);
+        Assert.Contains(serviceCalls, static c => c.FileName == "systemctl" && c.Args.Contains("enable") && c.Args.Contains("--now"));
+
+        using var doc = JsonDocument.Parse(ctx.OutputWriter.StdoutText);
+        Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
+        Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(doc.RootElement.GetProperty("background").GetBoolean());
+        Assert.False(doc.RootElement.GetProperty("alreadyRunning").GetBoolean());
+        Assert.Equal("dotrack-mirror-agent-bg-prof.service", doc.RootElement.GetProperty("serviceName").GetString());
+        var token = doc.RootElement.GetProperty("joinToken").GetString();
+        Assert.NotNull(token);
+        Assert.True(JoinTokenCodec.TryParse(token, out var parsed, out _));
+        Assert.Equal("bg-agent-01", parsed!.AgentId);
+        Assert.Equal("https://relay.example.com", parsed.RelayUrl);
+    }
+
+    [Fact]
+    public async Task MirrorShortcutManager_ValidatesNamesGeneratesCrossPlatformShimsAndRoutesWindowsCmdAccurately()
+    {
+        // 1. Path traversal and invalid shortcut names rejected with CommandUsageException (exit 2)
+        Assert.Throws<CommandUsageException>(() => MirrorShortcutManager.ValidateShortcutNameOrThrow("../evil"));
+        Assert.Throws<CommandUsageException>(() => MirrorShortcutManager.ValidateShortcutNameOrThrow("sub/dm"));
+        Assert.Throws<CommandUsageException>(() => MirrorShortcutManager.ValidateShortcutNameOrThrow("sub\\dm"));
+        Assert.Throws<CommandUsageException>(() => MirrorShortcutManager.ValidateShortcutNameOrThrow("bad name"));
+
+        // 2. Unix POSIX sh shim: pure LF, zero \r, safe single-quoted path with spaces, status & uninstall
+        var unixDir = Path.Combine(_tempRoot, "unix-bin");
+        var unixPlatform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.Linux,
+            UserHomeDirectory = _tempRoot,
+            CurrentProcessPath = "/opt/my dotrack/dotrack",
+        };
+        var unixMgr = new MirrorShortcutManager(unixPlatform);
+        var unixInstallCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        Assert.Equal(ExitCodes.Success, await new MirrorShortcutInstallCommand(unixMgr) { TargetDirectory = unixDir }.ExecuteAsync(unixInstallCtx));
+
+        var unixShimPath = Path.Combine(unixDir, "dm");
+        Assert.True(File.Exists(unixShimPath));
+        var unixScript = File.ReadAllText(unixShimPath);
+        Assert.DoesNotContain("\r", unixScript, StringComparison.Ordinal);
+        Assert.StartsWith("#!/bin/sh\n", unixScript, StringComparison.Ordinal);
+        Assert.Contains(MirrorShortcutManager.ManagedMarker, unixScript, StringComparison.Ordinal);
+        Assert.Contains("DOTRACK_BIN='/opt/my dotrack/dotrack'", unixScript, StringComparison.Ordinal);
+        Assert.Contains("target=\"${first#@}\"", unixScript, StringComparison.Ordinal);
+
+        using (var unixDoc = JsonDocument.Parse(unixInstallCtx.OutputWriter.StdoutText))
+        {
+            Assert.Equal(1, unixDoc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.True(unixDoc.RootElement.GetProperty("installed").GetBoolean());
+            Assert.True(unixDoc.RootElement.GetProperty("managedByDotrack").GetBoolean());
+        }
+
+        var unixStatusCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        Assert.Equal(ExitCodes.Success, await new MirrorShortcutStatusCommand(unixMgr) { TargetDirectory = unixDir }.ExecuteAsync(unixStatusCtx));
+        using (var statusDoc = JsonDocument.Parse(unixStatusCtx.OutputWriter.StdoutText))
+        {
+            Assert.Equal(1, statusDoc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.True(statusDoc.RootElement.GetProperty("installed").GetBoolean());
+        }
+
+        var unixUninstallCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        Assert.Equal(ExitCodes.Success, await new MirrorShortcutUninstallCommand(unixMgr) { TargetDirectory = unixDir }.ExecuteAsync(unixUninstallCtx));
+        Assert.False(File.Exists(unixShimPath));
+
+        // 3. Windows dm.cmd shim: CRLF, unmanaged file protection without --force, real cmd.exe routing test
+        var winDir = Path.Combine(_tempRoot, "win-bin");
+        Directory.CreateDirectory(winDir);
+        var fakeDotrackCmd = Path.Combine(winDir, "dotrack-fake.cmd");
+        File.WriteAllText(fakeDotrackCmd, "@echo off\r\necho ARGS:%*\r\n", new UTF8Encoding(false));
+
+        var winPlatform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.Windows,
+            UserHomeDirectory = _tempRoot,
+            CurrentProcessPath = fakeDotrackCmd,
+        };
+        var winMgr = new MirrorShortcutManager(winPlatform);
+
+        // Unmanaged file blocks install without --force
+        var winShimPath = Path.Combine(winDir, "dm.cmd");
+        File.WriteAllText(winShimPath, "@echo off\r\necho custom\r\n", new UTF8Encoding(false));
+        var blocked = winMgr.Install(winDir, "dm", fakeDotrackCmd, force: false);
+        Assert.False(blocked.Ok);
+        Assert.Equal("shortcut_exists", blocked.ErrorCode);
+
+        // --force overwrites and installs managed dm.cmd
+        var installed = winMgr.Install(winDir, "dm", fakeDotrackCmd, force: true);
+        Assert.True(installed.Ok);
+        Assert.True(installed.ManagedByDotrack);
+        var winScript = File.ReadAllText(winShimPath);
+        Assert.Contains("\r\n", winScript, StringComparison.Ordinal);
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal("ARGS:mirror --help", await RunCmdAsync(winShimPath, string.Empty));
+            Assert.Equal("ARGS:mirror hosts --probe", await RunCmdAsync(winShimPath, "hosts --probe"));
+            Assert.Equal("ARGS:mirror cp ./a.txt win:a.txt", await RunCmdAsync(winShimPath, "cp ./a.txt win:a.txt"));
+            Assert.Equal("ARGS:mirror exec -t \"win\" -- hostname -f", await RunCmdAsync(winShimPath, "@win hostname -f"));
+            Assert.Equal("ARGS:mirror exec -- hostname", await RunCmdAsync(winShimPath, "hostname"));
+        }
+    }
+
+    private static async Task<string> RunCmdAsync(string cmdPath, string rawArgs)
+    {
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = "cmd.exe",
+            Arguments = $"/d /s /c \"\"{cmdPath}\" {rawArgs}\"",
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        using var proc = Process.Start(startInfo)!;
+        var stdout = await proc.StandardOutput.ReadToEndAsync();
+        await proc.WaitForExitAsync();
+        Assert.Equal(0, proc.ExitCode);
+        return stdout.Trim();
+    }
+
+    private sealed class FakeServiceProcessRunner(
+        Func<string, IReadOnlyList<string>, ServiceProcessResult> handler) : IServiceProcessRunner
+    {
+        public Task<ServiceProcessResult> RunAsync(
+            string fileName,
+            IReadOnlyList<string> arguments,
+            CancellationToken cancellationToken = default)
+        {
+            _ = cancellationToken;
+            return Task.FromResult(handler(fileName, arguments));
+        }
+    }
+
+    private sealed class FakeServicePlatformProvider : IServicePlatformProvider
+    {
+        public ServicePlatformKind Platform { get; init; } = ServicePlatformKind.Linux;
+
+        public string UserHomeDirectory { get; init; } = string.Empty;
+
+        public string? XdgConfigHome { get; init; }
+
+        public string? LocalAppDataDirectory { get; init; }
+
+        public string? CurrentProcessPath { get; init; }
+
+        public string? DotrackHomeOverride { get; init; }
+    }
+}

@@ -9,6 +9,7 @@ using Dotrack.Plugin.Mirror.Policy;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Relay;
 using Dotrack.Plugin.Mirror.Security;
+using Dotrack.Plugin.Mirror.Service;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Dotrack.Plugin.Mirror.Commands;
@@ -30,6 +31,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
     private readonly ToolCapabilityProber _capabilityProber;
     private readonly IAgentControlPlane _agentControlPlane;
     private readonly AgentRuntimeStateStore _runtimeStateStore;
+    private readonly AgentServiceManager _serviceManager;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorUpCommand"/> class for DI activation.
@@ -43,7 +45,8 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         MirrorCredentialResolver credentialResolver,
         ToolCapabilityProber capabilityProber,
         IAgentControlPlane agentControlPlane,
-        AgentRuntimeStateStore runtimeStateStore)
+        AgentRuntimeStateStore runtimeStateStore,
+        AgentServiceManager serviceManager)
     {
         _relayHttpClient = relayHttpClient ?? throw new ArgumentNullException(nameof(relayHttpClient));
         _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
@@ -53,6 +56,32 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         _capabilityProber = capabilityProber ?? throw new ArgumentNullException(nameof(capabilityProber));
         _agentControlPlane = agentControlPlane ?? throw new ArgumentNullException(nameof(agentControlPlane));
         _runtimeStateStore = runtimeStateStore ?? throw new ArgumentNullException(nameof(runtimeStateStore));
+        _serviceManager = serviceManager ?? throw new ArgumentNullException(nameof(serviceManager));
+    }
+
+    /// <summary>
+    /// Compatibility constructor using a default <see cref="AgentServiceManager"/>.
+    /// </summary>
+    public MirrorUpCommand(
+        IRelayHttpClient relayHttpClient,
+        DeviceIdentityStore identityStore,
+        MirrorProfileSettingsStore profileStore,
+        MirrorAgentRunner agentRunner,
+        MirrorCredentialResolver credentialResolver,
+        ToolCapabilityProber capabilityProber,
+        IAgentControlPlane agentControlPlane,
+        AgentRuntimeStateStore runtimeStateStore)
+        : this(
+            relayHttpClient,
+            identityStore,
+            profileStore,
+            agentRunner,
+            credentialResolver,
+            capabilityProber,
+            agentControlPlane,
+            runtimeStateStore,
+            new AgentServiceManager(new SystemServiceProcessRunner(), new SystemServicePlatformProvider(), agentControlPlane))
+    {
     }
 
     [Option("-r|--relay", Description = "Relay base URL (persisted to the active profile; inherits existing config if omitted).")]
@@ -117,6 +146,12 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
 
     [Option("--timeout", Description = "Relay health probe timeout in seconds (default: 15).")]
     public int TimeoutSeconds { get; set; } = 15;
+
+    [Option("-d|--background", Description = "Install and start the user-level background agent service, issue a 15-minute join token, and exit immediately.")]
+    public bool Background { get; set; }
+
+    [Option("--dotrack-path", Description = "Optional explicit path to the dotrack executable when using --background.")]
+    public string? DotrackPath { get; set; }
 
     /// <inheritdoc />
     public override async Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
@@ -347,8 +382,87 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                 normalizedRelayUrl,
                 JoinCodeTtlSeconds,
                 JoinCodeUses,
-                label: "up",
+                label: Background ? "up-background" : "up",
                 agentFingerprint: identity.Fingerprint);
+        }
+
+        if (Background)
+        {
+            var serviceResult = await _serviceManager.InstallAsync(
+                new AgentServiceInstallOptions
+                {
+                    DataDirectory = context.Paths.DataDirectory,
+                    ProfileName = context.ActiveProfile,
+                    DotrackExecutableOverride = DotrackPath,
+                    RelayUrl = normalizedRelayUrl,
+                    AgentId = validatedAgentId,
+                    WorkDir = effectiveWorkDir,
+                    StartImmediately = true,
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            if (!serviceResult.Ok)
+            {
+                context.Output.WriteError($"[mirror:{serviceResult.ErrorCode ?? "service_error"}] {serviceResult.Message}");
+                if (context.Format == OutputFormat.Json)
+                {
+                    context.Output.WriteJson(new
+                    {
+                        SchemaVersion = ControlPlaneSchema.CurrentVersion,
+                        Ok = false,
+                        Background = true,
+                        AlreadyRunning = false,
+                        AgentId = validatedAgentId,
+                        RelayUrl = normalizedRelayUrl,
+                        serviceResult.ServiceName,
+                        serviceResult.Platform,
+                        ErrorCode = serviceResult.ErrorCode ?? "service_error",
+                        serviceResult.Message,
+                    });
+                }
+
+                return ExitCodes.RuntimeError;
+            }
+
+            if (context.Format == OutputFormat.Json)
+            {
+                context.Output.WriteJson(new
+                {
+                    SchemaVersion = ControlPlaneSchema.CurrentVersion,
+                    Ok = true,
+                    Background = true,
+                    AlreadyRunning = false,
+                    AgentId = validatedAgentId,
+                    RelayUrl = normalizedRelayUrl,
+                    AgentDeviceId = identity.DeviceId,
+                    AgentFingerprint = identity.Fingerprint,
+                    serviceResult.Platform,
+                    serviceResult.ServiceName,
+                    serviceResult.DefinitionPath,
+                    serviceResult.LogFilePath,
+                    JoinCode = initialToken?.JoinCode,
+                    JoinToken = initialToken?.JoinToken,
+                    JoinCommand = initialToken?.JoinCommand,
+                    JoinCodeExpiresAt = initialToken?.ExpiresAt,
+                });
+            }
+            else
+            {
+                context.Output.WriteResultLine($"Mirror agent started in background ({serviceResult.Platform}, service '{serviceResult.ServiceName}').");
+                context.Output.WriteResultLine($"  Agent ID    : {validatedAgentId}");
+                context.Output.WriteResultLine($"  Relay       : {normalizedRelayUrl}");
+                context.Output.WriteResultLine($"  Fingerprint : {identity.Fingerprint}");
+                context.Output.WriteResultLine($"  Log File    : {serviceResult.LogFilePath}");
+                if (initialToken is not null)
+                {
+                    context.Output.WriteResultLine($"  Join Token  : {initialToken.JoinToken}");
+                    context.Output.WriteResultLine($"  Expires At  : {initialToken.ExpiresAt} ({JoinCodeTtlSeconds}s, uses={JoinCodeUses})");
+                    context.Output.WriteResultLine("Run on client host:");
+                    context.Output.WriteResultLine($"  {initialToken.JoinCommand}");
+                }
+            }
+
+            return ExitCodes.Success;
         }
 
         var stderr = context.Output.StandardError;
