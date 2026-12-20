@@ -1,10 +1,10 @@
 package v1
 
 const (
-	DefaultFileChunkBytes         = 262144
+	DefaultFileChunkBytes         = 65536
 	MinFileChunkBytes             = 65536
 	MaxFileChunkBytes             = 524288
-	DefaultFileWindowBytes        = 2097152
+	DefaultFileWindowBytes        = 524288
 	MinFileWindowBytes            = 524288
 	MaxFileWindowBytes            = 4194304
 	DefaultFileIdleTimeoutSeconds = 60

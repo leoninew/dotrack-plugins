@@ -286,10 +286,10 @@ public sealed record FileOpenPayload
     /// <summary>Total file size in bytes (required for <c>upload</c>; ignored or 0 for <c>download</c>).</summary>
     public long FileSize { get; init; }
 
-    /// <summary>Requested chunk size in bytes (<c>65536..524288</c>, default <c>262144</c>).</summary>
+    /// <summary>Requested chunk size in bytes (<c>65536..524288</c>, default <c>65536</c>).</summary>
     public int ChunkSize { get; init; } = MirrorProtocolConstants.DefaultFileChunkBytes;
 
-    /// <summary>Requested per-stream sliding window in bytes (<c>524288..4194304</c>, default <c>2097152</c>).</summary>
+    /// <summary>Requested per-stream sliding window in bytes (<c>524288..4194304</c>, default <c>524288</c>).</summary>
     public int WindowBytes { get; init; } = MirrorProtocolConstants.DefaultFileWindowBytes;
 
     /// <summary>Whether resumable transfer via sibling <c>.part</c> files is enabled (default <see langword="true"/>).</summary>

@@ -609,3 +609,195 @@ func TestConcurrentProbesCorrelated(t *testing.T) {
 		t.Fatalf("concurrent probe error: %v", err)
 	}
 }
+
+func TestHeartbeatDeferredDuringActiveInboundTraffic(t *testing.T) {
+	busy := makeTestIdentity("agent-busy", "dev-busy000000001", 0x81)
+	store, err := config.NewMemoryAgentStore(busy.record())
+	if err != nil {
+		t.Fatalf("NewMemoryAgentStore: %v", err)
+	}
+
+	const (
+		hbInterval = 40 * time.Millisecond
+		hbTimeout  = 80 * time.Millisecond
+		pongDelay  = 145 * time.Millisecond // ~1.8 * HeartbeatTimeout
+	)
+	reg := NewRegistry(store, RegistryConfig{
+		HeartbeatInterval: hbInterval,
+		HeartbeatTimeout:  hbTimeout,
+	})
+	defer reg.CloseAll()
+
+	ts := httptest.NewServer(http.HandlerFunc(reg.HandleTunnel))
+	defer ts.Close()
+
+	conn, frame := dialTestTunnel(t, ts, busy.hello(), busy.Priv)
+	defer conn.CloseNow()
+	if frame.Type != v1.FrameAuthOK {
+		t.Fatalf("expected AUTH_OK, got %d", frame.Type)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var writeMu sync.Mutex
+	writeFrame := func(raw []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return conn.Write(ctx, websocket.MessageBinary, raw)
+	}
+
+	// Continuously send valid non-PONG inbound frames so the relay sees active traffic.
+	trafficStop := make(chan struct{})
+	trafficDone := make(chan struct{})
+	go func() {
+		defer close(trafficDone)
+		winBytes, _ := v1.EncodeJSONFrame(v1.FrameStreamWindow, 1, v1.FlagNone, v1.StreamWindowPayload{DeltaBytes: 65536})
+		tk := time.NewTicker(25 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-trafficStop:
+				return
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+				if err := writeFrame(winBytes); err != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	// Delay the first PONG by 1.8 * HeartbeatTimeout, then answer subsequent PINGs immediately.
+	delayedPongSent := make(chan struct{})
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		firstPing := true
+		for {
+			mt, raw, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			if mt != websocket.MessageBinary {
+				continue
+			}
+			f, err := v1.DecodeFrame(raw)
+			if err != nil || f.Type != v1.FramePing {
+				continue
+			}
+			if firstPing {
+				firstPing = false
+				time.Sleep(pongDelay)
+				pong, _ := v1.EncodeFrame(v1.FramePong, 0, v1.FlagFin, f.Payload)
+				_ = writeFrame(pong)
+				close(delayedPongSent)
+			} else {
+				pong, _ := v1.EncodeFrame(v1.FramePong, 0, v1.FlagFin, f.Payload)
+				_ = writeFrame(pong)
+			}
+		}
+	}()
+
+	select {
+	case <-delayedPongSent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for delayed PONG exchange")
+	}
+
+	// Stop synthetic non-PONG traffic and verify the tunnel stayed online and healthy.
+	close(trafficStop)
+	<-trafficDone
+
+	time.Sleep(150 * time.Millisecond)
+	sess := reg.Get(busy.AgentID)
+	if sess == nil {
+		t.Fatal("expected busy agent to survive delayed PONG during active inbound traffic")
+	}
+	if _, err := sess.Probe(ctx); err != nil {
+		t.Fatalf("expected live tunnel probe to succeed after delayed PONG: %v", err)
+	}
+
+	_ = conn.Close(websocket.StatusNormalClosure, "bye")
+	<-readerDone
+}
+
+func TestHeartbeatBoundedGraceEvictsNonPongAgent(t *testing.T) {
+	broken := makeTestIdentity("agent-nopong", "dev-nopong0000001", 0x82)
+	store, err := config.NewMemoryAgentStore(broken.record())
+	if err != nil {
+		t.Fatalf("NewMemoryAgentStore: %v", err)
+	}
+
+	const (
+		hbInterval = 30 * time.Millisecond
+		hbTimeout  = 60 * time.Millisecond
+	)
+	reg := NewRegistry(store, RegistryConfig{
+		HeartbeatInterval: hbInterval,
+		HeartbeatTimeout:  hbTimeout,
+	})
+	defer reg.CloseAll()
+
+	ts := httptest.NewServer(http.HandlerFunc(reg.HandleTunnel))
+	defer ts.Close()
+
+	conn, frame := dialTestTunnel(t, ts, broken.hello(), broken.Priv)
+	defer conn.CloseNow()
+	if frame.Type != v1.FrameAuthOK {
+		t.Fatalf("expected AUTH_OK, got %d", frame.Type)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Continuously send valid non-PONG frames while never answering PING.
+	stopTraffic := make(chan struct{})
+	trafficDone := make(chan struct{})
+	go func() {
+		defer close(trafficDone)
+		winBytes, _ := v1.EncodeJSONFrame(v1.FrameStreamWindow, 1, v1.FlagNone, v1.StreamWindowPayload{DeltaBytes: 65536})
+		tk := time.NewTicker(20 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stopTraffic:
+				return
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+				if err := conn.Write(ctx, websocket.MessageBinary, winBytes); err != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	// Drain incoming frames so TCP/WS buffers don't stall, but deliberately ignore PING.
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		for {
+			if _, _, err := conn.Read(ctx); err != nil {
+				return
+			}
+		}
+	}()
+
+	// Must still be evicted deterministically once maxHeartbeatGraceDeferrals is exhausted.
+	evictDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(evictDeadline) {
+		if reg.Get(broken.AgentID) == nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	close(stopTraffic)
+	<-trafficDone
+	<-readerDone
+
+	if reg.Get(broken.AgentID) != nil {
+		t.Fatal("expected non-PONG agent to be evicted after bounded heartbeat grace deferrals")
+	}
+}

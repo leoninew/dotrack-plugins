@@ -57,10 +57,10 @@ public sealed record MirrorFileTransferOptions
     /// <summary>Optional pinned Ed25519 device ID of the target agent from <c>paired-targets.json</c>.</summary>
     public string? PinnedAgentDeviceId { get; init; }
 
-    /// <summary>Requested chunk size in bytes (default 256 KiB).</summary>
+    /// <summary>Requested chunk size in bytes (default 64 KiB).</summary>
     public int ChunkSize { get; init; } = MirrorProtocolConstants.DefaultFileChunkBytes;
 
-    /// <summary>Requested sliding window size in bytes (default 2 MiB).</summary>
+    /// <summary>Requested sliding window size in bytes (default 512 KiB).</summary>
     public int WindowBytes { get; init; } = MirrorProtocolConstants.DefaultFileWindowBytes;
 
     /// <summary>Idle timeout without transfer progress in seconds (default 60s).</summary>

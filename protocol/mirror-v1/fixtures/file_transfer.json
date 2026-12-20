@@ -22,9 +22,9 @@
     }
   ],
   "constants": {
-    "defaultFileChunkBytes": 262144,
+    "defaultFileChunkBytes": 65536,
     "defaultFileIdleTimeoutSeconds": 60,
-    "defaultFileWindowBytes": 2097152,
+    "defaultFileWindowBytes": 524288,
     "defaultMaxTransferStreams": 8,
     "maxFileChunkBytes": 524288,
     "maxFileWindowBytes": 4194304,

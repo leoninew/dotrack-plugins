@@ -15,6 +15,8 @@ import (
 	v1 "github.com/leoninew/dotrack-plugins/relays/dotrack-plugin-mirror-relay/protocol/v1"
 )
 
+const maxHeartbeatGraceDeferrals = 3
+
 type AgentSnapshot struct {
 	AgentID         string                       `json:"agentId"`
 	DeviceID        string                       `json:"deviceId,omitempty"`
@@ -49,6 +51,7 @@ type TunnelSession struct {
 	ConnectedAt  time.Time
 
 	lastHeartbeatUnixNano atomic.Int64
+	lastActivityUnixNano  atomic.Int64
 
 	conn           *websocket.Conn
 	cfg            RegistryConfig
@@ -135,7 +138,9 @@ func newTunnelSession(
 		pendingExchanges:   make(map[string]chan v1.DeviceAuthExchangeResultPayload),
 		pendingJobControls: make(map[string]chan v1.JobControlResultPayload),
 	}
-	s.lastHeartbeatUnixNano.Store(now.UnixNano())
+	nowNano := now.UnixNano()
+	s.lastHeartbeatUnixNano.Store(nowNano)
+	s.lastActivityUnixNano.Store(nowNano)
 	return s
 }
 
@@ -509,7 +514,7 @@ func (s *TunnelSession) writeLoop(ctx context.Context) {
 }
 
 func (s *TunnelSession) writeRaw(ctx context.Context, frameBytes []byte) error {
-	writeCtx, cancel := context.WithTimeout(ctx, s.cfg.HeartbeatTimeout)
+	writeCtx, cancel := context.WithTimeout(ctx, s.cfg.HeartbeatTimeout*3)
 	defer cancel()
 	return s.conn.Write(writeCtx, websocket.MessageBinary, frameBytes)
 }
@@ -529,28 +534,64 @@ func (s *TunnelSession) heartbeatLoop(ctx context.Context) {
 			s.pongCh = pongWait
 			s.pongMu.Unlock()
 
+			clearPongWait := func() {
+				s.pongMu.Lock()
+				if s.pongCh == pongWait {
+					s.pongCh = nil
+				}
+				s.pongMu.Unlock()
+			}
+
 			pingBytes, err := v1.EncodeFrame(v1.FramePing, 0, v1.FlagFin, nil)
 			if err != nil {
+				clearPongWait()
 				slog.Warn("tunnel ping encode failed", "agentId", s.AgentID, "generation", s.Generation, "err", err)
 				return
 			}
 			if err := s.SendControl(ctx, pingBytes); err != nil {
+				clearPongWait()
 				return
 			}
+
 			timer := time.NewTimer(s.cfg.HeartbeatTimeout)
-			select {
-			case <-s.done:
-				timer.Stop()
-				return
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-pongWait:
-				timer.Stop()
-			case <-timer.C:
-				slog.Warn("tunnel heartbeat timeout", "agentId", s.AgentID, "generation", s.Generation)
-				s.Close(websocket.StatusGoingAway, "heartbeat timeout")
-				return
+			deferrals := 0
+		waitPong:
+			for {
+				select {
+				case <-s.done:
+					timer.Stop()
+					clearPongWait()
+					return
+				case <-ctx.Done():
+					timer.Stop()
+					clearPongWait()
+					return
+				case <-pongWait:
+					timer.Stop()
+					break waitPong
+				case <-timer.C:
+					lastActivity := time.Unix(0, s.lastActivityUnixNano.Load()).UTC()
+					if time.Since(lastActivity) < s.cfg.HeartbeatTimeout && deferrals < maxHeartbeatGraceDeferrals {
+						deferrals++
+						slog.Debug("tunnel heartbeat deferred due to recent inbound activity",
+							"agentId", s.AgentID,
+							"generation", s.Generation,
+							"deferral", deferrals,
+							"maxDeferrals", maxHeartbeatGraceDeferrals,
+							"sinceLastActivityMs", time.Since(lastActivity).Milliseconds(),
+						)
+						timer.Reset(s.cfg.HeartbeatTimeout)
+						continue
+					}
+					clearPongWait()
+					slog.Warn("tunnel heartbeat timeout",
+						"agentId", s.AgentID,
+						"generation", s.Generation,
+						"deferrals", deferrals,
+					)
+					s.Close(websocket.StatusGoingAway, "heartbeat timeout")
+					return
+				}
 			}
 		}
 	}
@@ -570,6 +611,7 @@ func (s *TunnelSession) readLoop(ctx context.Context) {
 		if err != nil {
 			continue
 		}
+		s.lastActivityUnixNano.Store(time.Now().UTC().UnixNano())
 		s.handleFrame(frame)
 	}
 }

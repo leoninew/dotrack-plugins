@@ -65,10 +65,10 @@ public abstract class MirrorFileTransferCommandBase : CommandBase<MirrorRootComm
     [Option("--no-e2ee", Description = "Disable end-to-end encryption for this transfer (overrides defaultE2ee from profile/config).")]
     public bool NoE2ee { get; set; }
 
-    [Option("--chunk-size", Description = "Chunk size in bytes or with k/m suffix (64k-512k, default: 256k).")]
+    [Option("--chunk-size", Description = "Chunk size in bytes or with k/m suffix (64k-512k, default: 64k).")]
     public string? ChunkSize { get; set; }
 
-    [Option("--window-size", Description = "Per-stream sliding window in bytes or with k/m suffix (512k-4m, default: 2m).")]
+    [Option("--window-size", Description = "Per-stream sliding window in bytes or with k/m suffix (512k-4m, default: 512k).")]
     public string? WindowSize { get; set; }
 
     [Option("--idle-timeout", Description = "Idle timeout in seconds without data progress (default: 60).")]

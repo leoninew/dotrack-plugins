@@ -801,7 +801,7 @@ dotrack mirror pull /workspace/release.bin ./release.bin --output json --progres
 ```
 
 关键行为与策略说明：
-- **大文件分片与流控**：默认单片 `256 KiB`（范围 `64k`–`512k`），默认滑动窗口 `2 MiB`（范围 `512k`–`4m`，每消费一半自动回发 `STREAM_WINDOW`），无进展空闲超时默认 `60s`（`--idle-timeout`）；
+- **大文件分片与流控**：默认单片 `64 KiB`（范围 `64k`–`512k`），默认滑动窗口 `512 KiB`（范围 `512k`–`4m`，每消费一半自动回发 `STREAM_WINDOW`，兼顾公网小带宽防缓冲膨胀与高吞吐；高 BDP 专线可显式调大至 `--chunk-size 256k --window-size 4m`），无进展空闲超时默认 `60s`（`--idle-timeout`）；
 - **默认断点续传与防错拼（单文件）**：接收方在目标同目录写入隐藏 `.mirror-<sha256[..12]>.part`（Unix `0600`）；再次传输默认开启 `--resume` 并校验已有 `.part` 前缀 `SHA-256`，匹配则直接从断点续传，上传若检测到本地源文件已修改则以 `checksum_mismatch` 拒绝错拼（可传 `--no-resume` 重传）；全部传输完成且完整流式 `SHA-256` 一致后原子替换为目标文件；
 - **目录递归传输（`-R|--recursive`）与 Tar Slip 防护**：短选项为大写 `-R`（保留 `-r|--relay`）；发送端使用 `.NET` 内置 PAX Tar 流式打包（不产生全量临时 tar 文件），支持 `--exclude` glob 过滤（最多 64 条）与空目录保留；接收端强防 Tar Slip（拒绝绝对路径、Windows 盘符、NUL、`..`、`SymbolicLink`/`HardLink` 及父目录符号链接逃逸，强制条目数与 `maxFileSizeBytes` 上限）并以未压缩 Tar 流 `SHA-256` 端到端校验；
 - **流式压缩（`-z|--compress`）**：压缩在 E2EE 加密之前执行；单文件自动跳过 `.zip`/`.gz`/`.tgz`/`.bz2`/`.xz`/`.zst`/`.7z`/`.nupkg`/`.jpg`/`.png`/`.mp4` 等已压缩后缀（`--compress-force` 可强制），启用 Gzip 时自动置 `resumeOffset = 0`，校验 `SHA-256` 始终对应未压缩原始内容；

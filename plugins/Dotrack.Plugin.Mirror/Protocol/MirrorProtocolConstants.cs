@@ -137,8 +137,8 @@ public static class MirrorProtocolConstants
     /// <summary>Default join-code TTL in seconds when issued by <c>dotrack mirror up</c> (15 minutes).</summary>
     public const int UpDefaultJoinCodeTtlSeconds = 900;
 
-    /// <summary>Default file transfer chunk size in bytes (256 KiB).</summary>
-    public const int DefaultFileChunkBytes = 262_144;
+    /// <summary>Default file transfer chunk size in bytes (64 KiB).</summary>
+    public const int DefaultFileChunkBytes = 65_536;
 
     /// <summary>Minimum permitted file transfer chunk size in bytes (64 KiB).</summary>
     public const int MinFileChunkBytes = 65_536;
@@ -146,8 +146,8 @@ public static class MirrorProtocolConstants
     /// <summary>Maximum permitted file transfer chunk size in bytes (512 KiB).</summary>
     public const int MaxFileChunkBytes = 524_288;
 
-    /// <summary>Default per-stream sliding window size for file transfers in bytes (2 MiB).</summary>
-    public const int DefaultFileWindowBytes = 2_097_152;
+    /// <summary>Default per-stream sliding window size for file transfers in bytes (512 KiB).</summary>
+    public const int DefaultFileWindowBytes = 524_288;
 
     /// <summary>Minimum permitted per-stream sliding window size for file transfers in bytes (512 KiB).</summary>
     public const int MinFileWindowBytes = 524_288;

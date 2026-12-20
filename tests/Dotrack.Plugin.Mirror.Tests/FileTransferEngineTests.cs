@@ -697,12 +697,27 @@ public sealed class FileTransferEngineTests : IDisposable
     [Fact]
     public async Task PushAndPullCommands_ParseByteSizesRejectConflictsAndInheritDefaultE2ee()
     {
-        Assert.Equal(65_536, FileTransferHelpers.ParseByteSizeOption("64k", 262_144, 65_536, 524_288, "mirror push", "--chunk-size"));
-        Assert.Equal(262_144, FileTransferHelpers.ParseByteSizeOption("256KiB", 262_144, 65_536, 524_288, "mirror push", "--chunk-size"));
-        Assert.Equal(2_097_152, FileTransferHelpers.ParseByteSizeOption("2m", 2_097_152, 524_288, 4_194_304, "mirror push", "--window-size"));
-        Assert.Equal(4_194_304, FileTransferHelpers.ParseByteSizeOption("4194304", 2_097_152, 524_288, 4_194_304, "mirror push", "--window-size"));
-        Assert.Throws<CommandUsageException>(() => FileTransferHelpers.ParseByteSizeOption("16k", 262_144, 65_536, 524_288, "mirror push", "--chunk-size"));
-        Assert.Throws<CommandUsageException>(() => FileTransferHelpers.ParseByteSizeOption("8m", 2_097_152, 524_288, 4_194_304, "mirror push", "--window-size"));
+        Assert.Equal(65_536, MirrorProtocolConstants.DefaultFileChunkBytes);
+        Assert.Equal(524_288, MirrorProtocolConstants.DefaultFileWindowBytes);
+        Assert.Equal(65_536, FileTransferHelpers.ParseByteSizeOption(null, MirrorProtocolConstants.DefaultFileChunkBytes, 65_536, 524_288, "mirror push", "--chunk-size"));
+        Assert.Equal(524_288, FileTransferHelpers.ParseByteSizeOption(null, MirrorProtocolConstants.DefaultFileWindowBytes, 524_288, 4_194_304, "mirror push", "--window-size"));
+        Assert.Equal(65_536, FileTransferHelpers.ParseByteSizeOption("64k", MirrorProtocolConstants.DefaultFileChunkBytes, 65_536, 524_288, "mirror push", "--chunk-size"));
+        Assert.Equal(262_144, FileTransferHelpers.ParseByteSizeOption("256KiB", MirrorProtocolConstants.DefaultFileChunkBytes, 65_536, 524_288, "mirror push", "--chunk-size"));
+        Assert.Equal(2_097_152, FileTransferHelpers.ParseByteSizeOption("2m", MirrorProtocolConstants.DefaultFileWindowBytes, 524_288, 4_194_304, "mirror push", "--window-size"));
+        Assert.Equal(4_194_304, FileTransferHelpers.ParseByteSizeOption("4194304", MirrorProtocolConstants.DefaultFileWindowBytes, 524_288, 4_194_304, "mirror push", "--window-size"));
+        Assert.Throws<CommandUsageException>(() => FileTransferHelpers.ParseByteSizeOption("16k", MirrorProtocolConstants.DefaultFileChunkBytes, 65_536, 524_288, "mirror push", "--chunk-size"));
+        Assert.Throws<CommandUsageException>(() => FileTransferHelpers.ParseByteSizeOption("8m", MirrorProtocolConstants.DefaultFileWindowBytes, 524_288, 4_194_304, "mirror push", "--window-size"));
+
+        var defaultTransferOpts = new MirrorFileTransferOptions
+        {
+            RelayBaseUri = new Uri("http://127.0.0.1:18080"),
+            TargetAgentId = "ft-agent",
+            Direction = MirrorProtocolConstants.FileDirectionUpload,
+            LocalPath = "a.bin",
+            RemotePath = "a.bin",
+        };
+        Assert.Equal(65_536, defaultTransferOpts.ChunkSize);
+        Assert.Equal(524_288, defaultTransferOpts.WindowBytes);
 
         var profileStore = new MirrorProfileSettingsStore();
         var identityStore = new DeviceIdentityStore();

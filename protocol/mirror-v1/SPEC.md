@@ -1,8 +1,8 @@
 # Mirror Protocol v1 Specification (`mirror-v1`)
 
-最后修改时间: 2026-12-18 19:53:00
+最后修改时间: 2026-12-20 16:35:00
 
-本规范是 `dotrack-plugins` 中 Go 中继（`relays/mirror-relay`）与 .NET 插件（`plugins/DotRack.Plugin.Mirror`，NuGet 包 `dotrack-mirror-plugin`）共同遵守的**跨语言权威线协议契约**。所有常量、帧头编码、载荷结构与边界样本同步固化在 [fixtures/frames.json](fixtures/frames.json)，双方测试套件必须同时读取同一夹具完成双向编解码核验。
+本规范是 `dotrack-plugins` 中 Go 中继（`relays/dotrack-plugin-mirror-relay`）与 .NET 插件（`plugins/Dotrack.Plugin.Mirror`，NuGet 包 `dotrack-plugin-mirror`）共同遵守的**跨语言权威线协议契约**。所有常量、帧头编码、载荷结构与边界样本同步固化在 [fixtures/frames.json](fixtures/frames.json)，双方测试套件必须同时读取同一夹具完成双向编解码核验。
 
 ## 1. 传输与二进制帧格式
 
@@ -40,7 +40,7 @@
 | `MaxConcurrentStreams` | `64` | 单条中继隧道默认最大并发执行流数 |
 | `MaxWSMessageSize` | `1048576` | 单条 WebSocket 消息最大字节数（1 MiB） |
 | `HeartbeatIntervalSeconds` | `20` | 隧道心跳周期（秒） |
-| `HeartbeatTimeoutSeconds` | `10` | 心跳等待超时与单次写入超时（秒） |
+| `HeartbeatTimeoutSeconds` | `10` | 心跳等待基准超时（秒）；活跃入站帧可触发有界宽限，写超时按 `3 * HeartbeatTimeout` 放宽 |
 
 ## 3. 帧类型表
 
@@ -466,10 +466,10 @@ dotrack-mirror-v1:relay-api
 
 | 常量名 | 值 | 说明 |
 | --- | --- | --- |
-| `DefaultFileChunkBytes` | `262144` | 默认分片大小（256 KiB） |
+| `DefaultFileChunkBytes` | `65536` | 默认分片大小（64 KiB，公网低带宽链路下单帧排空延迟低、控制帧抢占快） |
 | `MinFileChunkBytes` | `65536` | 最小分片大小（64 KiB） |
 | `MaxFileChunkBytes` | `524288` | 最大分片大小（512 KiB，远低于 `MaxWSMessageSize = 1 MiB`） |
-| `DefaultFileWindowBytes` | `2097152` | 文件流默认滑动窗口（2 MiB，每消费 `windowBytes / 2` 回发 `STREAM_WINDOW`） |
+| `DefaultFileWindowBytes` | `524288` | 文件流默认滑动窗口（512 KiB，每消费 `windowBytes / 2` 回发 `STREAM_WINDOW`，兼顾公网 1–5 Mbps 链路防缓冲膨胀与 50+ Mbps 满速吞吐；高 BDP 专线可显式调至 `4m`） |
 | `MinFileWindowBytes` | `524288` | 文件流最小滑动窗口（512 KiB） |
 | `MaxFileWindowBytes` | `4194304` | 文件流最大滑动窗口（4 MiB） |
 | `DefaultFileIdleTimeoutSeconds` | `60` | 无数据进展空闲超时（秒，替代固定总时长超时） |
