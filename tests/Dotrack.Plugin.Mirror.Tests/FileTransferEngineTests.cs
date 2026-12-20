@@ -819,6 +819,47 @@ public sealed class FileTransferEngineTests : IDisposable
         }
     }
 
+    [Fact]
+    public void GetPartFilePath_CanonicalizesParentDirectorySymlinksAndNonExistentChildSegments()
+    {
+        var realDir = Path.Combine(_tempRoot, "real-part-dir");
+        Directory.CreateDirectory(realDir);
+        var resolvedRealDir = AgentPolicyEvaluator.ResolvePathWithSymlinks(realDir);
+
+        var fromReal = FileTransferHelpers.GetPartFilePath(Path.Combine(realDir, "nested", "payload.bin"));
+        var fromResolved = FileTransferHelpers.GetPartFilePath(Path.Combine(resolvedRealDir, "nested", "payload.bin"));
+        Assert.Equal(fromResolved, fromReal);
+
+        // When OS permits directory symlinks (always true on macOS/Linux, and on Windows with Developer Mode),
+        // verify a symlinked parent alias produces the exact same .mirror-<hash>.part path as the real directory.
+        var linkDir = Path.Combine(_tempRoot, "symlink-part-dir");
+        var createdLink = false;
+        try
+        {
+            Directory.CreateSymbolicLink(linkDir, realDir);
+            createdLink = true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Windows without Developer Mode / elevation.
+        }
+        catch (IOException)
+        {
+            // Unsupported filesystem.
+        }
+
+        if (createdLink)
+        {
+            var viaLink = FileTransferHelpers.GetPartFilePath(Path.Combine(linkDir, "resume.bin"));
+            var viaReal = FileTransferHelpers.GetPartFilePath(Path.Combine(realDir, "resume.bin"));
+            Assert.Equal(viaReal, viaLink);
+
+            var viaLinkNested = FileTransferHelpers.GetPartFilePath(Path.Combine(linkDir, "future-sub", "resume.bin"));
+            var viaRealNested = FileTransferHelpers.GetPartFilePath(Path.Combine(realDir, "future-sub", "resume.bin"));
+            Assert.Equal(viaRealNested, viaLinkNested);
+        }
+    }
+
     private sealed class InMemoryFileTransferHarness : IAsyncDisposable
     {
         private readonly string _agentWorkDir;

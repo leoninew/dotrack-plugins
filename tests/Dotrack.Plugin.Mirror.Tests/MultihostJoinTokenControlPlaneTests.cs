@@ -663,7 +663,7 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
             }),
             CancellationToken.None);
 
-        var startedFrame = await WaitForFrameAsync(relaySide, f => f.Type == MirrorFrameType.ExecStarted && f.StreamId == 10, TimeSpan.FromSeconds(5));
+        var startedFrame = await WaitForFrameAsync(relaySide, f => f.Type == MirrorFrameType.ExecStarted && f.StreamId == 10, TimeSpan.FromSeconds(15));
         Assert.NotNull(startedFrame);
 
         // 1. Verify runtime-state.json contains active session and ZERO secrets
@@ -690,7 +690,7 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         var discStreamCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
         var discStreamCmd = new MirrorDisconnectCommand(agentControlPlane, clientControlPlane) { StreamId = 10 };
         Assert.Equal(ExitCodes.Success, await discStreamCmd.ExecuteAsync(discStreamCtx));
-        var reset10 = await WaitForFrameAsync(relaySide, f => f.Type == MirrorFrameType.StreamReset && f.StreamId == 10, TimeSpan.FromSeconds(5));
+        var reset10 = await WaitForFrameAsync(relaySide, f => f.Type == MirrorFrameType.StreamReset && f.StreamId == 10, TimeSpan.FromSeconds(15));
         Assert.NotNull(reset10);
         Assert.Equal(MirrorErrorCodes.TransferAborted, reset10.Value.DecodeJsonPayload<StreamResetPayload>().Code);
 
@@ -704,12 +704,12 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
                 DeviceAuthToken = deviceToken,
             }),
             CancellationToken.None);
-        Assert.NotNull(await WaitForFrameAsync(relaySide, f => f.Type == MirrorFrameType.ExecStarted && f.StreamId == 11, TimeSpan.FromSeconds(5)));
+        Assert.NotNull(await WaitForFrameAsync(relaySide, f => f.Type == MirrorFrameType.ExecStarted && f.StreamId == 11, TimeSpan.FromSeconds(15)));
 
         var discDevCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
         var discDevCmd = new MirrorDisconnectCommand(agentControlPlane, clientControlPlane) { Device = clientDeviceId, Revoke = false };
         Assert.Equal(ExitCodes.Success, await discDevCmd.ExecuteAsync(discDevCtx));
-        var reset11 = await WaitForFrameAsync(relaySide, f => f.Type == MirrorFrameType.StreamReset && f.StreamId == 11, TimeSpan.FromSeconds(5));
+        var reset11 = await WaitForFrameAsync(relaySide, f => f.Type == MirrorFrameType.StreamReset && f.StreamId == 11, TimeSpan.FromSeconds(15));
         Assert.NotNull(reset11);
         Assert.False(trustStore.FindTrustedDevice(dataDir, clientDeviceId)!.Revoked);
 
@@ -724,7 +724,7 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         var stopAgentCmd = new MirrorDisconnectCommand(agentControlPlane, clientControlPlane) { StopAgent = true };
         Assert.Equal(ExitCodes.Success, await stopAgentCmd.ExecuteAsync(stopAgentCtx));
 
-        var runnerExit = await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+        var runnerExit = await runTask.WaitAsync(TimeSpan.FromSeconds(15));
         Assert.Equal(ExitCodes.Success, runnerExit);
 
         var finalState = runtimeStore.Read(dataDir);

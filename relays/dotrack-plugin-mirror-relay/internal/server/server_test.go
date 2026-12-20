@@ -387,7 +387,7 @@ func TestTrustedProxyCIDREnforcement(t *testing.T) {
 
 func TestExecBidirectionalBridgeWindowAndNoCallerTokenLeak(t *testing.T) {
 	// Capture slog output to assert callerToken is never logged.
-	var logBuf bytes.Buffer
+	var logBuf lockedBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(prevLogger)
@@ -831,7 +831,7 @@ func TestConcurrentExecMultiplexingAndCallerDisconnectCleanup(t *testing.T) {
 }
 
 func TestListenAndServeEphemeralPortLogsActualAddress(t *testing.T) {
-	var logBuf bytes.Buffer
+	var logBuf lockedBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	defer slog.SetDefault(prevLogger)

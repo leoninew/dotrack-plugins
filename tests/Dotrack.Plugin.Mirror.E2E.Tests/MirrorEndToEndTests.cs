@@ -68,9 +68,19 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
             Assert.Contains("relay-api-token", keys);
         }
 
-        // Verify isolated secret file exists and config.json contains no plaintext secret
+        // Verify isolated secret storage and ensure config.json contains no plaintext secret.
+        // On macOS, native Keychain stores secrets directly without writing a cleartext fallback file.
         var secretFile = Path.Combine(home, "config", "secrets", "dotrack.mirror.json");
-        Assert.True(File.Exists(secretFile), $"Expected scoped secret file at '{secretFile}'.");
+        if (!OperatingSystem.IsMacOS())
+        {
+            Assert.True(File.Exists(secretFile), $"Expected scoped secret file at '{secretFile}'.");
+        }
+        else if (File.Exists(secretFile))
+        {
+            var secretRaw = await File.ReadAllTextAsync(secretFile);
+            Assert.Contains("relay-api-token", secretRaw, StringComparison.Ordinal);
+        }
+
         var configFile = Path.Combine(home, "config", "config.json");
         if (File.Exists(configFile))
         {
@@ -83,6 +93,15 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
         using (var doc = JsonDocument.Parse(clear.Stdout))
         {
             Assert.Equal(1, doc.RootElement.GetProperty("deletedCount").GetInt32());
+        }
+
+        // Verify cross-process delete cleared the secret store completely (works for both file store and macOS Keychain)
+        var showAfterClear = await fixture.RunDotrackAsync(home, ["mirror", "auth", "show", "--output", "json"]);
+        Assert.True(showAfterClear.ExitCode == ExitCodes.Success, $"auth show after clear failed:\n{showAfterClear.Stderr}");
+        using (var doc = JsonDocument.Parse(showAfterClear.Stdout))
+        {
+            var keysAfterClear = doc.RootElement.GetProperty("storedKeys").EnumerateArray().Select(static e => e.GetString()!).ToArray();
+            Assert.Empty(keysAfterClear);
         }
     }
 

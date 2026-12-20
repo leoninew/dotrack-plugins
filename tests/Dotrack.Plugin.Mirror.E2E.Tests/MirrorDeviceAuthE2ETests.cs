@@ -60,25 +60,33 @@ public sealed class MirrorDeviceAuthE2ETests(MirrorE2EFixture fixture)
             Assert.Equal(16, initialFingerprint.Length);
         }
 
-        // Verify secret store holds the private seed while device.json & config.json never contain it
+        // Verify secret store holds the private seed while device.json & config.json never contain it.
+        // On macOS, native Keychain stores the seed directly without writing a cleartext fallback file.
         var secretFile = Path.Combine(home, "config", "secrets", "dotrack.mirror.json");
-        Assert.True(File.Exists(secretFile), $"Expected scoped secret file at '{secretFile}'.");
-        var secretFileRaw = await File.ReadAllTextAsync(secretFile);
-        Assert.Contains("device-private-key", secretFileRaw, StringComparison.Ordinal);
-
-        // Extract raw stored seed value if cleartext fallback or verify via auth/show absence
-        string? storedSeed = null;
-        try
+        if (!OperatingSystem.IsMacOS())
         {
-            using var secretDoc = JsonDocument.Parse(secretFileRaw);
-            if (secretDoc.RootElement.TryGetProperty("device-private-key", out var seedEl) && seedEl.ValueKind == JsonValueKind.String)
-            {
-                storedSeed = seedEl.GetString();
-            }
+            Assert.True(File.Exists(secretFile), $"Expected scoped secret file at '{secretFile}'.");
         }
-        catch
+
+        string? storedSeed = null;
+        if (File.Exists(secretFile))
         {
-            // Platform keyring or encrypted secret wrapper is also valid; proceed with structural checks.
+            var secretFileRaw = await File.ReadAllTextAsync(secretFile);
+            Assert.Contains("device-private-key", secretFileRaw, StringComparison.Ordinal);
+
+            // Extract raw stored seed value if cleartext fallback or verify via auth/show absence
+            try
+            {
+                using var secretDoc = JsonDocument.Parse(secretFileRaw);
+                if (secretDoc.RootElement.TryGetProperty("device-private-key", out var seedEl) && seedEl.ValueKind == JsonValueKind.String)
+                {
+                    storedSeed = seedEl.GetString();
+                }
+            }
+            catch
+            {
+                // Platform keyring or encrypted secret wrapper is also valid; proceed with structural checks.
+            }
         }
 
         var deviceJsonPath = Path.Combine(home, "data", "mirror", "device.json");

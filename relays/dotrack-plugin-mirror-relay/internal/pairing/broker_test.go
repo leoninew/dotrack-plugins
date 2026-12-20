@@ -140,25 +140,25 @@ func postJSON(t *testing.T, url string, body any) *http.Response {
 	return resp
 }
 
-type syncBuffer struct {
+type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
 }
 
-func (b *syncBuffer) Write(p []byte) (int, error) {
+func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.Write(p)
 }
 
-func (b *syncBuffer) String() string {
+func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
 
 func TestPairingLifecycleApprovalRejectionExpiryAndOffline(t *testing.T) {
-	var logBuf syncBuffer
+	var logBuf lockedBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(prevLogger)
@@ -438,7 +438,7 @@ func TestPairingRateLimitsAndPendingCap(t *testing.T) {
 }
 
 func TestDeviceAuthChallengeExchangeErrorsAndZeroTokenLog(t *testing.T) {
-	var logBuf syncBuffer
+	var logBuf lockedBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(prevLogger)
@@ -620,7 +620,7 @@ func TestDeviceAuthChallengeExchangeErrorsAndZeroTokenLog(t *testing.T) {
 }
 
 func TestPairingJoinProofBlindPassthroughApprovalRejectionAndZeroLog(t *testing.T) {
-	var logBuf syncBuffer
+	var logBuf lockedBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(prevLogger)

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Dotrack.Abstractions.Commands;
+using Dotrack.Plugin.Mirror.Policy;
 using Dotrack.Plugin.Mirror.Protocol;
 
 namespace Dotrack.Plugin.Mirror.Transfer;
@@ -125,6 +126,8 @@ public static class FileTransferHelpers
     /// Computes the deterministic sibling hidden <c>.part</c> path for <paramref name="targetFullPath"/>:
     /// <c>.mirror-&lt;sha256(normalizedTarget)[..12]&gt;.part</c> in the same directory so atomic
     /// <see cref="File.Move(string, string, bool)"/> never crosses filesystem boundaries.
+    /// Existing ancestor symlinks on the parent directory (such as macOS <c>/var -&gt; /private/var</c>)
+    /// are canonicalized so agent and client/test paths to the same physical file produce identical <c>.part</c> names.
     /// </summary>
     public static string GetPartFilePath(string targetFullPath)
     {
@@ -132,9 +135,28 @@ public static class FileTransferHelpers
 
         var normalized = Path.GetFullPath(targetFullPath);
         var directory = Path.GetDirectoryName(normalized) ?? Environment.CurrentDirectory;
-        var hashInput = OperatingSystem.IsWindows() ? normalized.ToLowerInvariant() : normalized;
+        var fileName = Path.GetFileName(normalized);
+
+        string canonicalDirectory;
+        try
+        {
+            canonicalDirectory = AgentPolicyEvaluator.ResolvePathWithSymlinks(directory);
+        }
+        catch (IOException)
+        {
+            canonicalDirectory = directory;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            canonicalDirectory = directory;
+        }
+
+        var canonicalTarget = string.IsNullOrEmpty(fileName)
+            ? canonicalDirectory
+            : Path.Combine(canonicalDirectory, fileName);
+        var hashInput = OperatingSystem.IsWindows() ? canonicalTarget.ToLowerInvariant() : canonicalTarget;
         var hashHex = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(hashInput))).ToLowerInvariant();
-        return Path.Combine(directory, $".mirror-{hashHex[..12]}.part");
+        return Path.Combine(canonicalDirectory, $".mirror-{hashHex[..12]}.part");
     }
 
     /// <summary>

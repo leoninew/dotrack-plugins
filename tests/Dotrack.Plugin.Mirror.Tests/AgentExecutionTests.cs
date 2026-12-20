@@ -308,7 +308,9 @@ public sealed class AgentExecutionTests : IDisposable
         }
 
         Assert.True(pausedAtInitialWindow, "Expected output producer to pause when 512 KiB initial window was exhausted.");
-        Assert.True(windowFramesSent >= 7, $"Expected multiple STREAM_WINDOW replenishments, got {windowFramesSent}.");
+        // Exact mathematical lower bound for 2.125 MiB payload with 512 KiB initial window, 256 KiB replenish threshold,
+        // and 64 KiB max chunk: 1 + floor((2.125 MiB - 512 KiB) / (256 KiB + 64 KiB)) = 6 (macOS pipe reads may span 256 KiB).
+        Assert.True(windowFramesSent >= 6, $"Expected multiple STREAM_WINDOW replenishments (>= 6), got {windowFramesSent}.");
         Assert.NotNull(exitPayload);
         Assert.Equal(0, exitPayload.ExitCode);
         Assert.Equal(expectedPayload.Length, receivedStdout.Length);

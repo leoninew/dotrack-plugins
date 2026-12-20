@@ -30,7 +30,7 @@ func waitForTransferSlots(t *testing.T, check func() int, want int) {
 }
 
 func TestFileTransferUploadMultiChunkWindowAndNoSecretLeak(t *testing.T) {
-	var logBuf syncLogBuffer
+	var logBuf lockedBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(prevLogger)
