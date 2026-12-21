@@ -58,7 +58,7 @@ bash scripts/build-bundle.sh --variant lite --rid win-x64,linux-x64 --output ./a
 
 # 校验并解压 Linux 便携包后直接可用（无需运行 plugin install）
 sha256sum -c ./artifacts/bundle-dist/checksums.txt
-tar -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-0.2.4-linux-x64.tar.gz
+tar --overwrite -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-0.2.4-linux-x64.tar.gz
 ./dotrack-plugin-mirror-bundle-0.2.4-linux-x64/dotrack plugin list
 ```
 
@@ -163,6 +163,7 @@ bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle
 4. **用户级后台服务与 `dm` 快捷垫片（`20261220-mirror-service-and-shortcuts`，已实现）**：免管理员/免 `sudo` 三平台用户级 `mirror service` 托管、短别名 `m`/`x` 与跨平台 `dm`/`dm.cmd` 快捷垫片。
 5. **兼容层全量清理与极简收口（`20261220-mirror-compat-cleanup`，已实现）**：移除全部历史过渡命令、旧引导脚本与双轨鉴权/配对路径，统一收口为被控机 `mirror up` + 控制机 `mirror join <dmj1_...>` + 纯 Ed25519 设备鉴权（默认 E2EE）。
 6. **`mirror up` 默认前台、`--background` 降级与防 PID 复用（`20261221-mirror-up-foreground-default`，已实现）**：将 `mirror up` 切换为默认前台（移除 `-f|--foreground`，新增 `-b|--background`），Linux 无 `systemd`/D-Bus 自动降级为脱离终端的 `detached` 后台进程；`runtime-state.json` 增加 `processStartTimeUtc` / `instanceNonce` / `hostingMode` 防止 PID 复用误判。
-7. **控制端 / 被控端对等解除绑定（`20261221-mirror-symmetric-unbind`，已实现）**：新增 `GRANT_SELF_REVOKE (8)` / `GRANT_SELF_REVOKE_RESULT (9)` 控制帧与 `POST /v1/auth/revoke` 无状态盲透传端点；控制端执行 `hosts remove` / `disconnect --host` 在线时经 Ed25519 签名同步撤销远端 `grantId` 并即时中止在途流，远端离线/不可达/旧中继 `404` 时直接清理本地并返回 `0`（附简明提示）。
+7. **控制端 / 被控端对等解除绑定（`20261221-mirror-symmetric-unbind`，已实现）**：新增 `GRANT_SELF_REVOKE (8)` / `GRANT_SELF_REVOKE_RESULT (9)` 控制帧与 `POST /v1/auth/revoke` 无状态盲透传端点；控制端执行 `hosts remove` / `disconnect --host` 在线时经 Ed25519 签名同步撤销远端授权并即时中止在途流，远端离线/不可达/旧中继 `404` 时直接清理本地并返回 `0`（附简明提示）。
 8. **标准便携包档位 A 瘦身（`20261221-bundle-tier-a-slim`，已实现）**：零改动 `Dotrack` 宿主、保持 NuGet `.nupkg` 双 TFM 与原版官方依赖；`scripts/build-bundle.sh` 接入 `scripts/slim-bundled-plugin.py` 默认保留单 TFM `net10.0`、移除 `*.pdb`、ILLink 定向裁剪 `BouncyCastle.Cryptography.dll`（`~60.5 KiB`）并重算 `checksum.filesHash`（提供 `--keep-all-tfms` / `--keep-pdb` / `--no-trim-deps` 调试开关）。
 9. **Mirror 轻量专版档位 B `lite`（`20261221-bundle-tier-b-lite`，已实现）**：零改动 `Dotrack` 宿主源码，通过 `build-bundle.sh --variant lite` 与 MSBuild `CustomAfterMicrosoftCommonTargets` 联合 `TrimMode=partial` 裁剪产出 `dotrack-plugin-mirror-lite-<ver>-<rid>.{zip,tar.gz}`（约 `~10.1–10.4 MiB`），并扩展 `MirrorE2EFixture`（`DOTRACK_E2E_PORTABLE_BIN`）以全量 18 项跨进程 E2E 作为发布硬门禁。
+10. **一机一可读设备 ID 与隐藏内部授权编号（`20261221-readable-device-id-and-hide-grant`，已实现）**：默认设备 ID 升级为可读且唯一的 `<hostname-slug>-<6位小写hex>`（纯非 ASCII 主机名回退 `host-<6位小写hex>`），`mirror up` / `targets` / `capabilities` 未显式指定 `-a|--agent-id` 时默认复用同一设备 ID；人类可读 CLI 输出与用户文档不再暴露内部授权 ID。

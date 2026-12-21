@@ -18,6 +18,7 @@ public sealed class MirrorTargetsCommand : CommandBase<MirrorRootCommand>
     private readonly IRelayHttpClient _relayHttpClient;
     private readonly MirrorCredentialResolver _credentialResolver;
     private readonly DeviceIdentityStore _identityStore;
+    private readonly MirrorProfileSettingsStore? _profileStore;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorTargetsCommand"/> class for DI activation.
@@ -26,11 +27,13 @@ public sealed class MirrorTargetsCommand : CommandBase<MirrorRootCommand>
     public MirrorTargetsCommand(
         IRelayHttpClient relayHttpClient,
         MirrorCredentialResolver credentialResolver,
-        DeviceIdentityStore identityStore)
+        DeviceIdentityStore identityStore,
+        MirrorProfileSettingsStore? profileStore = null)
     {
         _relayHttpClient = relayHttpClient ?? throw new ArgumentNullException(nameof(relayHttpClient));
         _credentialResolver = credentialResolver ?? throw new ArgumentNullException(nameof(credentialResolver));
         _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
+        _profileStore = profileStore;
     }
 
     [Option("-r|--relay", Description = "Relay base URL (overrides mirror:relayUrl).")]
@@ -39,7 +42,7 @@ public sealed class MirrorTargetsCommand : CommandBase<MirrorRootCommand>
     [Option("--api-token", Description = "Explicit bearer token for GET /v1/agents (overrides env and ISecretStore).")]
     public string? ApiToken { get; set; }
 
-    [Option("-a|--agent-id", Description = "Optional agent ID used when signing requests with local Ed25519 device identity (defaults to sanitized hostname).")]
+    [Option("-a|--agent-id", Description = "Optional agent ID used when signing requests with local Ed25519 device identity (defaults to profile setting or this machine's device ID).")]
     public string? AgentId { get; set; }
 
     [Option("--tag", Description = "Filter online agents by capability/routing tag.")]
@@ -58,7 +61,7 @@ public sealed class MirrorTargetsCommand : CommandBase<MirrorRootCommand>
             throw new CommandUsageException("--timeout must be a positive integer.", "mirror targets", "--timeout");
         }
 
-        var settings = MirrorSettings.FromContext(context);
+        var settings = MirrorSettings.FromContext(context, _profileStore);
         var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror targets");
 
         var bearer = _credentialResolver.ResolveRelayHttpBearerToken(
@@ -74,7 +77,9 @@ public sealed class MirrorTargetsCommand : CommandBase<MirrorRootCommand>
             {
                 var signingAgentId = !string.IsNullOrWhiteSpace(AgentId)
                     ? AgentIdValidator.ValidateOrThrow(AgentId, "mirror targets", "--agent-id")
-                    : AgentIdValidator.ResolveDefaultFromHostname();
+                    : !string.IsNullOrWhiteSpace(settings.AgentId)
+                        ? AgentIdValidator.ValidateOrThrow(settings.AgentId, "mirror targets", "--agent-id")
+                        : localIdentity.DeviceId;
                 deviceAuth = new RelayApiDeviceAuth(signingAgentId, localIdentity.DeviceId, localSeed);
             }
         }

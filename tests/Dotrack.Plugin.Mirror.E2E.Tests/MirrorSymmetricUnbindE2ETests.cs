@@ -140,7 +140,7 @@ public sealed class MirrorSymmetricUnbindE2ETests(MirrorE2EFixture fixture)
         // 5. Offline unbind scenario: re-pair a second alias, stop agent, then disconnect --host returns 0 with remoteRevoked=false
         var agent2Home = await fixture.CreateIsolatedInstalledHomeAsync();
         const string agent2Id = "unbind-agent-02";
-        string? grant2Id = null;
+        string? client2DeviceId = null;
         await using (var agent2Proc = fixture.StartDotrackBackground(
             agent2Home,
             [
@@ -160,7 +160,7 @@ public sealed class MirrorSymmetricUnbindE2ETests(MirrorE2EFixture fixture)
                 TimeSpan.FromSeconds(20));
 
             using var joinDoc2 = await fixture.JoinWithTokenAsync(clientHome, joinToken2, label: "UnbindClient2", alias: "offbox", skipProbe: false);
-            grant2Id = joinDoc2.RootElement.GetProperty("grantId").GetString();
+            client2DeviceId = joinDoc2.RootElement.GetProperty("clientDeviceId").GetString();
         }
 
         // Wait briefly for relay to mark agent2 disconnected
@@ -177,9 +177,9 @@ public sealed class MirrorSymmetricUnbindE2ETests(MirrorE2EFixture fixture)
             Assert.True(offDoc.RootElement.GetProperty("removed").GetBoolean());
             Assert.False(offDoc.RootElement.GetProperty("remoteRevoked").GetBoolean());
             Assert.Equal(MirrorErrorCodes.AgentOffline, offDoc.RootElement.GetProperty("remoteRevokeReason").GetString());
-            if (!string.IsNullOrEmpty(grant2Id))
+            if (!string.IsNullOrEmpty(client2DeviceId))
             {
-                Assert.Contains(grant2Id, offDoc.RootElement.GetProperty("remoteRevokeMessage").GetString(), StringComparison.Ordinal);
+                Assert.Contains($"trust revoke {client2DeviceId}", offDoc.RootElement.GetProperty("remoteRevokeMessage").GetString(), StringComparison.Ordinal);
             }
         }
     }

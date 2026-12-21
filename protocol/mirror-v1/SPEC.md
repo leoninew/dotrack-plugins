@@ -233,8 +233,8 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
 
 ## 5. 标识符、错误码与退出码契约
 
-- **`agentId` 正则**：`^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`（2–64 字符，字母/数字开头，允许 `.`、`_`、`-`）。
-- **`clientDeviceId` 正则**：`^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$`（4–64 字符，默认生成 `dev-<16位小写hex>`）。
+- **`agentId` 正则**：`^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`（2–64 字符，字母/数字开头，允许 `.`、`_`、`-`；缺省复用本机 `deviceId`）。
+- **`clientDeviceId` 正则**：`^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$`（4–64 字符，默认生成可读唯一的 `<hostname-slug>-<6位小写hex>`，纯非 ASCII 主机名回退 `host-<6位小写hex>`）。
 - **标准错误码**：
   - 阶段 1 基础码：`auth_failed`、`caller_auth_failed`（历史预留/已废弃，现行客户端统一使用 Ed25519 设备鉴权）、`agent_offline`、`invalid_agent_id`、`invalid_request`、`max_streams_reached`、`exec_start_failed`、`stream_overflow`、`tunnel_disconnected`、`unauthorized`、`internal_error`
   - 阶段 2 设备鉴权码：`device_not_trusted`、`device_revoked`、`invalid_device_auth`、`invalid_device_signature`、`challenge_expired`、`device_token_expired`、`pairing_expired`、`pairing_rejected`、`pairing_rate_limited`
@@ -680,5 +680,5 @@ dotrack-mirror-v1:self-revoke
 
 - 控制端执行 `dotrack mirror hosts remove <selector>` 或 `dotrack mirror disconnect --host <selector>` 时，先尝试调用 `POST /v1/auth/revoke` 同步撤销远端 `grantId`；
 - 若远端在线并返回 `200 OK`（或 `device_revoked`），清理本地 `paired-targets.json`、`device-grant-token:<agentId>` 与匹配的 `defaultTarget`，返回退出码 `0`（`remoteRevoked: true`）；
-- 若远端当前离线（`503 agent_offline`）、中继不可达（`relay_unreachable`）或旧中继返回 `404`（未升级支持 `/v1/auth/revoke`），**不阻断、不引入 `--local-only` 参数**，直接清理控制端本地记录与令牌缓存并返回退出码 `0`（`remoteRevoked: false`，`remoteRevokeReason: <errorCode>`），仅打印一行简明提示说明远端未同步撤销及可选被控端补撤销命令 `dotrack mirror trust revoke <grantId>`。
+- 若远端当前离线（`503 agent_offline`）、中继不可达（`relay_unreachable`）或旧中继返回 `404`（未升级支持 `/v1/auth/revoke`），**不阻断、不引入 `--local-only` 参数**，直接清理控制端本地记录与令牌缓存并返回退出码 `0`（`remoteRevoked: false`，`remoteRevokeReason: <errorCode>`），仅打印一行简明提示说明远端未同步撤销及可选被控端补撤销命令 `dotrack mirror trust revoke <deviceId>`（不在人类可读输出中暴露内部 `grantId`）。
 

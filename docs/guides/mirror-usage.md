@@ -18,15 +18,15 @@
 bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle-dist
 bash scripts/build-bundle.sh --variant lite --rid win-x64,linux-x64 --output ./artifacts/lite-dist
 
-# 校验并解压后直接运行（无需运行 plugin install）
+# 校验并解压后直接运行（无需运行 plugin install；--overwrite 覆盖已有文件）
 sha256sum -c ./artifacts/bundle-dist/checksums.txt
-tar -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-0.1.0-linux-x64.tar.gz
-./dotrack-plugin-mirror-bundle-0.1.0-linux-x64/dotrack plugin list
+tar --overwrite -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-0.2.4-linux-x64.tar.gz
+./dotrack-plugin-mirror-bundle-0.2.4-linux-x64/dotrack plugin list
 # 输出中内置插件标记为 [bundled]（JSON 中为 "installKind": "bundled"）
 
 # 进阶：通过 NuGet 安装新版插件会自动覆盖内置版，卸载用户版后自动回退内置版
-./dotrack-plugin-mirror-bundle-0.1.0-linux-x64/dotrack plugin install dotrack-plugin-mirror
-./dotrack-plugin-mirror-bundle-0.1.0-linux-x64/dotrack plugin uninstall dotrack-plugin-mirror
+./dotrack-plugin-mirror-bundle-0.2.4-linux-x64/dotrack plugin install dotrack-plugin-mirror
+./dotrack-plugin-mirror-bundle-0.2.4-linux-x64/dotrack plugin uninstall dotrack-plugin-mirror
 # 注意：仅以内置形式存在时，plugin uninstall/enable/disable/unlink 会保护只读目录并拒绝执行（exit 1）
 ```
 
@@ -113,7 +113,7 @@ dotrack mirror ls --probe --tag prod --output json
 # 切换 active Profile 的默认目标与对应中继
 dotrack mirror use win
 
-# 重命名或对等解除绑定（remove 支持别名 rm；在线时自动通过 Ed25519 签名同步撤销远端 grantId，离线/旧中继 404 时直接清理本地并附提示）
+# 重命名或对等解除绑定（remove 支持别名 rm；在线时自动通过 Ed25519 签名同步撤销远端授权，离线/旧中继 404 时直接清理本地并附提示）
 dotrack mirror hosts rename win win-prod
 dotrack mirror hosts remove linux [--timeout 10]
 
@@ -176,7 +176,7 @@ dm join dmj1_...           # 透传：dotrack mirror join dmj1_...
 
 为未来桌面托盘/GUI 提供稳定无耦合的控制面契约（全部 JSON 输出均带 `"schemaVersion": 1`，且**零机密**）：
 
-- **`<DataDir>/mirror/runtime-state.json`**：运行中的 Agent 原子更新 `pid`、`processStartTimeUtc`、`instanceNonce`、`hostingMode`（`foreground`/`service`/`detached`）、`agentId`、`relayUrl`、`state`（`starting`/`connecting`/`connected`/`reconnecting`/`stopped`）、`generation`、`startedAt`/`connectedAt`/`updatedAt` 与 `activeSessions`（含 `streamId`、`kind`、`clientDeviceId`、`grantId`、`e2ee`、`summary`）；`IsAgentAlive` 会结合 `processStartTimeUtc`（`±2s` 容差）防止 PID 复用误判；
+- **`<DataDir>/mirror/runtime-state.json`**：运行中的 Agent 原子更新 `pid`、`processStartTimeUtc`、`instanceNonce`、`hostingMode`（`foreground`/`service`/`detached`）、`agentId`、`relayUrl`、`state`（`starting`/`connecting`/`connected`/`reconnecting`/`stopped`）、`generation`、`startedAt`/`connectedAt`/`updatedAt` 与 `activeSessions`（含 `streamId`、`kind`、`clientDeviceId`、`e2ee`、`summary` 等字段）；`IsAgentAlive` 会结合 `processStartTimeUtc`（`±2s` 容差）防止 PID 复用误判；
 - **`<DataDir>/mirror/control-commands.json`**：排队下发给运行中 Agent 的本地控制命令（`disconnect_session`/`disconnect_device`/`stop_agent`）；
 - **`--events-json`**：仅在 `dotrack mirror up` 前台模式下生效，向 `stderr` 输出单行 NDJSON 生命周期事件（如 `tunnel_connected`）；与 `--background`/`--list-codes`/`--clear-codes` 同传时返回用法错误（退出码 `2`）。
 
@@ -187,18 +187,18 @@ dotrack mirror status --output json
 
 # 双向断开（四个选项互斥；--revoke 仅可与 --device 组合使用）
 dotrack mirror disconnect --stream 3                    # 精准中断单条活跃流（保留设备信任）
-dotrack mirror disconnect --device dev-laptop-01        # 中断某客户端全部活跃流
-dotrack mirror disconnect --device dev-laptop-01 --revoke  # 中断并同时永久撤销信任
+dotrack mirror disconnect --device leon-laptop-7f3c1e        # 中断某客户端全部活跃流
+dotrack mirror disconnect --device leon-laptop-7f3c1e --revoke  # 中断并同时永久撤销信任
 dotrack mirror disconnect --agent                       # 优雅停止本机运行中的 Agent
-dotrack mirror disconnect --host linux [--timeout 10]   # 控制机侧：在线同步撤销远端 grantId 并清本地，离线/404 直接清本地并附提示
+dotrack mirror disconnect --host linux [--timeout 10]   # 控制机侧：在线同步撤销远端授权并清本地，离线/404 直接清本地并附提示
 ```
 
 ### 1.7 网络与标识符约束
 
 - 目标机器（环境 A）可主动出站访问中继的 HTTPS/WSS（或局域网 HTTP/WS）端口，无需开放入站端口。
-- 标识符格式约束：
-  - `agentId`：`^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`（2–64 位，字母或数字开头，允许 `.`、`_`、`-`）；
-  - `clientDeviceId`：`^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$`（4–64 位，默认自动生成 `dev-<16位小写hex>`）；
+- 标识符格式约束（每台机器默认仅维护一个可读且唯一的 `deviceId`）：
+  - `deviceId`：`^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$`（4–64 位，默认按本机 `hostname` 生成 `<hostname-slug>-<6位小写hex>`，如 `leon-mbp-a3f9c2`；纯非 ASCII 主机名回退为 `host-<6位小写hex>`）；
+  - `agentId`：`^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`（2–64 位，字母或数字开头，允许 `.`、`_`、`-`；省略 `-a|--agent-id` 时默认复用本机 `deviceId`）；
   - `alias` / 主机别名：`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`（1–64 位，字母或数字开头）。
 
 ## 2. 快速上手（局域网明文模式，5 分钟跑通）
@@ -226,11 +226,11 @@ dotrack mirror relay status -r http://127.0.0.1:8080
 
 无需预共享静态密钥：`dotrack mirror up` 会自动复用或生成本机统一 Ed25519 设备身份（公开元数据落盘 `<DataDir>/mirror/device.json`，私钥种子存入 `ISecretStore` 键 `device-private-key`），通过 `/tunnel/v1` 完成三步挑战-签名握手（首次连接在 `--auto-register=true` 下自动 TOFU 绑定公钥，阻止后续异钥顶号），并默认输出 15 分钟有效、带公钥指纹钉扎的 `dmj1_...` 配对令牌。
 
-- `-a|--agent-id` 可选，省略时自动使用规范化后的本机 `hostname`。
+- `-a|--agent-id` 可选，省略时默认复用本机可读设备 ID（`<hostname-slug>-<6位小写hex>`），避免多台同名主机/容器在共享中继上冲突。
 - 无桌面密钥环的 Headless Linux 主机追加 `--allow-cleartext-fallback`（允许 `0600` 文件回退）。
 
 ```bash
-# 环境 A：启动并签发 dmj1_...（调试/容器场景追加 -f 前台运行）
+# 环境 A：默认前台启动并签发 dmj1_...（后台常驻追加 -b|--background）
 dotrack mirror up \
   -r http://127.0.0.1:8080 \
   -a dev-box-01 \
@@ -278,8 +278,8 @@ dotrack mirror exec -- git status --short
 - `dotrack mirror up` 与 `dotrack mirror join` 在本地尚未初始化身份时都会自动调用 `EnsureInitialized` 创建设备身份。
 
 ```bash
-# 显式初始化本地设备身份（可选自定义 --id / --label；--force 强制重新生成 ID 与密钥对）
-dotrack mirror device init --id dev-laptop-01 --label "Leon Laptop"
+# 显式初始化本地设备身份（可选自定义 --id / --label；默认按 <hostname-slug>-<6位hex> 生成；--force 强制重新生成 ID 与密钥对）
+dotrack mirror device init --id leon-laptop-7f3c1e --label "Leon Laptop"
 
 # Headless Linux 无桌面密钥环时显式允许 0600 文件回退
 dotrack mirror device init --allow-cleartext-fallback
@@ -298,7 +298,7 @@ dotrack mirror device rotate --label "Leon Laptop (2026)"
 
 1. 环境 A 执行 `dotrack mirror up`（默认前台运行并签发 15 分钟有效、单次消费即删、累计 5 次失败自动锁定的 `dmj1_...`，后台常驻传 `-b|--background`；有效码元数据可通过 `--list-codes` 查看，通过 `--clear-codes` 立即清空）。
 2. 环境 B 执行 `dotrack mirror join <dmj1_...> --as <alias>`，使用基于 `HMAC-SHA256` 绑定自身公钥的 `joinProof` 提交配对请求。
-3. 环境 A 严格校验 `joinProof`（缺失或无效立即返回 `join_code_invalid`），通过后将信任记录持久化至 `<DataDir>/mirror/trusted-devices.json`（含 `grantId`），并在 `PAIR_DECISION` 中附带自身的 `agentDeviceId`、`agentPublicKey`、`agentFingerprint`。
+3. 环境 A 严格校验 `joinProof`（缺失或无效立即返回 `join_code_invalid`），通过后将信任记录持久化至 `<DataDir>/mirror/trusted-devices.json`，并在 `PAIR_DECISION` 中附带自身的 `agentDeviceId`、`agentPublicKey`、`agentFingerprint`。
 4. 中继核对与已认证隧道会话一致后随 `GET /v1/pairings/{requestId}` 返回；环境 B 校验 `SHA-256(agentPublicKey)`、`agentFingerprint` 及 `dmj1_...` 中可选钉扎指纹 `f` 一致后，将配对记录连同 Agent 公钥三元组持久化至 `<DataDir>/mirror/paired-targets.json`。
 
 ### 3.3 后续免确认静默执行与令牌自动刷新
@@ -316,13 +316,11 @@ dotrack mirror device rotate --label "Leon Laptop (2026)"
 dotrack mirror trust list
 dotrack mirror trust list --include-revoked --output json
 
-# 按 clientDeviceId 或 grantId (grt_...) 撤销授权
-dotrack mirror trust revoke dev-laptop-01
-# 或
-dotrack mirror trust revoke grt_0123456789abcdef
+# 按设备 ID 撤销授权
+dotrack mirror trust revoke leon-laptop-7f3c1e
 ```
 
-- **在线即时生效**：Agent 运行中持续感知 `<DataDir>/mirror/revocations.json` 撤销事件，立刻本地终止所有关联该 `grantId` 的活跃子进程树，同时通过高优先级控制帧向中继发送 `GRANT_REVOKED`；中继立即中止所有绑定该 `grantId` 的在途 `/exec/v1` 执行流（向调用端发送 `STREAM_RESET("device_revoked")`）并回发 `GRANT_REVOKED_ACK { grantId, closedStreams }`，不影响同一隧道上其他受信任设备的活跃流。
+- **在线即时生效**：Agent 运行中持续感知 `<DataDir>/mirror/revocations.json` 撤销事件，立刻本地终止所有关联该设备的活跃子进程树，同时通过高优先级控制帧向中继发送撤销通知；中继立即中止该设备在途的 `/exec/v1` 执行流（向调用端发送 `STREAM_RESET("device_revoked")`），不影响同一隧道上其他受信任设备的活跃流。
 - **离线持久化生效**：即使撤销时 Agent 未运行，撤销状态已原子落盘至 `<DataDir>/mirror/trusted-devices.json`；Agent 后续启动或收到新挑战/执行请求时即刻拒绝（`device_revoked`）。
 
 ## 4. 策略白名单、能力发现、命令映射、E2EE 与后台任务
@@ -354,7 +352,7 @@ dotrack mirror trust revoke grt_0123456789abcdef
   "exposeTools": ["git", "dotnet", "docker"],
   "requireE2ee": false,
   "devicePolicies": {
-    "dev-ci-readonly-01": {
+    "ci-readonly-a3f9c2": {
       "allowShell": false,
       "allowedCommands": ["git"],
       "allowedCwds": ["/workspace"],
@@ -386,7 +384,7 @@ dotrack mirror up \
 
 Agent 在 `AUTH_HELLO` 中上报 `tags` 与 `capabilities`（`policyMode`、`allowShell`、`allowedCommands`、`exposedTools`、`supportsE2EE`、`requireE2EE`、`supportsDetach`），中继将其与已认证的 `deviceId`/`publicKey`/`fingerprint` 一并保存在在线会话快照中，通过 `GET /v1/agents?tag=<tag>`（大小写不敏感精确匹配）和 `GET /v1/agents/{agentId}` 提供查询：
 
-- **双模鉴权**：支持 `Authorization: Bearer <MIRROR_RELAY_API_TOKEN>`，或当未配置管理令牌时自动使用已注册节点的本机 Ed25519 设备身份签发 4 个请求头（`X-Mirror-Agent-Id`、`X-Mirror-Device-Id`、`X-Mirror-Timestamp` ±300s 窗口、`X-Mirror-Signature`；可传 `-a|--agent-id` 指定签名所用的 `agentId`，缺省为规范化本机 `hostname`）。
+- **双模鉴权**：支持 `Authorization: Bearer <MIRROR_RELAY_API_TOKEN>`，或当未配置管理令牌时自动使用已注册节点的本机 Ed25519 设备身份签发 4 个请求头（`X-Mirror-Agent-Id`、`X-Mirror-Device-Id`、`X-Mirror-Timestamp` ±300s 窗口、`X-Mirror-Signature`；可传 `-a|--agent-id` 指定签名所用的 `agentId`，缺省优先读取 Profile 设置否则复用本机 `deviceId`）。
 
 ```bash
 # 按标签筛选在线节点（同时展示 deviceId 与 fingerprint）
@@ -618,7 +616,7 @@ dotrack mirror device show --output json
 dotrack-plugin-mirror-relay agent add \
   --agents-file /var/lib/mirror-relay/agents.json \
   --id build-linux-01 \
-  --device-id dev-agent0123456789ab \
+  --device-id build-linux-01-a3f9c2 \
   --public-key PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw
 
 # 3. 查看全部节点及指纹、状态（支持 --json）
@@ -628,7 +626,7 @@ dotrack-plugin-mirror-relay agent list --agents-file /var/lib/mirror-relay/agent
 dotrack-plugin-mirror-relay agent rotate \
   --agents-file /var/lib/mirror-relay/agents.json \
   --id build-linux-01 \
-  --device-id dev-agent0123456789ab \
+  --device-id build-linux-01-a3f9c2 \
   --public-key <new-ed25519-public-key-base64url>
 
 # 5. 撤销节点（立即失效其隧道接入与 Ed25519 API 签名；即使开启 --auto-register=true 也绝不复活）
@@ -708,7 +706,7 @@ dotrack mirror auth clear --all
 - `dotrack-plugin-mirror-relay` **严禁**校验、打印日志或落盘任何设备授权令牌与 `claimSecret`，对 `FlagEncrypted` 数据帧仅盲透传字节载荷与标志位。
 - A 端在 `<DataDir>/mirror/audit.jsonl`（Unix 权限 `0600`）以追加 JSON Lines 格式记录每次执行请求，包含字段：
   - 基础字段：`timestamp`、`requestId`、`agentId`、`generation`、`outcome`、`argv`、`shell`、`cwd`、`envKeys`（仅记录追加环境变量的**键名**，不记录值）、`exitCode`、`durationMs`、`timedOut`、`cancelled`、`errorCode`；
-  - 鉴权字段：`clientDeviceId`、`grantId`、`authMethod`（`device`）；
+  - 鉴权字段：`clientDeviceId`、`authMethod`（`device`）及内部授权追踪字段；
   - 策略字段：`policyReason`（当执行被策略拦截时记录拒绝原因）。
 - 审计日志绝不记录私钥、`deviceAuthToken` 或任何环境变量值。
 
@@ -811,7 +809,7 @@ dotrack mirror pull /workspace/release.bin ./release.bin --output json --progres
 - **流式压缩（`-z|--compress`）**：压缩在 E2EE 加密之前执行；单文件自动跳过 `.zip`/`.gz`/`.tgz`/`.bz2`/`.xz`/`.zst`/`.7z`/`.nupkg`/`.jpg`/`.png`/`.mp4` 等已压缩后缀（`--compress-force` 可强制），启用 Gzip 时自动置 `resumeOffset = 0`，校验 `SHA-256` 始终对应未压缩原始内容；
 - **默认覆盖保护**：无论单文件还是目录传输，目标文件已存在时默认返回 `file_exists`（退出码 `255`），须显式传 `--overwrite` 才允许替换；单文件模式传入目录未加 `-R` 时返回 `is_directory`；
 - **进度展示**：TTY 终端向 `stderr` 节流刷新单行进度条（进度条、百分比、已传/总大小、速率、ETA、文件数及 `(gzip, E2EE)` 标识）；非 TTY 自动降级为无 ANSI 里程碑行；`--output json` 保持 `stdout` 单条纯净 JSON（含 `entryType`/`compression`/`filesTransferred`/`wireBytesTransferred`）；
-- **Agent 策略与撤销**：`--policy-file` 与 `devicePolicies` 支持配置 `allowFileUpload`（默认 `true`）、`allowFileDownload`（默认 `true`）、`allowedTransferRoots`（未配置回退 `allowedCwds`，逐级解析符号链接防 `..`/symlink 逃逸）与 `maxFileSizeBytes`；在线执行 `dotrack mirror trust revoke` 会立即中断关联 `grantId` 的在途文件传输并记录至 `<DataDir>/mirror/audit.jsonl`。
+- **Agent 策略与撤销**：`--policy-file` 与 `devicePolicies` 支持配置 `allowFileUpload`（默认 `true`）、`allowFileDownload`（默认 `true`）、`allowedTransferRoots`（未配置回退 `allowedCwds`，逐级解析符号链接防 `..`/symlink 逃逸）与 `maxFileSizeBytes`；在线执行 `dotrack mirror trust revoke <deviceId>` 会立即中断该设备的在途文件传输并记录至 `<DataDir>/mirror/audit.jsonl`。
 
 ## 9. 本地构建、双目标打包与跨语言测试
 

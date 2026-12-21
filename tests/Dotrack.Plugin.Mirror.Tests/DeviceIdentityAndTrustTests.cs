@@ -171,7 +171,7 @@ public sealed class DeviceIdentityAndTrustTests : IDisposable
         Assert.StartsWith("grt_", grantId1, StringComparison.Ordinal);
         Assert.Equal(28, grantId1.Length); // "grt_" + 24 hex chars
 
-        // 2. List active trusted devices
+        // 2. List active trusted devices (both JSON and human-readable text output)
         var listCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
         var listCmd = new MirrorTrustListCommand(trustStore);
         Assert.Equal(ExitCodes.Success, await listCmd.ExecuteAsync(listCtx));
@@ -181,14 +181,24 @@ public sealed class DeviceIdentityAndTrustTests : IDisposable
             Assert.Equal(grantId1, doc.RootElement.GetProperty("devices")[0].GetProperty("grantId").GetString());
         }
 
-        // 3. Revoke by grantId marks device revoked offline AND enqueues revocation event for online agent
-        var revokeCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        var listTextCtx = new FakeCommandContext(OutputFormat.Text, tempRoot: _tempRoot);
+        Assert.Equal(ExitCodes.Success, await listCmd.ExecuteAsync(listTextCtx));
+        Assert.Equal(
+            $"dev-1111111111111111\t{kp1.Fingerprint}\tlaptop-1\tactive\tapproved={approved.ApprovedAt}",
+            listTextCtx.OutputWriter.StdoutText.Trim());
+
+        // 3. Revoke marks device revoked offline AND enqueues revocation event for online agent
+        var revokeTextCtx = new FakeCommandContext(OutputFormat.Text, tempRoot: _tempRoot);
         var revokeCmd = new MirrorTrustRevokeCommand(trustStore) { DeviceIdOrGrantId = grantId1 };
-        Assert.Equal(ExitCodes.Success, await revokeCmd.ExecuteAsync(revokeCtx));
-        using (var doc = JsonDocument.Parse(revokeCtx.OutputWriter.StdoutText))
+        Assert.Equal(ExitCodes.Success, await revokeCmd.ExecuteAsync(revokeTextCtx));
+        Assert.Equal("Device 'dev-1111111111111111' has been revoked.", revokeTextCtx.OutputWriter.StdoutText.Trim());
+
+        var revokeAgainJsonCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
+        Assert.Equal(ExitCodes.Success, await revokeCmd.ExecuteAsync(revokeAgainJsonCtx));
+        using (var doc = JsonDocument.Parse(revokeAgainJsonCtx.OutputWriter.StdoutText))
         {
             Assert.True(doc.RootElement.GetProperty("revoked").GetBoolean());
-            Assert.False(doc.RootElement.GetProperty("alreadyRevoked").GetBoolean());
+            Assert.True(doc.RootElement.GetProperty("alreadyRevoked").GetBoolean());
             Assert.Equal("dev-1111111111111111", doc.RootElement.GetProperty("deviceId").GetString());
         }
 

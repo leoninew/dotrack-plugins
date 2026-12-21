@@ -44,6 +44,38 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
     }
 
     [Theory]
+    [InlineData("Leon-MacBook", "leon-macbook")]
+    [InlineData("My Workstation #1", "my-workstation-1")]
+    [InlineData("---dev_box.02---", "dev-box-02")]
+    [InlineData("a", "a")]
+    [InlineData("我的电脑", "host")]
+    [InlineData("___", "host")]
+    [InlineData("", "host")]
+    public void Ed25519DeviceCrypto_BuildHostnameSlug_AndGenerateDefaultDeviceId_ProduceReadableUniqueIds(string input, string expectedSlug)
+    {
+        var slug = Ed25519DeviceCrypto.BuildHostnameSlug(input);
+        Assert.Equal(expectedSlug, slug);
+
+        var generated = Ed25519DeviceCrypto.GenerateDefaultDeviceId(input);
+        Assert.StartsWith($"{expectedSlug}-", generated, StringComparison.Ordinal);
+        Assert.Matches($"^{expectedSlug}-[0-9a-f]{{6}}$", generated);
+        Assert.True(ClientDeviceIdValidator.IsValid(generated));
+        Assert.True(AgentIdValidator.IsValid(generated));
+    }
+
+    [Fact]
+    public void Ed25519DeviceCrypto_GenerateDefaultDeviceId_TruncatesOver64CharsCleanly()
+    {
+        var longHost = "host-" + new string('a', 52) + "-extra-segment";
+        var generated = Ed25519DeviceCrypto.GenerateDefaultDeviceId(longHost);
+        Assert.InRange(generated.Length, 8, 64);
+        Assert.DoesNotContain("--", generated, StringComparison.Ordinal);
+        Assert.Matches("^[a-z0-9][a-z0-9-]*-[0-9a-f]{6}$", generated);
+        Assert.True(ClientDeviceIdValidator.IsValid(generated));
+        Assert.True(AgentIdValidator.IsValid(generated));
+    }
+
+    [Theory]
     [InlineData("build-linux-01", "build-linux-01")]
     [InlineData("My Workstation #1", "My-Workstation--1")]
     [InlineData("---dev_box.02", "dev_box.02")]
@@ -105,18 +137,19 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
 
         var agentTask = cmd.ExecuteAsync(ctx, cts.Token);
 
-        // 1. AUTH_HELLO carries auto-derived hostname agentId + auto-initialized Ed25519 identity
+        // 1. AUTH_HELLO carries unified readable <hostname-slug>-<6hex> deviceId reused as default agentId
         var helloFrame = await relayChannel.ReceiveFrameAsync();
         Assert.NotNull(helloFrame);
         Assert.Equal(MirrorFrameType.AuthHello, helloFrame.Value.Type);
         var hello = helloFrame.Value.DecodeJsonPayload<AuthHelloPayload>();
-        Assert.Equal(AgentIdValidator.ResolveDefaultFromHostname(), hello.AgentId);
         Assert.Equal(MirrorProtocolConstants.DeviceKeyAlgorithmEd25519, hello.KeyAlgorithm);
         Assert.True(ClientDeviceIdValidator.IsValid(hello.DeviceId));
 
         var savedIdentity = identityStore.TryGet(ctx.Paths.DataDirectory);
         Assert.NotNull(savedIdentity);
         Assert.Equal(savedIdentity!.DeviceId, hello.DeviceId);
+        Assert.Equal(savedIdentity.DeviceId, hello.AgentId);
+        Assert.StartsWith($"{Ed25519DeviceCrypto.BuildHostnameSlug()}-", savedIdentity.DeviceId, StringComparison.Ordinal);
         Assert.Equal(savedIdentity.PublicKey, hello.PublicKey);
 
         // 2. Relay sends AUTH_CHALLENGE (6) -> Agent signs & sends AUTH_RESPONSE (7)
@@ -485,7 +518,7 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
         Assert.Contains("fingerprint=1122334455667788", capsCtx.OutputWriter.StdoutText);
 
         Assert.Equal(2, verifiedRequests.Count);
-        Assert.Equal(("GET", "/v1/agents", AgentIdValidator.ResolveDefaultFromHostname(), localId.DeviceId), verifiedRequests[0]);
+        Assert.Equal(("GET", "/v1/agents", localId.DeviceId, localId.DeviceId), verifiedRequests[0]);
         Assert.Equal(("GET", "/v1/agents/gpu-01", "my-cli-node", localId.DeviceId), verifiedRequests[1]);
     }
 

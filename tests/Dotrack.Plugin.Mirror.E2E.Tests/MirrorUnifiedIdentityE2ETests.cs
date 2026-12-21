@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Dotrack.Abstractions.Commands;
 using Dotrack.Plugin.Mirror.Protocol;
+using Dotrack.Plugin.Mirror.Security;
 using Xunit;
 
 namespace Dotrack.Plugin.Mirror.E2E.Tests;
@@ -27,7 +28,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
         var relayDataDir = fixture.CreateTempDirectory("s4-zero-config-relay");
         var agentsFile = Path.Combine(relayDataDir, "agents.json");
 
-        var expectedDefaultAgentId = AgentIdValidator.ResolveDefaultFromHostname();
+        var expectedSlugPrefix = $"{Ed25519DeviceCrypto.BuildHostnameSlug()}-";
 
         // 1. Start relay WITHOUT --api-token (pure Ed25519 device-signed HTTP API discovery) and --auto-register=true
         await using (var relay = await fixture.StartRelayAsync(
@@ -45,11 +46,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
                 static line => line.Contains("[mirror:connected]", StringComparison.Ordinal),
                 TimeSpan.FromSeconds(20));
 
-            Assert.Contains($"agentId={expectedDefaultAgentId}", connectedLine, StringComparison.Ordinal);
-            Assert.Contains("deviceId=", connectedLine, StringComparison.Ordinal);
-            Assert.Contains("fingerprint=", connectedLine, StringComparison.Ordinal);
-
-            // Verify auto-generated local device.json and relay Schema v2 agents.json match byte-for-byte
+            // Verify auto-generated local device.json uses <hostname-slug>-<6hex> and default agentId reuses that exact deviceId
             var deviceJsonPath = Path.Combine(agentHome, "data", "mirror", "device.json");
             Assert.True(File.Exists(deviceJsonPath), $"Expected auto-initialized '{deviceJsonPath}'.");
             string autoDeviceId;
@@ -60,16 +57,22 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
                 autoDeviceId = devDoc.RootElement.GetProperty("deviceId").GetString()!;
                 autoPublicKey = devDoc.RootElement.GetProperty("publicKey").GetString()!;
                 autoFingerprint = devDoc.RootElement.GetProperty("fingerprint").GetString()!;
+                Assert.StartsWith(expectedSlugPrefix, autoDeviceId, StringComparison.Ordinal);
+                Assert.Matches($"^{Regex.Escape(expectedSlugPrefix)}[0-9a-f]{{6}}$", autoDeviceId);
                 Assert.Equal(43, autoPublicKey.Length);
                 Assert.Equal(16, autoFingerprint.Length);
             }
+
+            Assert.Contains($"agentId={autoDeviceId}", connectedLine, StringComparison.Ordinal);
+            Assert.Contains($"deviceId={autoDeviceId}", connectedLine, StringComparison.Ordinal);
+            Assert.Contains("fingerprint=", connectedLine, StringComparison.Ordinal);
 
             Assert.True(File.Exists(agentsFile), $"Expected Schema v2 relay store at '{agentsFile}'.");
             var agentsFileRaw = await File.ReadAllTextAsync(agentsFile);
             using (var storeDoc = JsonDocument.Parse(agentsFileRaw))
             {
                 Assert.Equal(2, storeDoc.RootElement.GetProperty("version").GetInt32());
-                var rec = storeDoc.RootElement.GetProperty("agents").GetProperty(expectedDefaultAgentId);
+                var rec = storeDoc.RootElement.GetProperty("agents").GetProperty(autoDeviceId);
                 Assert.Equal(autoDeviceId, rec.GetProperty("deviceId").GetString());
                 Assert.Equal("ed25519", rec.GetProperty("keyAlgorithm").GetString());
                 Assert.Equal(autoPublicKey, rec.GetProperty("publicKey").GetString());
@@ -77,7 +80,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
             }
 
             // 3. `mirror targets` and `mirror caps` from agentHome succeed WITHOUT --api-token AND WITHOUT --agent-id
-            // (both default to sanitized hostname + local Ed25519 signed X-Mirror-* HTTP headers)
+            // (both default to local deviceId + local Ed25519 signed X-Mirror-* HTTP headers)
             var targetsRes = await fixture.RunDotrackAsync(
                 agentHome,
                 ["mirror", "targets", "--relay", relay.BaseUrl, "--tag", "unified", "--output", "json"]);
@@ -86,19 +89,19 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
             {
                 Assert.Equal(1, doc.RootElement.GetProperty("count").GetInt32());
                 var entry = doc.RootElement.GetProperty("agents")[0];
-                Assert.Equal(expectedDefaultAgentId, entry.GetProperty("agentId").GetString());
+                Assert.Equal(autoDeviceId, entry.GetProperty("agentId").GetString());
                 Assert.Equal(autoDeviceId, entry.GetProperty("deviceId").GetString());
                 Assert.Equal(autoFingerprint, entry.GetProperty("fingerprint").GetString());
             }
 
             var capsRes = await fixture.RunDotrackAsync(
                 agentHome,
-                ["mirror", "caps", expectedDefaultAgentId, "--relay", relay.BaseUrl, "--output", "json"]);
+                ["mirror", "caps", autoDeviceId, "--relay", relay.BaseUrl, "--output", "json"]);
             Assert.True(capsRes.ExitCode == ExitCodes.Success, $"Signed caps failed:\nSTDOUT:\n{capsRes.Stdout}\nSTDERR:\n{capsRes.Stderr}");
             using (var doc = JsonDocument.Parse(capsRes.Stdout))
             {
                 var agentObj = doc.RootElement.GetProperty("agent");
-                Assert.Equal(expectedDefaultAgentId, agentObj.GetProperty("agentId").GetString());
+                Assert.Equal(autoDeviceId, agentObj.GetProperty("agentId").GetString());
                 Assert.Equal(autoDeviceId, agentObj.GetProperty("deviceId").GetString());
                 Assert.Equal(autoFingerprint, agentObj.GetProperty("fingerprint").GetString());
             }

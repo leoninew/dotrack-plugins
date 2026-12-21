@@ -147,7 +147,7 @@ public sealed class AgentControlPlane : IAgentControlPlane
         });
 
         var msg = revoke
-            ? $"Revoked device/grant '{selector}' and queued immediate disconnect of active sessions."
+            ? $"Revoked device '{selector}' and queued immediate disconnect of active sessions."
             : $"Queued immediate disconnect of active sessions for '{selector}' (persistent trust preserved).";
 
         return new AgentControlActionResult

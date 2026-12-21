@@ -120,7 +120,7 @@ public sealed class MirrorStatusCommand : CommandBase<MirrorRootCommand>
         foreach (var session in agentStatus.ActiveSessions)
         {
             context.Output.WriteResultLine(
-                $"    stream={session.StreamId} kind={session.Kind} device={session.ClientDeviceId ?? "-"} grant={session.GrantId ?? "-"} e2ee={session.E2ee.ToString().ToLowerInvariant()} summary={session.Summary ?? "-"}");
+                $"    stream={session.StreamId} kind={session.Kind} device={session.ClientDeviceId ?? "-"} e2ee={session.E2ee.ToString().ToLowerInvariant()} summary={session.Summary ?? "-"}");
         }
 
         context.Output.WriteResultLine(
@@ -156,7 +156,7 @@ public sealed class MirrorDisconnectCommand : CommandBase<MirrorRootCommand>
     [Option("--stream", Description = "Abort a single active stream on the local agent by streamId.")]
     public uint? StreamId { get; set; }
 
-    [Option("--device", Description = "Abort all active streams for a client deviceId or grantId on the local agent.")]
+    [Option("--device", Description = "Abort all active streams for a client device ID on the local agent.")]
     public string? Device { get; set; }
 
     [Option("--revoke", Description = "When combined with --device, also revoke persistent trust in trusted-devices.json.")]
@@ -168,7 +168,7 @@ public sealed class MirrorDisconnectCommand : CommandBase<MirrorRootCommand>
     [Option("--host", Description = "Client-side: unbind a paired host (alias or agentId), notify remote revocation when online, and clear local token.")]
     public string? Host { get; set; }
 
-    [Option("--timeout", Description = "Timeout in seconds for notifying the remote host to revoke the grant when using --host (default: 10).")]
+    [Option("--timeout", Description = "Timeout in seconds for notifying the remote host to revoke access when using --host (default: 10).")]
     public int TimeoutSeconds { get; set; } = 10;
 
     /// <inheritdoc />
@@ -200,7 +200,7 @@ public sealed class MirrorDisconnectCommand : CommandBase<MirrorRootCommand>
         if (selectedModes == 0)
         {
             throw new CommandUsageException(
-                "Specify one target to disconnect: --stream <id>, --device <deviceId|grantId> [--revoke], --agent, or --host <alias|agentId>.",
+                "Specify one target to disconnect: --stream <id>, --device <deviceId> [--revoke], --agent, or --host <alias|agentId>.",
                 "mirror disconnect");
         }
 
@@ -214,7 +214,7 @@ public sealed class MirrorDisconnectCommand : CommandBase<MirrorRootCommand>
         if (Revoke && string.IsNullOrWhiteSpace(Device))
         {
             throw new CommandUsageException(
-                "--revoke can only be used together with --device <deviceId|grantId>.",
+                "--revoke can only be used together with --device <deviceId>.",
                 "mirror disconnect",
                 "--revoke");
         }
@@ -330,7 +330,7 @@ public sealed class MirrorDisconnectCommand : CommandBase<MirrorRootCommand>
         {
             var aliasPart = string.IsNullOrWhiteSpace(hostResult.Host.Alias) ? string.Empty : $" (alias '{hostResult.Host.Alias}')";
             var remoteSuffix = hostResult.RemoteRevoked
-                ? ", revoked remote grant, and cleared cached token."
+                ? ", revoked remote access, and cleared cached token."
                 : " and cleared cached token.";
             context.Output.WriteResultLine($"Disconnected client host '{hostResult.Host.AgentId}'{aliasPart}{remoteSuffix}");
             if (!hostResult.RemoteRevoked && !string.IsNullOrWhiteSpace(hostResult.RemoteRevokeMessage))

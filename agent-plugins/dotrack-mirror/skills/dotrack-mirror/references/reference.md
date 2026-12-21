@@ -13,24 +13,24 @@
 
 | 平台 RID | 适用机器 | 文件名 | SHA-256 |
 | --- | --- | --- | --- |
-| `win-x64` | Windows 10/11、Server 2019+ x64 | `dotrack-plugin-mirror-lite-0.2.4-win-x64.zip` | `8cbaca4f4b77682b207b2e748050443cb5b26499b771a72c79065a7a18c000cb` |
-| `win-arm64` | Windows 11 ARM64 | `dotrack-plugin-mirror-lite-0.2.4-win-arm64.zip` | `b94d800b6219e675f1a11a1cf92bfb2438939187cf0e5e68258db00e6ec82d3c` |
-| `osx-arm64` | macOS Apple Silicon (`uname -m` = `arm64`) | `dotrack-plugin-mirror-lite-0.2.4-osx-arm64.tar.gz` | `4e86a6b09c78359687bcadeeddaed2f83214ff17ff36c91a3706faa824478f8b` |
-| `osx-x64` | macOS Intel (`uname -m` = `x86_64`) | `dotrack-plugin-mirror-lite-0.2.4-osx-x64.tar.gz` | `5549983c540426d5c3e70621722c74dcf30f243d5d4eee8747ad2a65514585d5` |
-| `linux-x64` | Linux x86_64（免 `libicu`） | `dotrack-plugin-mirror-lite-0.2.4-linux-x64.tar.gz` | `0c64bfadcfeb15f14a30ed498ab6b7b369a3f25fe650b3f6cc6f32a3551c8289` |
-| `linux-arm64` | Linux ARM64（免 `libicu`） | `dotrack-plugin-mirror-lite-0.2.4-linux-arm64.tar.gz` | `d972f1459519e1d990fceafce3d04867349b316b628635da314b20e9c9e03526` |
+| `win-x64` | Windows 10/11、Server 2019+ x64 | `dotrack-plugin-mirror-lite-0.2.4-win-x64.zip` | `f040e640ba4d380ff090b8a708a717cd8ca03e553da558e08afdc57746a65940` |
+| `win-arm64` | Windows 11 ARM64 | `dotrack-plugin-mirror-lite-0.2.4-win-arm64.zip` | `55626f5c9ba4712ceeec4b6b86b5cb9dcc403c448a9179afdbf846d868ea47ff` |
+| `osx-arm64` | macOS Apple Silicon (`uname -m` = `arm64`) | `dotrack-plugin-mirror-lite-0.2.4-osx-arm64.tar.gz` | `c486c5c6c747c509b252782226cf0bbdb30dba233decc888565e27a723e20c34` |
+| `osx-x64` | macOS Intel (`uname -m` = `x86_64`) | `dotrack-plugin-mirror-lite-0.2.4-osx-x64.tar.gz` | `96431e247ca2ad2810b082d72816cca9691487d88569faad04c8d7ba0b550a68` |
+| `linux-x64` | Linux x86_64（免 `libicu`） | `dotrack-plugin-mirror-lite-0.2.4-linux-x64.tar.gz` | `8ebd4def5c397b8c98c7a2b7a09f11bdf2d2afe1fc057cf8e6522b382952c605` |
+| `linux-arm64` | Linux ARM64（免 `libicu`） | `dotrack-plugin-mirror-lite-0.2.4-linux-arm64.tar.gz` | `4dfcea3ad047ab5a591517aa45c4664bfa5f16121a18976ad9e338cd1aed8a48` |
 
 ### 标准通用版（`bundle`，`30.8–32.8 MiB`，完整 BCL 兼容任意第三方插件）
 
 | 平台 RID | 适用机器 | 文件名 | SHA-256 |
 | --- | --- | --- | --- |
-| `win-x64` | Windows 10/11、Server 2019+ x64 | `dotrack-plugin-mirror-bundle-0.2.4-win-x64.zip` | `477f55b9c752edf1858555c1de86019f2d0f1d11ee98de39fa7dc2688ecf3a57` |
-| `win-arm64` | Windows 11 ARM64 | `dotrack-plugin-mirror-bundle-0.2.4-win-arm64.zip` | `f428b0756caa2f4cc258574bef7173c240c3fd570ec5993e2d7e8f0576c02788` |
-| `osx-arm64` | macOS Apple Silicon (`uname -m` = `arm64`) | `dotrack-plugin-mirror-bundle-0.2.4-osx-arm64.tar.gz` | `ccf39d962aca2ef688196518acfd29b73d835ce2d040da40500ea0f2ed4c8a87` |
-| `osx-x64` | macOS Intel (`uname -m` = `x86_64`) | `dotrack-plugin-mirror-bundle-0.2.4-osx-x64.tar.gz` | `9dc5c2f9b94e4aac63d8f8a4b43f739c973049472142a863b42cda423e00074c` |
-| `linux-x64` | Linux x86_64（免 `libicu`） | `dotrack-plugin-mirror-bundle-0.2.4-linux-x64.tar.gz` | `76751fd0e53e200833f55d03bf8e0e5d9d81bcfe55f594be54ccc67d100b51e0` |
-| `linux-arm64` | Linux ARM64（免 `libicu`） | `dotrack-plugin-mirror-bundle-0.2.4-linux-arm64.tar.gz` | `c3b9592e5a265cdce807d1459bfb6c1a5f193c22928a0ec991138fde47684c12` |
-| `checksums.txt` | 全 12 归档统一校验清单 | `checksums.txt` | `9f79e49e73a846dc42cfcef2af533b924f2a94ff4d1f113ddd40713f30c20cbd` |
+| `win-x64` | Windows 10/11、Server 2019+ x64 | `dotrack-plugin-mirror-bundle-0.2.4-win-x64.zip` | `8b2cb624f0d2a4200715941e8f631425b41b26d5b7aafa8b9178bffa021f2ad9` |
+| `win-arm64` | Windows 11 ARM64 | `dotrack-plugin-mirror-bundle-0.2.4-win-arm64.zip` | `6aa56d77ba4ffab06a840cd4576bed5dae388e87252137c746e007ba8b1477b0` |
+| `osx-arm64` | macOS Apple Silicon (`uname -m` = `arm64`) | `dotrack-plugin-mirror-bundle-0.2.4-osx-arm64.tar.gz` | `fb7fff421a1ac059e799ea2885b197a55d663294f7aa3f2776a6f487a5d6e832` |
+| `osx-x64` | macOS Intel (`uname -m` = `x86_64`) | `dotrack-plugin-mirror-bundle-0.2.4-osx-x64.tar.gz` | `82d1fcdbe0a3cbdf5d8478c6b131f4dbfed2a781cec62eb43c6a2b26cf484bba` |
+| `linux-x64` | Linux x86_64（免 `libicu`） | `dotrack-plugin-mirror-bundle-0.2.4-linux-x64.tar.gz` | `d453ee5f4624c903868c9b94a05bf8c317af9c72f87484ea0f6d02ed5946bb5a` |
+| `linux-arm64` | Linux ARM64（免 `libicu`） | `dotrack-plugin-mirror-bundle-0.2.4-linux-arm64.tar.gz` | `073f61f0d942f10bb4993aaa428f9a836e4d1f1781294bfbf609e4bc2d07f631` |
+| `checksums.txt` | 全 12 归档统一校验清单 | `checksums.txt` | `2c7d95bc9ddd0e2e72050698c00475ab061b77ccaa8e79e90fedc87cbd1723ab` |
 
 > 浏览器下载 macOS 压缩包如遇 Gatekeeper 拦截，在解压目录执行 `xattr -dr com.apple.quarantine .`。
 > 同 ID 旧版用户安装被更高版本 `[bundled]` 自动接管；若需清理用户安装版可执行 `dotrack plugin uninstall dotrack-plugin-mirror`。
@@ -73,7 +73,7 @@
   "allowedTransferRoots": ["/workspace"],
   "maxFileSizeBytes": 1073741824,
   "devicePolicies": {
-    "dev-ci-readonly-01": {
+    "ci-readonly-a3f9c2": {
       "allowShell": false,
       "allowedCommands": ["git"],
       "allowedCwds": ["/workspace"],
@@ -116,8 +116,8 @@
 
 ### 标识符约束
 
-- `agentId`：`^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`
-- `clientDeviceId`：`^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$`（默认 `dev-<16hex>`）
+- `deviceId`：`^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$`（默认 `<hostname-slug>-<6hex>`，如 `leon-mbp-a3f9c2`；纯非 ASCII 主机名回退 `host-<6hex>`）
+- `agentId`：`^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`（未显式指定 `-a|--agent-id` 时默认复用本机 `deviceId`）
 - `alias`：`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`
 
 ## 5. 自建 Go 中继运维速查（`dotrack-plugin-mirror-relay`）

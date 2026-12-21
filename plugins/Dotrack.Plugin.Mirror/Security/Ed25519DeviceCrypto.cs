@@ -122,14 +122,58 @@ public static class Ed25519DeviceCrypto
         return ComputeFingerprint(publicKeyBytes);
     }
 
+    private const int DefaultDeviceIdSuffixBytes = 3; // 6 lowercase hex characters
+    private const int MaxDefaultDeviceIdSlugLength = 64 - 1 - (DefaultDeviceIdSuffixBytes * 2); // 57
+
     /// <summary>
-    /// Generates a default client device ID in <c>dev-&lt;16hex&gt;</c> format.
+    /// Converts a hostname into a lowercase ASCII slug suitable as the readable prefix of a default device ID.
+    /// Contiguous non-alphanumeric characters collapse into a single <c>'-'</c>, leading/trailing dashes are trimmed,
+    /// length is capped to leave room for the uniqueness suffix, and empty/non-ASCII inputs fall back to <c>"host"</c>.
     /// </summary>
-    public static string GenerateDefaultDeviceId()
+    public static string BuildHostnameSlug(string? machineName = null)
     {
-        Span<byte> bytes = stackalloc byte[8];
+        const string fallback = "host";
+        var raw = (machineName ?? Environment.MachineName)?.Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            return fallback;
+        }
+
+        var sb = new StringBuilder(Math.Min(raw.Length, MaxDefaultDeviceIdSlugLength));
+        var lastWasDash = false;
+        foreach (var ch in raw)
+        {
+            if (char.IsAsciiLetterOrDigit(ch))
+            {
+                sb.Append(char.ToLowerInvariant(ch));
+                lastWasDash = false;
+            }
+            else if (sb.Length > 0 && !lastWasDash)
+            {
+                sb.Append('-');
+                lastWasDash = true;
+            }
+        }
+
+        var slug = sb.ToString().Trim('-');
+        if (slug.Length > MaxDefaultDeviceIdSlugLength)
+        {
+            slug = slug[..MaxDefaultDeviceIdSlugLength].TrimEnd('-');
+        }
+
+        return string.IsNullOrEmpty(slug) ? fallback : slug;
+    }
+
+    /// <summary>
+    /// Generates a readable, unique default device ID in <c>&lt;hostname-slug&gt;-&lt;6hex&gt;</c> format
+    /// (falling back to <c>host-&lt;6hex&gt;</c> when the hostname contains no ASCII alphanumerics).
+    /// </summary>
+    public static string GenerateDefaultDeviceId(string? machineName = null)
+    {
+        var slug = BuildHostnameSlug(machineName);
+        Span<byte> bytes = stackalloc byte[DefaultDeviceIdSuffixBytes];
         RandomNumberGenerator.Fill(bytes);
-        return $"dev-{Convert.ToHexString(bytes).ToLowerInvariant()}";
+        return $"{slug}-{Convert.ToHexString(bytes).ToLowerInvariant()}";
     }
 
     /// <summary>

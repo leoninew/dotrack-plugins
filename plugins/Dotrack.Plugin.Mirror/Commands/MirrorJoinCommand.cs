@@ -354,7 +354,7 @@ public sealed class MirrorJoinCommand : CommandBase<MirrorRootCommand>
         {
             var aliasPart = string.IsNullOrWhiteSpace(finalAlias) ? string.Empty : $" (alias '{finalAlias}')";
             context.Output.WriteResultLine($"Joined host '{targetAgentId}'{aliasPart} via {normalizedRelayUrl}.");
-            context.Output.WriteResultLine($"  Grant ID    : {grantId ?? "n/a"}");
+            context.Output.WriteResultLine($"  Device ID   : {identity.DeviceId}");
             if (!string.IsNullOrWhiteSpace(agentFingerprint))
             {
                 context.Output.WriteResultLine($"  Agent Key   : {agentFingerprint} (pinned)");

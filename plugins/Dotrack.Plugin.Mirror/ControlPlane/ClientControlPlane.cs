@@ -290,8 +290,15 @@ public sealed class ClientControlPlane : IClientControlPlane
         int timeoutSeconds,
         CancellationToken cancellationToken)
     {
+        var localIdentity = _identityStore?.TryGet(dataDirectory);
+        var revokeSelector = !string.IsNullOrWhiteSpace(target.ClientDeviceId)
+            ? target.ClientDeviceId
+            : !string.IsNullOrWhiteSpace(localIdentity?.DeviceId)
+                ? localIdentity.DeviceId
+                : "<deviceId>";
+
         string BuildLocalOnlyNote(string reasonCode) =>
-            $"Remote host unreachable ({reasonCode}); removed local entry only. If still trusted on the host, run 'dotrack mirror trust revoke {target.GrantId}'.";
+            $"Remote host unreachable ({reasonCode}); removed local entry only. If still trusted on the host, run 'dotrack mirror trust revoke {revokeSelector}'.";
 
         if (_relayHttpClient is null || _identityStore is null)
         {
@@ -305,7 +312,7 @@ public sealed class ClientControlPlane : IClientControlPlane
             return (false, MirrorErrorCodes.InvalidRequest, BuildLocalOnlyNote(MirrorErrorCodes.InvalidRequest));
         }
 
-        var identity = _identityStore.TryGet(dataDirectory);
+        var identity = localIdentity;
         var privateKeySeed = _identityStore.TryGetPrivateKeySeed(secrets);
         if (identity is null || string.IsNullOrEmpty(privateKeySeed))
         {

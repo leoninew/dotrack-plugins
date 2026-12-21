@@ -328,13 +328,14 @@ public sealed class SymmetricUnbindTests : IDisposable
         FakeCommandContext SeedClient(string name, string agentId, string alias, string grantId)
         {
             var ctx = new FakeCommandContext(OutputFormat.Json, tempRoot: Path.Combine(_tempRoot, name));
-            _ = identityStore.EnsureInitialized(ctx.Paths.DataDirectory, ctx.Secrets, new DeviceInitOptions { AllowCleartextFallback = true });
+            var init = identityStore.EnsureInitialized(ctx.Paths.DataDirectory, ctx.Secrets, new DeviceInitOptions { AllowCleartextFallback = true });
             trustStore.SavePairedTarget(ctx.Paths.DataDirectory, new PairedTargetRecord
             {
                 AgentId = agentId,
                 Alias = alias,
                 RelayUrl = "https://relay.example.com",
                 GrantId = grantId,
+                ClientDeviceId = init.Identity.DeviceId,
                 PairedAt = DateTimeOffset.UtcNow.ToString("O"),
             });
             ctx.Secrets.SetSecret(MirrorProtocolConstants.SecretStoreScope, MirrorSecretKeys.BuildDeviceGrantTokenKey(agentId), "mdt_cached");
@@ -368,9 +369,10 @@ public sealed class SymmetricUnbindTests : IDisposable
         }
         Assert.Null(trustStore.TryGetPairedTarget(onlineCtx.Paths.DataDirectory, "agent-online"));
 
-        // 2. Offline 503 agent_offline via disconnect --host clears local and returns 0 with note
+        // 2. Offline 503 agent_offline via disconnect --host clears local and returns 0 with deviceId note
         handler = _ => JsonResp(HttpStatusCode.ServiceUnavailable, """{"code":"agent_offline","message":"Target agent is not connected"}""");
         var offlineCtx = SeedClient("offline", "agent-offline", "box", "grt_offline");
+        var offlineDeviceId = identityStore.TryGet(offlineCtx.Paths.DataDirectory)!.DeviceId;
         Assert.Equal(ExitCodes.Success, await new MirrorDisconnectCommand(agentControl, clientControl) { Host = "box" }.ExecuteAsync(offlineCtx));
         using (var doc = JsonDocument.Parse(offlineCtx.OutputWriter.StdoutText))
         {
@@ -378,7 +380,7 @@ public sealed class SymmetricUnbindTests : IDisposable
             Assert.True(doc.RootElement.GetProperty("removed").GetBoolean());
             Assert.False(doc.RootElement.GetProperty("remoteRevoked").GetBoolean());
             Assert.Equal("agent_offline", doc.RootElement.GetProperty("remoteRevokeReason").GetString());
-            Assert.Contains("trust revoke grt_offline", doc.RootElement.GetProperty("remoteRevokeMessage").GetString(), StringComparison.Ordinal);
+            Assert.Contains($"trust revoke {offlineDeviceId}", doc.RootElement.GetProperty("remoteRevokeMessage").GetString(), StringComparison.Ordinal);
         }
 
         // 3. Old relay 404 (no JSON error body) -> remoteRevokeReason="http_404", still exit 0

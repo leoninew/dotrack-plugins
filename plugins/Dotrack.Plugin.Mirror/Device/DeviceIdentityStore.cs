@@ -10,7 +10,7 @@ namespace Dotrack.Plugin.Mirror.Device;
 /// </summary>
 public sealed record DeviceIdentity
 {
-    /// <summary>Unique client device identifier (<c>dev-&lt;16hex&gt;</c> or operator-specified).</summary>
+    /// <summary>Unique device identifier (<c>&lt;hostname-slug&gt;-&lt;6hex&gt;</c> or operator-specified).</summary>
     public string DeviceId { get; init; } = string.Empty;
 
     /// <summary>Human-friendly label describing this device.</summary>
@@ -37,7 +37,7 @@ public sealed record DeviceIdentity
 /// </summary>
 public sealed record DeviceInitOptions
 {
-    /// <summary>Optional custom <c>clientDeviceId</c> overriding the generated <c>dev-&lt;16hex&gt;</c> ID.</summary>
+    /// <summary>Optional custom <c>deviceId</c> overriding the generated <c>&lt;hostname-slug&gt;-&lt;6hex&gt;</c> ID.</summary>
     public string? DeviceId { get; init; }
 
     /// <summary>Optional device label (defaults to <see cref="Environment.MachineName"/>).</summary>

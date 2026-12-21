@@ -189,7 +189,7 @@ public sealed class MirrorHostsRenameCommand : CommandBase<MirrorHostsCommand>
 /// Removes a paired host from the local inventory and clears its cached device grant token
 /// (<c>dotrack mirror hosts remove &lt;selector&gt;</c> / <c>rm</c>).
 /// </summary>
-[Command("remove", Aliases = ["rm"], Description = "Remove a paired host, clear its cached grant token, and unset default if matched.")]
+[Command("remove", Aliases = ["rm"], Description = "Remove a paired host, revoke remote access when online, and clear local credentials.")]
 public sealed class MirrorHostsRemoveCommand : CommandBase<MirrorHostsCommand>
 {
     private readonly IClientControlPlane _clientControlPlane;
@@ -206,7 +206,7 @@ public sealed class MirrorHostsRemoveCommand : CommandBase<MirrorHostsCommand>
     [Argument(0, "selector", Description = "Paired host alias or agentId to remove.", Required = true)]
     public string Selector { get; set; } = string.Empty;
 
-    [Option("--timeout", Description = "Timeout in seconds for notifying the remote host to revoke the grant (default: 10).")]
+    [Option("--timeout", Description = "Timeout in seconds for notifying the remote host when unbinding (default: 10).")]
     public int TimeoutSeconds { get; set; } = 10;
 
     /// <inheritdoc />
@@ -280,7 +280,7 @@ public sealed class MirrorHostsRemoveCommand : CommandBase<MirrorHostsCommand>
         else
         {
             var aliasPart = string.IsNullOrWhiteSpace(result.Host.Alias) ? string.Empty : $" (alias '{result.Host.Alias}')";
-            var remoteSuffix = result.RemoteRevoked ? " and revoked remote grant." : ".";
+            var remoteSuffix = result.RemoteRevoked ? " and revoked remote access." : ".";
             context.Output.WriteResultLine($"Removed paired host '{result.Host.AgentId}'{aliasPart}{remoteSuffix}");
             if (!result.RemoteRevoked && !string.IsNullOrWhiteSpace(result.RemoteRevokeMessage))
             {

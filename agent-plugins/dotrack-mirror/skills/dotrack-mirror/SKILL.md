@@ -9,7 +9,7 @@ description: 使用 Dotrack Mirror 插件（dotrack-plugin-mirror，命令 `dotr
 
 ## 1. 先判角色与检查环境
 
-同一台机器可同时承担两种角色（共享同一套本机 Ed25519 设备密钥对），但操作流程严格按角色区分：
+同一台机器可同时承担两种角色（共享同一套本机 Ed25519 密钥对与可读唯一设备 ID `<hostname-slug>-<6位hex>`，`mirror up` 省略 `-a` 时默认复用该设备 ID），操作流程按角色区分：
 
 | 角色 | 典型意图 | 网络要求 | 核心入口 |
 | --- | --- | --- | --- |
@@ -119,12 +119,12 @@ dotrack mirror device rotate --label "Host-2026"
 
 # 查看已授权控制机与撤销授权（在线即时中止所有关联流与整棵子进程树；离线同样持久化生效）
 dotrack mirror trust list [--include-revoked] [--output json]
-dotrack mirror trust revoke <deviceId|grantId>
+dotrack mirror trust revoke <deviceId>
 
 # 精准掐断单条流 / 踢下某设备全部活跃会话 / 停机（以下选项互斥；--revoke 仅可配 --device）
 dotrack mirror disconnect --stream <streamId>
-dotrack mirror disconnect --device <deviceId|grantId>
-dotrack mirror disconnect --device <deviceId|grantId> --revoke
+dotrack mirror disconnect --device <deviceId>
+dotrack mirror disconnect --device <deviceId> --revoke
 dotrack mirror disconnect --agent
 ```
 
@@ -159,7 +159,7 @@ dotrack mirror join <新dmj1_...> --as win --force-pair
 dotrack mirror hosts
 dotrack mirror ls --probe --tag prod --output json
 
-# 切换默认目标、重命名别名、对等解除绑定（在线自动同步撤销远端 grantId；离线/旧中继 404 直接清本地并提示）
+# 切换默认目标、重命名别名、对等解除绑定（在线自动同步撤销远端授权；离线/旧中继 404 直接清本地并提示）
 dotrack mirror use win
 dotrack mirror hosts rename win win-office
 dotrack mirror hosts remove staging [--timeout 10]   # 等价：dotrack mirror disconnect --host staging

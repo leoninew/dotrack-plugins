@@ -67,7 +67,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
     [Option("-r|--relay", Description = "Relay base URL (persisted to the active profile; inherits existing config if omitted).")]
     public string? Relay { get; set; }
 
-    [Option("-a|--agent-id", Description = "Optional agent ID matching ^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$ (defaults to profile setting or sanitized hostname).")]
+    [Option("-a|--agent-id", Description = "Optional agent ID matching ^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$ (defaults to profile setting or this machine's device ID).")]
     public string? AgentId { get; set; }
 
     [Option("--workdir", Description = "Default working directory persisted for mirror executions.")]
@@ -200,30 +200,35 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         }
 
         var settings = MirrorSettings.FromContext(context, _profileStore);
-        var validatedAgentId = !string.IsNullOrWhiteSpace(AgentId)
+        var existingIdentity = _identityStore.TryGet(context.Paths.DataDirectory);
+        string? preResolvedAgentId = !string.IsNullOrWhiteSpace(AgentId)
             ? AgentIdValidator.ValidateOrThrow(AgentId, "mirror up", "--agent-id")
             : !string.IsNullOrWhiteSpace(settings.AgentId)
                 ? AgentIdValidator.ValidateOrThrow(settings.AgentId, "mirror up", "--agent-id")
-                : AgentIdValidator.ResolveDefaultFromHostname();
+                : existingIdentity is not null && AgentIdValidator.IsValid(existingIdentity.DeviceId)
+                    ? existingIdentity.DeviceId
+                    : null;
 
         // Smart anti-hijack reuse: if an active local agent is already running for this agentId,
         // issue a fresh join token without stealing its live relay tunnel.
         var existingState = _runtimeStateStore.Read(context.Paths.DataDirectory);
-        if (_runtimeStateStore.IsAgentAlive(existingState, validatedAgentId) && existingState is not null)
+        if (preResolvedAgentId is not null &&
+            _runtimeStateStore.IsAgentAlive(existingState, preResolvedAgentId) &&
+            existingState is not null)
         {
             var runningRelay = !string.IsNullOrWhiteSpace(existingState.RelayUrl)
                 ? existingState.RelayUrl.Trim().TrimEnd('/')
                 : MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror up").ToString().TrimEnd('/');
             var fingerprint = !string.IsNullOrWhiteSpace(existingState.AgentFingerprint)
                 ? existingState.AgentFingerprint
-                : _identityStore.TryGet(context.Paths.DataDirectory)?.Fingerprint;
+                : existingIdentity?.Fingerprint;
 
             IssuedJoinTokenResult? freshToken = null;
             if (!NoJoinCode)
             {
                 freshToken = _agentControlPlane.IssueJoinToken(
                     context.Paths.DataDirectory,
-                    validatedAgentId,
+                    preResolvedAgentId,
                     runningRelay,
                     JoinCodeTtlSeconds,
                     JoinCodeUses,
@@ -241,7 +246,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                     AlreadyRunning = true,
                     existingState.Pid,
                     existingState.HostingMode,
-                    AgentId = validatedAgentId,
+                    AgentId = preResolvedAgentId,
                     RelayUrl = runningRelay,
                     existingState.State,
                     existingState.Generation,
@@ -256,7 +261,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             else
             {
                 context.Output.WriteResultLine(
-                    $"Mirror agent '{validatedAgentId}' is already running (pid={existingState.Pid}, state={existingState.State}, generation={existingState.Generation}). Reusing existing tunnel.");
+                    $"Mirror agent '{preResolvedAgentId}' is already running (pid={existingState.Pid}, state={existingState.State}, generation={existingState.Generation}). Reusing existing tunnel.");
                 if (freshToken is not null)
                 {
                     context.Output.WriteResultLine($"  Join Token : {freshToken.JoinToken}");
@@ -309,6 +314,10 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         }
 
         var identity = initResult.Identity;
+        var validatedAgentId = preResolvedAgentId
+            ?? (AgentIdValidator.IsValid(identity.DeviceId)
+                ? identity.DeviceId
+                : AgentIdValidator.ResolveDefaultFromHostname());
         var agentSeed = _identityStore.TryGetPrivateKeySeed(context.Secrets);
         if (string.IsNullOrEmpty(agentSeed))
         {

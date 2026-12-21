@@ -20,7 +20,7 @@ public sealed class MirrorTrustListCommand(TrustedDeviceStore trustStore) : Comm
 {
     private readonly TrustedDeviceStore _trustStore = trustStore ?? throw new ArgumentNullException(nameof(trustStore));
 
-    [Option("--include-revoked", Description = "Include revoked client device grants in the output.")]
+    [Option("--include-revoked", Description = "Include revoked client devices in the output.")]
     public bool IncludeRevoked { get; set; }
 
     /// <inheritdoc />
@@ -49,7 +49,7 @@ public sealed class MirrorTrustListCommand(TrustedDeviceStore trustStore) : Comm
             {
                 var status = d.Revoked ? $"revoked ({d.RevokedAt})" : "active";
                 context.Output.WriteResultLine(
-                    $"{d.DeviceId}\t{d.GrantId}\t{d.Fingerprint}\t{d.Label}\t{status}\tapproved={d.ApprovedAt}");
+                    $"{d.DeviceId}\t{d.Fingerprint}\t{d.Label}\t{status}\tapproved={d.ApprovedAt}");
             }
         }
 
@@ -60,12 +60,12 @@ public sealed class MirrorTrustListCommand(TrustedDeviceStore trustStore) : Comm
 /// <summary>
 /// Revokes a trusted client device grant by device ID or grant ID (effective both online and offline).
 /// </summary>
-[Command("revoke", Description = "Revoke a trusted client device by device ID or grant ID.")]
+[Command("revoke", Description = "Revoke a trusted client device by device ID.")]
 public sealed class MirrorTrustRevokeCommand(TrustedDeviceStore trustStore) : CommandBase<MirrorTrustCommand>
 {
     private readonly TrustedDeviceStore _trustStore = trustStore ?? throw new ArgumentNullException(nameof(trustStore));
 
-    [Argument(0, "deviceIdOrGrantId", Description = "Trusted client device ID or grant ID (grt_...) to revoke.", Required = true)]
+    [Argument(0, "deviceId", Description = "Trusted client device ID to revoke.", Required = true)]
     public string DeviceIdOrGrantId { get; set; } = string.Empty;
 
     /// <inheritdoc />
@@ -75,7 +75,7 @@ public sealed class MirrorTrustRevokeCommand(TrustedDeviceStore trustStore) : Co
 
         if (string.IsNullOrWhiteSpace(DeviceIdOrGrantId))
         {
-            throw new CommandUsageException("A trusted device ID or grant ID is required.", "mirror trust revoke", "deviceIdOrGrantId");
+            throw new CommandUsageException("A trusted device ID is required.", "mirror trust revoke", "deviceId");
         }
 
         try
@@ -100,7 +100,7 @@ public sealed class MirrorTrustRevokeCommand(TrustedDeviceStore trustStore) : Co
             {
                 var statusText = result.AlreadyRevoked ? "was already revoked" : "has been revoked";
                 context.Output.WriteResultLine(
-                    $"Device '{result.Device.DeviceId}' (grant={result.Device.GrantId}) {statusText}.");
+                    $"Device '{result.Device.DeviceId}' {statusText}.");
             }
 
             return Task.FromResult(ExitCodes.Success);
