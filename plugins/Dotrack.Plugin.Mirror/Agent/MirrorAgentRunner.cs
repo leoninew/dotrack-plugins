@@ -974,6 +974,53 @@ public sealed class MirrorAgentRunner
                         exchangeRes));
                     break;
 
+                case MirrorFrameType.GrantSelfRevoke:
+                    var selfRevokeReq = frame.DecodeJsonPayload<GrantSelfRevokePayload>();
+                    var selfRevokeRes = deviceAuthService.HandleSelfRevoke(selfRevokeReq);
+                    if (selfRevokeRes.Ok && !selfRevokeRes.AlreadyRevoked && !string.IsNullOrEmpty(selfRevokeRes.GrantId))
+                    {
+                        var aborted = executor.AbortStreamsByGrant(
+                            selfRevokeRes.GrantId,
+                            MirrorErrorCodes.DeviceRevoked,
+                            "Device authorization was unbound by client.") +
+                            fileTransferHandler.AbortStreamsByGrant(
+                                selfRevokeRes.GrantId,
+                                MirrorErrorCodes.DeviceRevoked,
+                                "Device authorization was unbound by client.");
+                        selfRevokeRes = selfRevokeRes with { ClosedStreams = aborted };
+
+                        sender.TryEnqueueControl(MirrorFrame.CreateJson(
+                            MirrorFrameType.GrantRevoked,
+                            streamId: 0,
+                            MirrorFrameFlags.Fin,
+                            new GrantRevokedPayload
+                            {
+                                GrantId = selfRevokeRes.GrantId,
+                                ClientDeviceId = selfRevokeReq.ClientDeviceId,
+                            }));
+
+                        eventSink.Emit(new MirrorLifecycleEvent
+                        {
+                            Event = "device_self_revoked",
+                            AgentId = agentId,
+                            Generation = generation,
+                            ClientDeviceId = selfRevokeReq.ClientDeviceId,
+                            GrantId = selfRevokeRes.GrantId,
+                            Summary = $"abortedStreams={aborted}",
+                        });
+
+                        stderrWriter.WriteLine(
+                            $"[mirror:self-revoked] Client '{selfRevokeReq.ClientDeviceId}' unbound grant '{selfRevokeRes.GrantId}' (localAbortedStreams={aborted}).");
+                        stderrWriter.Flush();
+                    }
+
+                    sender.TryEnqueueControl(MirrorFrame.CreateJson(
+                        MirrorFrameType.GrantSelfRevokeResult,
+                        streamId: 0,
+                        MirrorFrameFlags.Fin,
+                        selfRevokeRes));
+                    break;
+
                 case MirrorFrameType.JobControl:
                     var jobReq = frame.DecodeJsonPayload<JobControlPayload>();
                     _ = Task.Run(async () =>

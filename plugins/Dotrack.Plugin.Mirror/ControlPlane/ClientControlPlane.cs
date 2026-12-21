@@ -1,9 +1,12 @@
+using System.Globalization;
+using System.Net;
 using Dotrack.Abstractions.Security;
 using Dotrack.Plugin.Mirror.Configuration;
 using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Relay;
 using Dotrack.Plugin.Mirror.Security;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Dotrack.Plugin.Mirror.ControlPlane;
 
@@ -17,18 +20,36 @@ public sealed class ClientControlPlane : IClientControlPlane
     private readonly TrustedDeviceStore _trustStore;
     private readonly MirrorProfileSettingsStore _profileStore;
     private readonly MirrorPingService _pingService;
+    private readonly IRelayHttpClient? _relayHttpClient;
+    private readonly DeviceIdentityStore? _identityStore;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="ClientControlPlane"/> class.
+    /// Initializes a new instance of the <see cref="ClientControlPlane"/> class for local-only operations.
     /// </summary>
     public ClientControlPlane(
         TrustedDeviceStore trustStore,
         MirrorProfileSettingsStore profileStore,
         MirrorPingService pingService)
+        : this(trustStore, profileStore, pingService, relayHttpClient: null, identityStore: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ClientControlPlane"/> class with online self-revoke support.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public ClientControlPlane(
+        TrustedDeviceStore trustStore,
+        MirrorProfileSettingsStore profileStore,
+        MirrorPingService pingService,
+        IRelayHttpClient? relayHttpClient,
+        DeviceIdentityStore? identityStore)
     {
         _trustStore = trustStore ?? throw new ArgumentNullException(nameof(trustStore));
         _profileStore = profileStore ?? throw new ArgumentNullException(nameof(profileStore));
         _pingService = pingService ?? throw new ArgumentNullException(nameof(pingService));
+        _relayHttpClient = relayHttpClient;
+        _identityStore = identityStore;
     }
 
     /// <inheritdoc />
@@ -223,5 +244,128 @@ public sealed class ClientControlPlane : IClientControlPlane
             GrantTokenCleared = tokenCleared,
             DefaultTargetCleared = defaultCleared,
         };
+    }
+
+    /// <inheritdoc />
+    public async Task<HostDisconnectResult> DisconnectHostWithRemoteRevokeAsync(
+        string dataDirectory,
+        string? profileName,
+        string selector,
+        ISecretStore secrets,
+        int timeoutSeconds = 10,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(secrets);
+
+        var target = _trustStore.ResolvePairedTarget(dataDirectory, selector);
+        if (target is null)
+        {
+            return new HostDisconnectResult
+            {
+                SchemaVersion = ControlPlaneSchema.CurrentVersion,
+                Removed = false,
+            };
+        }
+
+        var (remoteRevoked, reason, note) = await TryRevokeRemoteAsync(
+            dataDirectory,
+            target,
+            secrets,
+            timeoutSeconds,
+            cancellationToken).ConfigureAwait(false);
+
+        var localResult = DisconnectHost(dataDirectory, profileName, target.AgentId, secrets);
+        return localResult with
+        {
+            RemoteRevoked = remoteRevoked,
+            RemoteRevokeReason = reason,
+            RemoteRevokeMessage = note,
+        };
+    }
+
+    private async Task<(bool RemoteRevoked, string? Reason, string? Message)> TryRevokeRemoteAsync(
+        string dataDirectory,
+        PairedTargetRecord target,
+        ISecretStore secrets,
+        int timeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        string BuildLocalOnlyNote(string reasonCode) =>
+            $"Remote host unreachable ({reasonCode}); removed local entry only. If still trusted on the host, run 'dotrack mirror trust revoke {target.GrantId}'.";
+
+        if (_relayHttpClient is null || _identityStore is null)
+        {
+            return (false, "local_only_client", BuildLocalOnlyNote("local_only_client"));
+        }
+
+        if (string.IsNullOrWhiteSpace(target.GrantId) ||
+            string.IsNullOrWhiteSpace(target.RelayUrl) ||
+            !Uri.TryCreate(target.RelayUrl, UriKind.Absolute, out var relayUri))
+        {
+            return (false, MirrorErrorCodes.InvalidRequest, BuildLocalOnlyNote(MirrorErrorCodes.InvalidRequest));
+        }
+
+        var identity = _identityStore.TryGet(dataDirectory);
+        var privateKeySeed = _identityStore.TryGetPrivateKeySeed(secrets);
+        if (identity is null || string.IsNullOrEmpty(privateKeySeed))
+        {
+            return (false, MirrorErrorCodes.InvalidDeviceAuth, BuildLocalOnlyNote(MirrorErrorCodes.InvalidDeviceAuth));
+        }
+
+        var timestamp = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+        var canonical = Ed25519DeviceCrypto.BuildSelfRevokeMessage(
+            target.AgentId,
+            identity.DeviceId,
+            target.GrantId,
+            timestamp);
+        var signature = Ed25519DeviceCrypto.SignBase64Url(privateKeySeed, canonical);
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 1, 120)));
+
+        try
+        {
+            var response = await _relayHttpClient
+                .RevokeSelfAsync(
+                    relayUri,
+                    new DeviceSelfRevokeRequest
+                    {
+                        AgentId = target.AgentId,
+                        ClientDeviceId = identity.DeviceId,
+                        GrantId = target.GrantId,
+                        Timestamp = timestamp,
+                        Signature = signature,
+                    },
+                    timeoutCts.Token)
+                .ConfigureAwait(false);
+
+            if (response.Ok && response.Revoked)
+            {
+                return (true, response.AlreadyRevoked ? "already_revoked" : null, null);
+            }
+
+            return (false, MirrorErrorCodes.InternalError, BuildLocalOnlyNote(MirrorErrorCodes.InternalError));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, MirrorErrorCodes.RelayUnreachable, BuildLocalOnlyNote(MirrorErrorCodes.RelayUnreachable));
+        }
+        catch (RelayRequestException ex)
+        {
+            if (string.Equals(ex.ErrorCode, MirrorErrorCodes.DeviceRevoked, StringComparison.Ordinal))
+            {
+                return (true, MirrorErrorCodes.DeviceRevoked, null);
+            }
+
+            var effectiveReason = ex.StatusCode == HttpStatusCode.NotFound &&
+                string.Equals(ex.ErrorCode, MirrorErrorCodes.RelayUnreachable, StringComparison.Ordinal)
+                ? "http_404"
+                : ex.ErrorCode;
+            return (false, effectiveReason, BuildLocalOnlyNote(effectiveReason));
+        }
     }
 }

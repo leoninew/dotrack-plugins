@@ -273,6 +273,30 @@ public static class Ed25519DeviceCrypto
     }
 
     /// <summary>
+    /// Builds the domain-separated canonical <c>self-revoke</c> message for symmetric client-initiated unbinding
+    /// (<c>SPEC.md</c> Section 14.1, UTF-8, LF-separated, no trailing LF).
+    /// </summary>
+    public static string BuildSelfRevokeMessage(
+        string agentId,
+        string clientDeviceId,
+        string grantId,
+        string timestamp)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(agentId);
+        ArgumentException.ThrowIfNullOrEmpty(clientDeviceId);
+        ArgumentException.ThrowIfNullOrEmpty(grantId);
+        ArgumentException.ThrowIfNullOrEmpty(timestamp);
+
+        return string.Join(
+            '\n',
+            MirrorProtocolConstants.SelfRevokeDomainPrefix,
+            agentId,
+            clientDeviceId,
+            grantId,
+            timestamp);
+    }
+
+    /// <summary>
     /// Signs <paramref name="message"/> (UTF-8) with the raw 32-byte Ed25519 seed and returns an unpadded base64url 64-byte signature.
     /// </summary>
     public static string SignBase64Url(string seedBase64Url, string message)

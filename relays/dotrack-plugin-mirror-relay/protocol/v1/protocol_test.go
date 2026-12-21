@@ -444,6 +444,8 @@ func TestControlPriorityAndSignals(t *testing.T) {
 		{v1.FramePong, 0},
 		{v1.FrameAuthChallenge, 0},
 		{v1.FrameAuthResponse, 0},
+		{v1.FrameGrantSelfRevoke, 0},
+		{v1.FrameGrantSelfRevokeResult, 0},
 		{v1.FrameExecSignal, 1},
 		{v1.FrameStreamWindow, 42},
 		{v1.FrameStreamReset, 42},
@@ -2149,5 +2151,239 @@ func TestSharedJoinTokenFixtureContract(t *testing.T) {
 	oversized := v1.JoinTokenPrefix + strings.Repeat("a", v1.MaxJoinTokenLength)
 	if _, err := v1.ParseJoinToken(oversized); !errors.Is(err, v1.ErrInvalidJoinToken) {
 		t.Fatalf("expected oversized token to fail with ErrInvalidJoinToken, got %v", err)
+	}
+}
+
+func TestSharedSymmetricUnbindFixtureContract(t *testing.T) {
+	fixturePath := filepath.Join("..", "..", "..", "..", "protocol", "mirror-v1", "fixtures", "symmetric_unbind.json")
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("read shared symmetric_unbind fixture %s: %v", fixturePath, err)
+	}
+
+	var fx struct {
+		DomainPrefix   string           `json:"domainPrefix"`
+		MaxSkewSeconds int              `json:"maxSkewSeconds"`
+		FrameTypes     map[string]uint8 `json:"frameTypes"`
+		Ed25519Vector  struct {
+			SeedHex                    string `json:"seedHex"`
+			SeedBase64Url              string `json:"seedBase64Url"`
+			PublicKeyHex               string `json:"publicKeyHex"`
+			PublicKeyBase64Url         string `json:"publicKeyBase64Url"`
+			Fingerprint                string `json:"fingerprint"`
+			AgentID                    string `json:"agentId"`
+			ClientDeviceID             string `json:"clientDeviceId"`
+			GrantID                    string `json:"grantId"`
+			Timestamp                  string `json:"timestamp"`
+			CanonicalMessage           string `json:"canonicalMessage"`
+			CanonicalPayload           string `json:"canonicalPayload"`
+			CanonicalPayloadHex        string `json:"canonicalPayloadHex"`
+			SignatureBase64Url         string `json:"signatureBase64Url"`
+			TamperedGrantID            string `json:"tamperedGrantId"`
+			TamperedSignatureBase64Url string `json:"tamperedSignatureBase64Url"`
+		} `json:"ed25519Vector"`
+		FrameSamples []struct {
+			Name      string          `json:"name"`
+			Version   uint8           `json:"version"`
+			Type      uint8           `json:"type"`
+			StreamID  uint32          `json:"streamId"`
+			Flags     uint16          `json:"flags"`
+			HeaderHex string          `json:"headerHex"`
+			WireHex   string          `json:"wireHex"`
+			Payload   json.RawMessage `json:"payload"`
+		} `json:"frameSamples"`
+		HTTPSamples struct {
+			Method    string          `json:"method"`
+			Path      string          `json:"path"`
+			Request   json.RawMessage `json:"request"`
+			Responses map[string]struct {
+				Status int             `json:"status"`
+				Body   json.RawMessage `json:"body"`
+			} `json:"responses"`
+		} `json:"httpSamples"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("unmarshal symmetric_unbind.json: %v", err)
+	}
+
+	if fx.DomainPrefix != v1.SelfRevokeDomainPrefix {
+		t.Fatalf("domainPrefix mismatch: want=%q got=%q", fx.DomainPrefix, v1.SelfRevokeDomainPrefix)
+	}
+	if fx.MaxSkewSeconds != v1.SelfRevokeMaxSkewSeconds {
+		t.Fatalf("maxSkewSeconds mismatch: want=%d got=%d", fx.MaxSkewSeconds, v1.SelfRevokeMaxSkewSeconds)
+	}
+
+	wantFrameTypes := map[string]v1.FrameType{
+		"grantSelfRevoke":       v1.FrameGrantSelfRevoke,
+		"grantSelfRevokeResult": v1.FrameGrantSelfRevokeResult,
+	}
+	if len(fx.FrameTypes) != len(wantFrameTypes) {
+		t.Fatalf("frameTypes count mismatch: fixture=%d go=%d", len(fx.FrameTypes), len(wantFrameTypes))
+	}
+	for k, want := range wantFrameTypes {
+		got, ok := fx.FrameTypes[k]
+		if !ok || got != uint8(want) {
+			t.Fatalf("frameType %s mismatch: fixture=%d (%v) go=%d", k, got, ok, want)
+		}
+		if !v1.IsValidFrameType(want) {
+			t.Fatalf("expected frameType %s (%d) to be valid", k, want)
+		}
+		if !v1.IsControlPriority(want, 0) {
+			t.Fatalf("expected frameType %s (%d) to be control priority", k, want)
+		}
+		// Even with non-zero streamID, control frame switch keeps control priority.
+		if !v1.IsControlPriority(want, 1) {
+			t.Fatalf("expected frameType %s (%d) to stay control priority", k, want)
+		}
+	}
+
+	vec := fx.Ed25519Vector
+	seedHex, err := hex.DecodeString(vec.SeedHex)
+	if err != nil {
+		t.Fatalf("decode seedHex: %v", err)
+	}
+	seedB64, err := base64.RawURLEncoding.DecodeString(vec.SeedBase64Url)
+	if err != nil {
+		t.Fatalf("decode seedBase64Url: %v", err)
+	}
+	if !bytes.Equal(seedHex, seedB64) {
+		t.Fatal("seedHex and seedBase64Url mismatch")
+	}
+
+	priv := ed25519.NewKeyFromSeed(seedHex)
+	pub := priv.Public().(ed25519.PublicKey)
+	if got := hex.EncodeToString(pub); got != vec.PublicKeyHex {
+		t.Fatalf("publicKeyHex mismatch: want=%s got=%s", vec.PublicKeyHex, got)
+	}
+	if got := base64.RawURLEncoding.EncodeToString(pub); got != vec.PublicKeyBase64Url {
+		t.Fatalf("publicKeyBase64Url mismatch: want=%s got=%s", vec.PublicKeyBase64Url, got)
+	}
+	if got := v1.PublicKeyFingerprint(pub); got != vec.Fingerprint {
+		t.Fatalf("fingerprint mismatch: want=%s got=%s", vec.Fingerprint, got)
+	}
+
+	canonical := v1.BuildSelfRevokeMessage(vec.AgentID, vec.ClientDeviceID, vec.GrantID, vec.Timestamp)
+	if canonical != vec.CanonicalMessage || canonical != vec.CanonicalPayload {
+		t.Fatalf("canonical message mismatch:\nwant=%q\ngot =%q", vec.CanonicalMessage, canonical)
+	}
+	if gotHex := hex.EncodeToString([]byte(canonical)); gotHex != vec.CanonicalPayloadHex {
+		t.Fatalf("canonicalPayloadHex mismatch: want=%s got=%s", vec.CanonicalPayloadHex, gotHex)
+	}
+	gotSig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(canonical)))
+	if gotSig != vec.SignatureBase64Url {
+		t.Fatalf("signature mismatch: want=%s got=%s", vec.SignatureBase64Url, gotSig)
+	}
+	if !v1.VerifyEd25519Signature(pub, canonical, vec.SignatureBase64Url) {
+		t.Fatal("VerifyEd25519Signature rejected valid self-revoke vector")
+	}
+
+	tamperedCanonical := v1.BuildSelfRevokeMessage(vec.AgentID, vec.ClientDeviceID, vec.TamperedGrantID, vec.Timestamp)
+	if v1.VerifyEd25519Signature(pub, tamperedCanonical, vec.SignatureBase64Url) {
+		t.Fatal("VerifyEd25519Signature accepted tampered grantId")
+	}
+	if v1.VerifyEd25519Signature(pub, canonical, vec.TamperedSignatureBase64Url) {
+		t.Fatal("VerifyEd25519Signature accepted tampered signature")
+	}
+	if !v1.IsValidGrantID(vec.GrantID) {
+		t.Fatalf("expected valid grantId %q", vec.GrantID)
+	}
+	for _, bad := range []string{"", "grt_", "bad_1234", "grt_with space", "grt_" + strings.Repeat("a", 125)} {
+		if v1.IsValidGrantID(bad) {
+			t.Fatalf("expected invalid grantId %q to be rejected", bad)
+		}
+	}
+
+	if len(fx.FrameSamples) != 4 {
+		t.Fatalf("expected 4 frameSamples in symmetric_unbind.json, got %d", len(fx.FrameSamples))
+	}
+	for _, sample := range fx.FrameSamples {
+		t.Run(sample.Name, func(t *testing.T) {
+			wire, err := hex.DecodeString(sample.WireHex)
+			if err != nil {
+				t.Fatalf("decode wireHex: %v", err)
+			}
+			decoded, err := v1.DecodeFrame(wire)
+			if err != nil {
+				t.Fatalf("DecodeFrame: %v", err)
+			}
+			if decoded.Version != sample.Version ||
+				decoded.Type != v1.FrameType(sample.Type) ||
+				decoded.StreamID != sample.StreamID ||
+				decoded.Flags != sample.Flags {
+				t.Fatalf("decoded header mismatch: got=%+v want=%+v", decoded, sample)
+			}
+			if gotHeader := hex.EncodeToString(wire[:v1.HeaderSizeBytes]); gotHeader != sample.HeaderHex {
+				t.Fatalf("headerHex mismatch: want=%s got=%s", sample.HeaderHex, gotHeader)
+			}
+
+			var typedReencoded []byte
+			switch decoded.Type {
+			case v1.FrameGrantSelfRevoke:
+				p, err := v1.DecodeJSONPayload[v1.GrantSelfRevokePayload](decoded)
+				if err != nil {
+					t.Fatalf("decode GrantSelfRevokePayload: %v", err)
+				}
+				typedReencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode GrantSelfRevokePayload: %v", err)
+				}
+			case v1.FrameGrantSelfRevokeResult:
+				p, err := v1.DecodeJSONPayload[v1.GrantSelfRevokeResultPayload](decoded)
+				if err != nil {
+					t.Fatalf("decode GrantSelfRevokeResultPayload: %v", err)
+				}
+				typedReencoded, err = v1.EncodeJSONFrame(decoded.Type, decoded.StreamID, decoded.Flags, p)
+				if err != nil {
+					t.Fatalf("reencode GrantSelfRevokeResultPayload: %v", err)
+				}
+			default:
+				t.Fatalf("unexpected frame type %d in symmetric_unbind.json", decoded.Type)
+			}
+
+			if gotHeader := hex.EncodeToString(typedReencoded[:v1.HeaderSizeBytes]); gotHeader != sample.HeaderHex {
+				t.Fatalf("reencoded headerHex mismatch: want=%s got=%s", sample.HeaderHex, gotHeader)
+			}
+			var wantObj, gotObj any
+			if err := json.Unmarshal(sample.Payload, &wantObj); err != nil {
+				t.Fatalf("unmarshal sample payload: %v", err)
+			}
+			if err := json.Unmarshal(typedReencoded[v1.HeaderSizeBytes:], &gotObj); err != nil {
+				t.Fatalf("unmarshal reencoded payload: %v", err)
+			}
+			if !reflect.DeepEqual(wantObj, gotObj) {
+				t.Fatalf("typed JSON round-trip mismatch:\nwant=%#v\ngot =%#v", wantObj, gotObj)
+			}
+		})
+	}
+
+	if fx.HTTPSamples.Method != "POST" || fx.HTTPSamples.Path != "/v1/auth/revoke" {
+		t.Fatalf("unexpected httpSamples endpoint: %s %s", fx.HTTPSamples.Method, fx.HTTPSamples.Path)
+	}
+	var httpReq v1.SelfRevokeRequest
+	if err := json.Unmarshal(fx.HTTPSamples.Request, &httpReq); err != nil {
+		t.Fatalf("unmarshal httpSamples.request: %v", err)
+	}
+	if httpReq.AgentID != vec.AgentID || httpReq.ClientDeviceID != vec.ClientDeviceID || httpReq.GrantID != vec.GrantID {
+		t.Fatalf("httpSamples.request mismatch: %+v", httpReq)
+	}
+	for _, key := range []string{"ok", "alreadyRevoked"} {
+		sample, ok := fx.HTTPSamples.Responses[key]
+		if !ok || sample.Status != 200 {
+			t.Fatalf("expected 200 response sample %q", key)
+		}
+		var resp v1.SelfRevokeResponse
+		if err := json.Unmarshal(sample.Body, &resp); err != nil {
+			t.Fatalf("unmarshal response sample %q: %v", key, err)
+		}
+		reencoded, err := json.Marshal(resp)
+		if err != nil {
+			t.Fatalf("marshal response sample %q: %v", key, err)
+		}
+		var wantObj, gotObj any
+		_ = json.Unmarshal(sample.Body, &wantObj)
+		_ = json.Unmarshal(reencoded, &gotObj)
+		if !reflect.DeepEqual(wantObj, gotObj) {
+			t.Fatalf("httpSamples.responses[%s] mismatch:\nwant=%#v\ngot =%#v", key, wantObj, gotObj)
+		}
 	}
 }

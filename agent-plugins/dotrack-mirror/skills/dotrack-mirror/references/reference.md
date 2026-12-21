@@ -37,7 +37,7 @@
 
 ### 常见错误码补充
 
-- 身份与配对：`join_code_invalid`、`pairing_expired`、`agent_identity_mismatch`、`device_not_trusted`、`device_revoked`、`invalid_device_auth`、`auth_failed`（同名 `AgentId` 已被其他公钥占用，改 `-a <新ID>` 或中继侧 `agent rotate`）。
+- 身份与配对：`join_code_invalid`、`pairing_expired`、`agent_identity_mismatch`、`device_not_trusted`、`device_revoked`（任一端已解除绑定，可 `hosts remove` 清理或用新 `dmj1_...` `--force-pair`）、`invalid_device_auth`、`auth_failed`（同名 `AgentId` 已被其他公钥占用，改 `-a <新ID>` 或中继侧 `agent rotate`）。
 - 加密与策略：`e2ee_required`（被控端启用 `--require-e2ee`）、`e2ee_handshake_failed`（签名或钉扎公钥不符）、`policy_denied`（详见被控端 `audit.jsonl` 的 `policyReason`）。
 - 文件与作业：`file_not_found`、`file_exists`、`is_directory`、`path_denied`、`file_too_large`、`insufficient_space`、`checksum_mismatch`、`transfer_aborted`、`transfer_timeout`、`job_not_found`。
 - 基础设施：`relay_unreachable`、`agent_offline`、`service_install_failed`、`service_start_failed`、`secret_store_error`。

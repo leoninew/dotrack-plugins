@@ -288,6 +288,45 @@ public sealed record DeviceAuthExchangeResponse
 }
 
 /// <summary>
+/// Request payload for <c>POST /v1/auth/revoke</c> (symmetric client-initiated unbinding).
+/// </summary>
+public sealed record DeviceSelfRevokeRequest
+{
+    /// <summary>Target agent identifier.</summary>
+    public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>Client device identifier owning <see cref="GrantId"/>.</summary>
+    public string ClientDeviceId { get; init; } = string.Empty;
+
+    /// <summary>Persistent grant identifier to revoke (<c>grt_...</c>).</summary>
+    public string GrantId { get; init; } = string.Empty;
+
+    /// <summary>UTC RFC3339 timestamp signed in the canonical <c>self-revoke</c> message.</summary>
+    public string Timestamp { get; init; } = string.Empty;
+
+    /// <summary>Ed25519 signature encoded as unpadded base64url.</summary>
+    public string Signature { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// Response payload returned by <c>POST /v1/auth/revoke</c>.
+/// </summary>
+public sealed record DeviceSelfRevokeResponse
+{
+    /// <summary>Whether the revocation completed successfully.</summary>
+    public bool Ok { get; init; }
+
+    /// <summary>Whether the grant is revoked on the agent after this call.</summary>
+    public bool Revoked { get; init; }
+
+    /// <summary>Whether the grant had already been revoked prior to this call.</summary>
+    public bool AlreadyRevoked { get; init; }
+
+    /// <summary>Revoked grant identifier.</summary>
+    public string GrantId { get; init; } = string.Empty;
+}
+
+/// <summary>
 /// Local Ed25519 device credentials used to sign read-only relay HTTP API calls
 /// (<c>GET /v1/agents</c>, <c>GET /v1/agents/{agentId}</c>) when no Bearer API token is configured.
 /// </summary>

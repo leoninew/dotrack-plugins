@@ -964,5 +964,8 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
 
         public Task<DeviceAuthExchangeResponse> ExchangeDeviceAuthAsync(Uri relayBaseUri, DeviceAuthExchangeRequest request, CancellationToken cancellationToken = default) =>
             OnExchange!(relayBaseUri, request);
+
+        public Task<DeviceSelfRevokeResponse> RevokeSelfAsync(Uri relayBaseUri, DeviceSelfRevokeRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new DeviceSelfRevokeResponse { Ok = true, Revoked = true, GrantId = request.GrantId });
     }
 }

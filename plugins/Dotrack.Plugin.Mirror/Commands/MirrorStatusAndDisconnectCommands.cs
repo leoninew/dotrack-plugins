@@ -165,11 +165,14 @@ public sealed class MirrorDisconnectCommand : CommandBase<MirrorRootCommand>
     [Option("--agent", Description = "Gracefully stop the running local mirror agent process.")]
     public bool StopAgent { get; set; }
 
-    [Option("--host", Description = "Client-side: remove a paired host (alias or agentId) and clear its cached grant token.")]
+    [Option("--host", Description = "Client-side: unbind a paired host (alias or agentId), notify remote revocation when online, and clear local token.")]
     public string? Host { get; set; }
 
+    [Option("--timeout", Description = "Timeout in seconds for notifying the remote host to revoke the grant when using --host (default: 10).")]
+    public int TimeoutSeconds { get; set; } = 10;
+
     /// <inheritdoc />
-    public override Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
+    public override async Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
 
@@ -225,7 +228,7 @@ public sealed class MirrorDisconnectCommand : CommandBase<MirrorRootCommand>
 
             var res = _agentControlPlane.DisconnectSession(context.Paths.DataDirectory, StreamId.Value);
             EmitAgentActionResult(context, res);
-            return Task.FromResult(ExitCodes.Success);
+            return ExitCodes.Success;
         }
 
         if (!string.IsNullOrWhiteSpace(Device))
@@ -234,7 +237,7 @@ public sealed class MirrorDisconnectCommand : CommandBase<MirrorRootCommand>
             {
                 var res = _agentControlPlane.DisconnectDevice(context.Paths.DataDirectory, Device.Trim(), Revoke);
                 EmitAgentActionResult(context, res);
-                return Task.FromResult(ExitCodes.Success);
+                return ExitCodes.Success;
             }
             catch (TrustStoreException ex)
             {
@@ -250,7 +253,7 @@ public sealed class MirrorDisconnectCommand : CommandBase<MirrorRootCommand>
                     });
                 }
 
-                return Task.FromResult(ExitCodes.RuntimeError);
+                return ExitCodes.RuntimeError;
             }
         }
 
@@ -258,15 +261,32 @@ public sealed class MirrorDisconnectCommand : CommandBase<MirrorRootCommand>
         {
             var res = _agentControlPlane.StopAgent(context.Paths.DataDirectory);
             EmitAgentActionResult(context, res);
-            return Task.FromResult(ExitCodes.Success);
+            return ExitCodes.Success;
+        }
+
+        if (TimeoutSeconds <= 0)
+        {
+            throw new CommandUsageException("--timeout must be a positive integer.", "mirror disconnect", "--timeout");
         }
 
         // Client-side --host <selector>
-        var hostResult = _clientControlPlane.DisconnectHost(
-            context.Paths.DataDirectory,
-            context.ActiveProfile,
-            Host!.Trim(),
-            context.Secrets);
+        HostDisconnectResult hostResult;
+        try
+        {
+            hostResult = await _clientControlPlane
+                .DisconnectHostWithRemoteRevokeAsync(
+                    context.Paths.DataDirectory,
+                    context.ActiveProfile,
+                    Host!.Trim(),
+                    context.Secrets,
+                    TimeoutSeconds,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return ExitCodes.Cancelled;
+        }
 
         if (!hostResult.Removed || hostResult.Host is null)
         {
@@ -285,7 +305,7 @@ public sealed class MirrorDisconnectCommand : CommandBase<MirrorRootCommand>
                 });
             }
 
-            return Task.FromResult(ExitCodes.RuntimeError);
+            return ExitCodes.RuntimeError;
         }
 
         if (context.Format == OutputFormat.Json)
@@ -301,15 +321,25 @@ public sealed class MirrorDisconnectCommand : CommandBase<MirrorRootCommand>
                 hostResult.Host.RelayUrl,
                 hostResult.GrantTokenCleared,
                 hostResult.DefaultTargetCleared,
+                hostResult.RemoteRevoked,
+                hostResult.RemoteRevokeReason,
+                hostResult.RemoteRevokeMessage,
             });
         }
         else
         {
             var aliasPart = string.IsNullOrWhiteSpace(hostResult.Host.Alias) ? string.Empty : $" (alias '{hostResult.Host.Alias}')";
-            context.Output.WriteResultLine($"Disconnected client host '{hostResult.Host.AgentId}'{aliasPart} and cleared cached token.");
+            var remoteSuffix = hostResult.RemoteRevoked
+                ? ", revoked remote grant, and cleared cached token."
+                : " and cleared cached token.";
+            context.Output.WriteResultLine($"Disconnected client host '{hostResult.Host.AgentId}'{aliasPart}{remoteSuffix}");
+            if (!hostResult.RemoteRevoked && !string.IsNullOrWhiteSpace(hostResult.RemoteRevokeMessage))
+            {
+                context.Output.WriteResultLine(hostResult.RemoteRevokeMessage);
+            }
         }
 
-        return Task.FromResult(ExitCodes.Success);
+        return ExitCodes.Success;
     }
 
     private static void EmitAgentActionResult(ICommandContext context, AgentControlActionResult res)

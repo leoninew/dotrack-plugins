@@ -168,18 +168,33 @@ public static class MirrorErrorCodes
 
     /// <summary>
     /// Ensures <see cref="AgentOffline"/> diagnostics explicitly name <paramref name="targetAgentId"/>
-    /// even when a relay returns a generic offline message.
+    /// and <see cref="DeviceRevoked"/> diagnostics guide the caller to remove the local entry or re-pair.
     /// </summary>
     public static string FormatTargetErrorMessage(string errorCode, string? message, string? targetAgentId)
     {
         var trimmedMessage = string.IsNullOrWhiteSpace(message) ? string.Empty : message.Trim();
+        var trimmedAgent = string.IsNullOrWhiteSpace(targetAgentId) ? null : targetAgentId.Trim();
+
+        if (string.Equals(errorCode, DeviceRevoked, StringComparison.Ordinal))
+        {
+            var baseMsg = trimmedMessage.Length > 0
+                ? trimmedMessage
+                : "Device authorization has been revoked.";
+            if (baseMsg.Contains("dotrack mirror hosts remove", StringComparison.OrdinalIgnoreCase))
+            {
+                return baseMsg;
+            }
+
+            var targetArg = trimmedAgent ?? "<alias>";
+            return $"{baseMsg.TrimEnd('.')} This device has been unbound from '{targetArg}'. Run 'dotrack mirror hosts remove {targetArg}' to clean the local entry, or run 'dotrack mirror up' on the host and re-pair with 'dotrack mirror join <dmj1_...> --force-pair'.";
+        }
+
         if (!string.Equals(errorCode, AgentOffline, StringComparison.Ordinal) ||
-            string.IsNullOrWhiteSpace(targetAgentId))
+            trimmedAgent is null)
         {
             return trimmedMessage;
         }
 
-        var trimmedAgent = targetAgentId.Trim();
         if (trimmedMessage.Contains(trimmedAgent, StringComparison.Ordinal))
         {
             return trimmedMessage;

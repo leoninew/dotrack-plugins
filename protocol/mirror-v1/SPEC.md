@@ -1,6 +1,6 @@
 # Mirror Protocol v1 Specification (`mirror-v1`)
 
-最后修改时间: 2026-12-21 15:52:00
+最后修改时间: 2026-12-21 16:20:00
 
 本规范是 `dotrack-plugins` 中 Go 中继（`relays/dotrack-plugin-mirror-relay`）与 .NET 插件（`plugins/Dotrack.Plugin.Mirror`，NuGet 包 `dotrack-plugin-mirror`）共同遵守的**跨语言权威线协议契约**。所有常量、帧头编码、载荷结构与边界样本同步固化在 [fixtures/frames.json](fixtures/frames.json)，双方测试套件必须同时读取同一夹具完成双向编解码核验。
 
@@ -53,6 +53,8 @@
 | `5` | `PONG` | `pong` | `0` | 双向 | Control | 原样回显或 JSON |
 | `6` | `AUTH_CHALLENGE` | `authChallenge` | `0` | Relay → Agent | Control | UTF-8 JSON |
 | `7` | `AUTH_RESPONSE` | `authResponse` | `0` | Agent → Relay | Control | UTF-8 JSON |
+| `8` | `GRANT_SELF_REVOKE` | `grantSelfRevoke` | `0` | Relay → Agent | Control | UTF-8 JSON |
+| `9` | `GRANT_SELF_REVOKE_RESULT` | `grantSelfRevokeResult` | `0` | Agent → Relay | Control | UTF-8 JSON |
 | `10` | `PAIR_REQUEST` | `pairRequest` | `0` | Relay → Agent | Control | UTF-8 JSON |
 | `11` | `PAIR_DECISION` | `pairDecision` | `0` | Agent → Relay | Control | UTF-8 JSON |
 | `12` | `GRANT_REVOKED` | `grantRevoked` | `0` | Agent → Relay | Control | UTF-8 JSON |
@@ -77,7 +79,7 @@
 | `40` | `STREAM_WINDOW` | `streamWindow` | `>= 1` | 双向 | Control | UTF-8 JSON |
 | `41` | `STREAM_RESET` | `streamReset` | `>= 0` | 双向 | Control | UTF-8 JSON |
 
-**队列抢占规则**：发送器维护 `controlCh`（高优先级）与 `dataCh`（数据队列）。所有 `StreamID == 0` 帧（`AUTH_*`、`PING`/`PONG`、`PAIR_*`、`GRANT_REVOKED*`、`DEVICE_AUTH_*`、`JOB_CONTROL*`）以及 `EXEC_SIGNAL`、`STREAM_WINDOW`、`STREAM_RESET` 严格抢占数据帧发送，防止高吞吐输出阻塞心跳、配对/鉴权 RPC、撤销通知、中断或流控补窗；`EXEC_OPEN`、`EXEC_STARTED`、`STDIN_DATA`、`STDOUT_DATA`、`STDERR_DATA`、`EXEC_EXIT` 与 `FILE_OPEN`、`FILE_READY`、`FILE_CHUNK`、`FILE_DONE` 按 FIFO 走数据队列以保证单流生命周期与数据顺序不被打乱。
+**队列抢占规则**：发送器维护 `controlCh`（高优先级）与 `dataCh`（数据队列）。所有 `StreamID == 0` 帧（`AUTH_*`、`PING`/`PONG`、`PAIR_*`、`GRANT_REVOKED*`、`GRANT_SELF_REVOKE*`、`DEVICE_AUTH_*`、`JOB_CONTROL*`）以及 `EXEC_SIGNAL`、`STREAM_WINDOW`、`STREAM_RESET` 严格抢占数据帧发送，防止高吞吐输出阻塞心跳、配对/鉴权/自撤销 RPC、撤销通知、中断或流控补窗；`EXEC_OPEN`、`EXEC_STARTED`、`STDIN_DATA`、`STDOUT_DATA`、`STDERR_DATA`、`EXEC_EXIT` 与 `FILE_OPEN`、`FILE_READY`、`FILE_CHUNK`、`FILE_DONE` 按 FIFO 走数据队列以保证单流生命周期与数据顺序不被打乱。
 
 ## 4. 载荷 JSON 契约
 
@@ -599,4 +601,84 @@ dotrack-mirror-v1:relay-api
   - `f`：可选 16 位小写十六进制被控端 Ed25519 公钥指纹（`^[0-9a-f]{16}$`）；当 `f` 存在时，客户端完成配对后必须校验服务端返回的 `agentFingerprint` 与 `f` 严格一致，不一致必须失败关闭（`agent_identity_mismatch`）以阻断首次配对阶段的中间人攻击。
 - **`mirror up` 默认接入码有效期**：`UpDefaultJoinCodeTtlSeconds = 900`（15 分钟，仍落于第 11 节 `[30, 3600]` 区间内；不改变 `JoinCodeDefaultTtlSeconds = 300` 以保持向后兼容）。
 - **令牌长度保护**：解码前令牌文本去除首尾空白后总长度不得超过 `MaxJoinTokenLength = 1024`。
+
+---
+
+## 14. 对等解除绑定与控制端自撤销（`mirror-symmetric-unbind`）
+
+跨语言确定性 RFC 8032 Ed25519 签名向量、篡改无效向量、`GRANT_SELF_REVOKE (8)` / `GRANT_SELF_REVOKE_RESULT (9)` 帧样本与 HTTP 请求/响应样例固化于 [fixtures/symmetric_unbind.json](fixtures/symmetric_unbind.json)。本扩展在保持中继零业务状态、零落盘的前提下，为控制端补齐与被控端 `trust revoke` 对等的在线解除绑定能力（撤销对象为持久绑定凭据 `grantId: grt_...`）。
+
+### 14.1 域隔离规范签名原文
+
+域隔离规范原文（UTF-8，纯 LF `\n` 分隔，无末尾换行）：
+
+```text
+dotrack-mirror-v1:self-revoke
+<agentId>
+<clientDeviceId>
+<grantId>
+<timestamp>
+```
+
+- `timestamp`：RFC3339 UTC 时间戳，被控端须校验 `|now - timestamp| <= 300s`（超窗返回 `invalid_device_signature`）。
+- `signature`：控制端使用本机 Ed25519 私钥对上述规范原文 UTF-8 字节签名的 64 字节 raw 签名，经无填充 `base64url` 编码（86 字符）。
+- **防伪造与归属校验**：被控端按 `clientDeviceId` 查找本地 `trusted-devices.json`，强制核验 `record.grantId == payload.grantId` 并使用 `record.publicKey` 校验 `signature`；任一项失败立即拒绝（`device_not_trusted` 或 `invalid_device_signature`），绝不允许控制端 A 撤销控制端 B 的授权。
+- **幂等与实时中止**：校验通过后原子标记 `revoked = true`（已撤销时返回 `ok: true, revoked: true, alreadyRevoked: true, closedStreams: 0`），立即终止该 `grantId` 在被控端关联的全部活跃流与子进程树并回发 `GRANT_REVOKED (12)` 中止中继侧在途 `StreamHandle`，随后返回 `GRANT_SELF_REVOKE_RESULT (9)`。
+
+### 14.2 控制帧载荷（`type = 8..9`, `streamId = 0`, `Control` 队列, `flags = FlagFin`）
+
+- **`GRANT_SELF_REVOKE`（`8`, Relay → Agent）**：
+  ```json
+  {
+    "requestId": "rpc_revoke_01",
+    "agentId": "build-linux-01",
+    "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+    "grantId": "grt_0123456789abcdef",
+    "timestamp": "2026-12-21T08:00:00Z",
+    "signature": "<64B raw Ed25519 signature base64url (86 chars)>"
+  }
+  ```
+- **`GRANT_SELF_REVOKE_RESULT`（`9`, Agent → Relay）**：
+  - 成功 / 幂等：
+    ```json
+    {
+      "requestId": "rpc_revoke_01",
+      "ok": true,
+      "revoked": true,
+      "alreadyRevoked": false,
+      "grantId": "grt_0123456789abcdef",
+      "closedStreams": 2
+    }
+    ```
+  - 失败：
+    ```json
+    {
+      "requestId": "rpc_revoke_01",
+      "ok": false,
+      "errorCode": "invalid_device_signature",
+      "message": "Invalid self-revoke Ed25519 signature or timestamp outside +/-300s window"
+    }
+    ```
+
+### 14.3 中继 HTTP 端点 `POST /v1/auth/revoke`
+
+- **无状态盲透传**：中继仅做字段格式校验与复用 `Broker` 的 IP 速率限制，生成 `requestId` 经隧道发送 `GRANT_SELF_REVOKE (8)` 并等待 `GRANT_SELF_REVOKE_RESULT (9)`；**严禁在中继侧持久化任何撤销队列或业务授权状态**。
+- **请求体**：`{ agentId, clientDeviceId, grantId, timestamp, signature }`。
+- **响应与错误码映射**：
+
+| HTTP 状态 | 场景 | 响应体 / 错误码 |
+| --- | --- | --- |
+| `200 OK` | 撤销成功或已撤销（幂等） | `{ "ok": true, "revoked": true, "alreadyRevoked": false\|true, "grantId": "grt_..." }` |
+| `400 Bad Request` | 缺失字段或非法 `agentId`/`clientDeviceId`/`grantId`/`timestamp`/`signature` | `{ "code": "invalid_request", "message": "..." }` |
+| `401 Unauthorized` | 签名无效或时间窗超出 `±300s` | `{ "code": "invalid_device_signature", "message": "..." }` |
+| `403 Forbidden` | 设备未信任或 `grantId` 归属不匹配 | `{ "code": "device_not_trusted", "message": "..." }` |
+| `429 Too Many Requests` | 命中 IP 速率限制（附 `Retry-After: 30`） | `{ "code": "pairing_rate_limited", "message": "..." }`（复用既有 `Broker` 限流错误码） |
+| `503 Service Unavailable` | 目标被控端离线或隧道断开 | `{ "code": "agent_offline", "message": "..." }` |
+| `504 Gateway Timeout` | 等待被控端 `GRANT_SELF_REVOKE_RESULT` 超时 | `{ "code": "tunnel_disconnected", "message": "..." }` |
+
+### 14.4 离线与旧中继兼容边界
+
+- 控制端执行 `dotrack mirror hosts remove <selector>` 或 `dotrack mirror disconnect --host <selector>` 时，先尝试调用 `POST /v1/auth/revoke` 同步撤销远端 `grantId`；
+- 若远端在线并返回 `200 OK`（或 `device_revoked`），清理本地 `paired-targets.json`、`device-grant-token:<agentId>` 与匹配的 `defaultTarget`，返回退出码 `0`（`remoteRevoked: true`）；
+- 若远端当前离线（`503 agent_offline`）、中继不可达（`relay_unreachable`）或旧中继返回 `404`（未升级支持 `/v1/auth/revoke`），**不阻断、不引入 `--local-only` 参数**，直接清理控制端本地记录与令牌缓存并返回退出码 `0`（`remoteRevoked: false`，`remoteRevokeReason: <errorCode>`），仅打印一行简明提示说明远端未同步撤销及可选被控端补撤销命令 `dotrack mirror trust revoke <grantId>`。
 

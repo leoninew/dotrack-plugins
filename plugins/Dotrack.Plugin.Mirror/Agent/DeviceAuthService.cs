@@ -402,6 +402,115 @@ public sealed class DeviceAuthService
     }
 
     /// <summary>
+    /// Handles an incoming <c>GRANT_SELF_REVOKE</c> RPC initiated by a paired client device
+    /// (<c>SPEC.md</c> Section 14). Verifies timestamp skew (±300s), <c>grantId</c> ownership,
+    /// and Ed25519 signature before idempotently revoking the trust record.
+    /// </summary>
+    public GrantSelfRevokeResultPayload HandleSelfRevoke(GrantSelfRevokePayload request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var requestId = request.RequestId ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(requestId) ||
+            !string.Equals(request.AgentId, _agentId, StringComparison.Ordinal) ||
+            !ClientDeviceIdValidator.IsValid(request.ClientDeviceId) ||
+            string.IsNullOrWhiteSpace(request.GrantId) ||
+            string.IsNullOrWhiteSpace(request.Timestamp) ||
+            string.IsNullOrWhiteSpace(request.Signature))
+        {
+            return new GrantSelfRevokeResultPayload
+            {
+                RequestId = requestId,
+                Ok = false,
+                ErrorCode = MirrorErrorCodes.InvalidRequest,
+                Message = "Invalid self-revoke request payload.",
+            };
+        }
+
+        if (!DateTimeOffset.TryParse(
+                request.Timestamp,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind,
+                out var signedAt))
+        {
+            return new GrantSelfRevokeResultPayload
+            {
+                RequestId = requestId,
+                Ok = false,
+                ErrorCode = MirrorErrorCodes.InvalidDeviceSignature,
+                Message = "Invalid self-revoke timestamp format.",
+            };
+        }
+
+        var now = _utcNow();
+        if (Math.Abs((now - signedAt).TotalSeconds) > MirrorProtocolConstants.SelfRevokeMaxSkewSeconds)
+        {
+            return new GrantSelfRevokeResultPayload
+            {
+                RequestId = requestId,
+                Ok = false,
+                ErrorCode = MirrorErrorCodes.InvalidDeviceSignature,
+                Message = "Self-revoke timestamp is outside the +/-300s clock skew window.",
+            };
+        }
+
+        var device = _trustStore.FindTrustedDevice(_dataDirectory, request.ClientDeviceId.Trim());
+        if (device is null || !string.Equals(device.GrantId, request.GrantId.Trim(), StringComparison.Ordinal))
+        {
+            return new GrantSelfRevokeResultPayload
+            {
+                RequestId = requestId,
+                Ok = false,
+                ErrorCode = MirrorErrorCodes.DeviceNotTrusted,
+                Message = "Client device is not trusted or grantId does not match.",
+            };
+        }
+
+        var canonicalMessage = Ed25519DeviceCrypto.BuildSelfRevokeMessage(
+            _agentId,
+            device.DeviceId,
+            device.GrantId,
+            request.Timestamp);
+
+        if (!Ed25519DeviceCrypto.VerifyBase64Url(device.PublicKey, canonicalMessage, request.Signature))
+        {
+            return new GrantSelfRevokeResultPayload
+            {
+                RequestId = requestId,
+                Ok = false,
+                ErrorCode = MirrorErrorCodes.InvalidDeviceSignature,
+                Message = "Invalid self-revoke Ed25519 signature.",
+            };
+        }
+
+        if (device.Revoked)
+        {
+            return new GrantSelfRevokeResultPayload
+            {
+                RequestId = requestId,
+                Ok = true,
+                Revoked = true,
+                AlreadyRevoked = true,
+                GrantId = device.GrantId,
+                ClosedStreams = 0,
+            };
+        }
+
+        var revokeResult = _trustStore.RevokeDevice(_dataDirectory, device.GrantId, now, enqueueNotification: false);
+        InvalidateGrant(revokeResult.Device.GrantId, revokeResult.Device.DeviceId);
+
+        return new GrantSelfRevokeResultPayload
+        {
+            RequestId = requestId,
+            Ok = true,
+            Revoked = true,
+            AlreadyRevoked = revokeResult.AlreadyRevoked,
+            GrantId = revokeResult.Device.GrantId,
+            ClosedStreams = 0,
+        };
+    }
+
+    /// <summary>
     /// Immediately invalidates all in-memory short-lived tokens and pending challenges bound to
     /// <paramref name="grantId"/> or <paramref name="clientDeviceId"/>.
     /// </summary>

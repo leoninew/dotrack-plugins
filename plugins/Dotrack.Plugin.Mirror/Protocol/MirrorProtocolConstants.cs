@@ -62,6 +62,12 @@ public static class MirrorProtocolConstants
     /// <summary>Domain-separation prefix for Stage 4 Ed25519 anti-MITM E2EE handshake signing.</summary>
     public const string E2eeHandshakePrefix = "dotrack-mirror-v1:e2ee-handshake";
 
+    /// <summary>Domain-separation prefix for symmetric client-initiated self-revoke signing (<c>SPEC.md</c> Section 14.1).</summary>
+    public const string SelfRevokeDomainPrefix = "dotrack-mirror-v1:self-revoke";
+
+    /// <summary>Maximum permitted clock skew in seconds for self-revoke timestamps.</summary>
+    public const int SelfRevokeMaxSkewSeconds = 300;
+
     /// <summary>Current relay agent store schema version (Ed25519 public-key only).</summary>
     public const int AgentStoreSchemaVersion = 2;
 

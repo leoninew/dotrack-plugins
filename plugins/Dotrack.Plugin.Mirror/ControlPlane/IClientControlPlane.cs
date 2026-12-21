@@ -70,6 +70,15 @@ public sealed record HostDisconnectResult
 
     /// <summary>Whether the active profile's <c>defaultTarget</c> was cleared because it pointed to this host.</summary>
     public bool DefaultTargetCleared { get; init; }
+
+    /// <summary>Whether the remote agent confirmed grant revocation online (or was already revoked).</summary>
+    public bool RemoteRevoked { get; init; }
+
+    /// <summary>Optional machine-readable reason when remote revocation did not complete online (or <c>already_revoked</c>).</summary>
+    public string? RemoteRevokeReason { get; init; }
+
+    /// <summary>Optional human-readable one-line note when only local cleanup occurred.</summary>
+    public string? RemoteRevokeMessage { get; init; }
 }
 
 /// <summary>
@@ -111,4 +120,18 @@ public interface IClientControlPlane
         string? profileName,
         string selector,
         ISecretStore secrets);
+
+    /// <summary>
+    /// Attempts to notify the remote agent online via <c>POST /v1/auth/revoke</c> to revoke the persistent grant,
+    /// then always cleans up local paired state and cached grant tokens. When the remote host is offline,
+    /// unreachable, or running an older relay (<c>404</c>), succeeds cleanly with <c>RemoteRevoked = false</c>.
+    /// </summary>
+    Task<HostDisconnectResult> DisconnectHostWithRemoteRevokeAsync(
+        string dataDirectory,
+        string? profileName,
+        string selector,
+        ISecretStore secrets,
+        int timeoutSeconds = 10,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(DisconnectHost(dataDirectory, profileName, selector, secrets));
 }

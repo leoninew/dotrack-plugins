@@ -356,7 +356,8 @@ public abstract class MirrorJobsSubcommandBase : CommandBase<MirrorJobsCommand>
         string errorCode,
         string message)
     {
-        context.Output.WriteError($"[mirror:{errorCode}] {message}");
+        var formattedMessage = MirrorErrorCodes.FormatTargetErrorMessage(errorCode, message, agentId);
+        context.Output.WriteError($"[mirror:{errorCode}] {formattedMessage}");
         if (context.Format == OutputFormat.Json)
         {
             context.Output.WriteJson(new
@@ -366,7 +367,7 @@ public abstract class MirrorJobsSubcommandBase : CommandBase<MirrorJobsCommand>
                 Action = action,
                 JobId = jobId,
                 ErrorCode = errorCode,
-                Message = message,
+                Message = formattedMessage,
             });
         }
     }

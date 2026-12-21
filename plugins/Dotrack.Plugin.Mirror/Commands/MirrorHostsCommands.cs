@@ -206,8 +206,11 @@ public sealed class MirrorHostsRemoveCommand : CommandBase<MirrorHostsCommand>
     [Argument(0, "selector", Description = "Paired host alias or agentId to remove.", Required = true)]
     public string Selector { get; set; } = string.Empty;
 
+    [Option("--timeout", Description = "Timeout in seconds for notifying the remote host to revoke the grant (default: 10).")]
+    public int TimeoutSeconds { get; set; } = 10;
+
     /// <inheritdoc />
-    public override Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
+    public override async Task<int> ExecuteAsync(ICommandContext context, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
         if (string.IsNullOrWhiteSpace(Selector))
@@ -215,11 +218,28 @@ public sealed class MirrorHostsRemoveCommand : CommandBase<MirrorHostsCommand>
             throw new CommandUsageException("Host selector is required.", "mirror hosts remove", "selector");
         }
 
-        var result = _clientControlPlane.DisconnectHost(
-            context.Paths.DataDirectory,
-            context.ActiveProfile,
-            Selector.Trim(),
-            context.Secrets);
+        if (TimeoutSeconds <= 0)
+        {
+            throw new CommandUsageException("--timeout must be a positive integer.", "mirror hosts remove", "--timeout");
+        }
+
+        HostDisconnectResult result;
+        try
+        {
+            result = await _clientControlPlane
+                .DisconnectHostWithRemoteRevokeAsync(
+                    context.Paths.DataDirectory,
+                    context.ActiveProfile,
+                    Selector.Trim(),
+                    context.Secrets,
+                    TimeoutSeconds,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return ExitCodes.Cancelled;
+        }
 
         if (!result.Removed || result.Host is null)
         {
@@ -237,7 +257,7 @@ public sealed class MirrorHostsRemoveCommand : CommandBase<MirrorHostsCommand>
                 });
             }
 
-            return Task.FromResult(ExitCodes.RuntimeError);
+            return ExitCodes.RuntimeError;
         }
 
         if (context.Format == OutputFormat.Json)
@@ -252,14 +272,22 @@ public sealed class MirrorHostsRemoveCommand : CommandBase<MirrorHostsCommand>
                 result.Host.RelayUrl,
                 result.GrantTokenCleared,
                 result.DefaultTargetCleared,
+                result.RemoteRevoked,
+                result.RemoteRevokeReason,
+                result.RemoteRevokeMessage,
             });
         }
         else
         {
             var aliasPart = string.IsNullOrWhiteSpace(result.Host.Alias) ? string.Empty : $" (alias '{result.Host.Alias}')";
-            context.Output.WriteResultLine($"Removed paired host '{result.Host.AgentId}'{aliasPart}.");
+            var remoteSuffix = result.RemoteRevoked ? " and revoked remote grant." : ".";
+            context.Output.WriteResultLine($"Removed paired host '{result.Host.AgentId}'{aliasPart}{remoteSuffix}");
+            if (!result.RemoteRevoked && !string.IsNullOrWhiteSpace(result.RemoteRevokeMessage))
+            {
+                context.Output.WriteResultLine(result.RemoteRevokeMessage);
+            }
         }
 
-        return Task.FromResult(ExitCodes.Success);
+        return ExitCodes.Success;
     }
 }

@@ -79,6 +79,7 @@ type TunnelSession struct {
 	pendingChallenges  map[string]chan v1.DeviceAuthChallengeResultPayload
 	pendingExchanges   map[string]chan v1.DeviceAuthExchangeResultPayload
 	pendingJobControls map[string]chan v1.JobControlResultPayload
+	pendingSelfRevokes map[string]chan v1.GrantSelfRevokeResultPayload
 }
 
 func normalizeTags(raw []string) []string {
@@ -137,6 +138,7 @@ func newTunnelSession(
 		pendingChallenges:  make(map[string]chan v1.DeviceAuthChallengeResultPayload),
 		pendingExchanges:   make(map[string]chan v1.DeviceAuthExchangeResultPayload),
 		pendingJobControls: make(map[string]chan v1.JobControlResultPayload),
+		pendingSelfRevokes: make(map[string]chan v1.GrantSelfRevokeResultPayload),
 	}
 	nowNano := now.UnixNano()
 	s.lastHeartbeatUnixNano.Store(nowNano)
@@ -217,6 +219,10 @@ func (s *TunnelSession) failPending() {
 	clear(s.pendingChallenges)
 	clear(s.pendingExchanges)
 	clear(s.pendingJobControls)
+	for reqID, ch := range s.pendingSelfRevokes {
+		close(ch)
+		delete(s.pendingSelfRevokes, reqID)
+	}
 	s.rpcMu.Unlock()
 
 	s.streamsMu.Lock()
@@ -338,7 +344,10 @@ func doControlRPC[Resp any](
 		return zero, ErrAgentOffline
 	case <-ctx.Done():
 		return zero, ctx.Err()
-	case res := <-ch:
+	case res, ok := <-ch:
+		if !ok {
+			return zero, ErrAgentOffline
+		}
 		return res, nil
 	}
 }
@@ -359,13 +368,13 @@ func dispatchControlRPC[Resp any](
 	}
 	s.rpcMu.Lock()
 	ch := pending[reqID]
-	s.rpcMu.Unlock()
 	if ch != nil {
 		select {
 		case ch <- res:
 		default:
 		}
 	}
+	s.rpcMu.Unlock()
 }
 
 func (s *TunnelSession) SendPairRequest(ctx context.Context, req v1.PairRequestPayload) error {
@@ -409,6 +418,16 @@ func (s *TunnelSession) RequestJobControl(
 	req v1.JobControlPayload,
 ) (v1.JobControlResultPayload, error) {
 	return doControlRPC(s, ctx, s.pendingJobControls, v1.FrameJobControl, func(reqID string) any {
+		req.RequestID = reqID
+		return req
+	})
+}
+
+func (s *TunnelSession) RequestGrantSelfRevoke(
+	ctx context.Context,
+	req v1.GrantSelfRevokePayload,
+) (v1.GrantSelfRevokeResultPayload, error) {
+	return doControlRPC(s, ctx, s.pendingSelfRevokes, v1.FrameGrantSelfRevoke, func(reqID string) any {
 		req.RequestID = reqID
 		return req
 	})
@@ -673,6 +692,11 @@ func (s *TunnelSession) handleFrame(frame v1.Frame) {
 
 	case v1.FrameJobControlResult:
 		dispatchControlRPC(s, s.pendingJobControls, frame, func(r v1.JobControlResultPayload) string {
+			return r.RequestID
+		})
+
+	case v1.FrameGrantSelfRevokeResult:
+		dispatchControlRPC(s, s.pendingSelfRevokes, frame, func(r v1.GrantSelfRevokeResultPayload) string {
 			return r.RequestID
 		})
 

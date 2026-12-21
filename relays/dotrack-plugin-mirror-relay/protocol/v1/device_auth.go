@@ -21,6 +21,8 @@ const (
 	ChallengeTTLSeconds           = 30
 	DeviceTokenTTLSeconds         = 600
 	ProofMaxSkewSeconds           = 300
+	SelfRevokeMaxSkewSeconds      = 300
+	SelfRevokeDomainPrefix        = "dotrack-mirror-v1:self-revoke"
 	DefaultPairRateLimitPerMinute = 10
 	DefaultPairMaxPendingPerAgent = 5
 	MaxGlobalPairings             = 256
@@ -96,6 +98,25 @@ type DeviceAuthExchangeResponse struct {
 	ExpiresAt   string `json:"expiresAt"`
 }
 
+type SelfRevokeRequest struct {
+	AgentID        string `json:"agentId"`
+	ClientDeviceID string `json:"clientDeviceId"`
+	GrantID        string `json:"grantId"`
+	Timestamp      string `json:"timestamp"`
+	Signature      string `json:"signature"`
+}
+
+type SelfRevokeResponse struct {
+	OK             bool   `json:"ok"`
+	Revoked        bool   `json:"revoked"`
+	AlreadyRevoked bool   `json:"alreadyRevoked"`
+	GrantID        string `json:"grantId"`
+}
+
+func IsValidGrantID(id string) bool {
+	return len(id) > len("grt_") && len(id) <= 128 && strings.HasPrefix(id, "grt_") && !strings.ContainsAny(id, " \t\r\n")
+}
+
 var (
 	ErrInvalidEd25519Key       = errors.New("protocol v1: invalid ed25519 public key")
 	ErrInvalidEd25519Signature = errors.New("protocol v1: invalid ed25519 signature")
@@ -125,6 +146,11 @@ func BuildPairProofMessage(agentID, clientDeviceID, algorithm, publicKeyB64, iss
 func BuildDeviceAuthMessage(agentID, clientDeviceID, challengeID, nonce string) string {
 	return fmt.Sprintf("dotrack-mirror-v1:device-auth\n%s\n%s\n%s\n%s",
 		agentID, clientDeviceID, challengeID, nonce)
+}
+
+func BuildSelfRevokeMessage(agentID, clientDeviceID, grantID, timestamp string) string {
+	return fmt.Sprintf("%s\n%s\n%s\n%s\n%s",
+		SelfRevokeDomainPrefix, agentID, clientDeviceID, grantID, timestamp)
 }
 
 func VerifyEd25519Signature(pubKey ed25519.PublicKey, message, sigB64 string) bool {

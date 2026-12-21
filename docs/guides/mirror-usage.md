@@ -109,9 +109,9 @@ dotrack mirror ls --probe --tag prod --output json
 # 切换 active Profile 的默认目标与对应中继
 dotrack mirror use win
 
-# 重命名或移除本地主机（remove 支持别名 rm，会自动清理缓存的 device-grant-token 与匹配的默认目标）
+# 重命名或对等解除绑定（remove 支持别名 rm；在线时自动通过 Ed25519 签名同步撤销远端 grantId，离线/旧中继 404 时直接清理本地并附提示）
 dotrack mirror hosts rename win win-prod
-dotrack mirror hosts remove linux
+dotrack mirror hosts remove linux [--timeout 10]
 
 # 临时指定其他主机（自动路由至该主机所属中继）
 dotrack mirror exec -t win-prod -- hostname
@@ -186,7 +186,7 @@ dotrack mirror disconnect --stream 3                    # 精准中断单条活�
 dotrack mirror disconnect --device dev-laptop-01        # 中断某客户端全部活跃流
 dotrack mirror disconnect --device dev-laptop-01 --revoke  # 中断并同时永久撤销信任
 dotrack mirror disconnect --agent                       # 优雅停止本机运行中的 Agent
-dotrack mirror disconnect --host linux                  # 控制机侧：移除已配对主机并清缓存令牌
+dotrack mirror disconnect --host linux [--timeout 10]   # 控制机侧：在线同步撤销远端 grantId 并清本地，离线/404 直接清本地并附提示
 ```
 
 ### 1.7 网络与标识符约束

@@ -26,6 +26,12 @@ public enum MirrorFrameType : byte
     /// <summary>Agent Ed25519 tunnel authentication signature response (<c>StreamID = 0</c>).</summary>
     AuthResponse = 7,
 
+    /// <summary>Client-initiated grant self-revocation RPC from relay to agent (<c>StreamID = 0</c>).</summary>
+    GrantSelfRevoke = 8,
+
+    /// <summary>Result of client-initiated grant self-revocation from agent to relay (<c>StreamID = 0</c>).</summary>
+    GrantSelfRevokeResult = 9,
+
     /// <summary>Pairing request forwarded from relay to agent (<c>StreamID = 0</c>).</summary>
     PairRequest = 10,
 
@@ -113,6 +119,8 @@ public static class MirrorFrameTypeExtensions
         (byte)MirrorFrameType.Pong => true,
         (byte)MirrorFrameType.AuthChallenge => true,
         (byte)MirrorFrameType.AuthResponse => true,
+        (byte)MirrorFrameType.GrantSelfRevoke => true,
+        (byte)MirrorFrameType.GrantSelfRevokeResult => true,
         (byte)MirrorFrameType.PairRequest => true,
         (byte)MirrorFrameType.PairDecision => true,
         (byte)MirrorFrameType.GrantRevoked => true,
@@ -157,6 +165,8 @@ public static class MirrorFrameTypeExtensions
         MirrorFrameType.Pong => true,
         MirrorFrameType.AuthChallenge => true,
         MirrorFrameType.AuthResponse => true,
+        MirrorFrameType.GrantSelfRevoke => true,
+        MirrorFrameType.GrantSelfRevokeResult => true,
         MirrorFrameType.PairRequest => true,
         MirrorFrameType.PairDecision => true,
         MirrorFrameType.GrantRevoked => true,

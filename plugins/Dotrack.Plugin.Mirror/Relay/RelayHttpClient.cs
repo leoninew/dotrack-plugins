@@ -92,6 +92,12 @@ public interface IRelayHttpClient
         Uri relayBaseUri,
         DeviceAuthExchangeRequest request,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Calls <c>POST /v1/auth/revoke</c> to notify the target agent to revoke this client's grant.</summary>
+    Task<DeviceSelfRevokeResponse> RevokeSelfAsync(
+        Uri relayBaseUri,
+        DeviceSelfRevokeRequest request,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -285,6 +291,24 @@ public sealed class RelayHttpClient : IRelayHttpClient
         var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, "/v1/auth/exchange");
         using var httpRequest = CreateJsonPostRequest(endpoint, request);
         return await SendAndDeserializeAsync<DeviceAuthExchangeResponse>(httpRequest, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<DeviceSelfRevokeResponse> RevokeSelfAsync(
+        Uri relayBaseUri,
+        DeviceSelfRevokeRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(relayBaseUri);
+        ArgumentNullException.ThrowIfNull(request);
+
+        var endpoint = MirrorRelayEndpoint.BuildHttpUri(relayBaseUri, "/v1/auth/revoke");
+        using var httpRequest = CreateJsonPostRequest(endpoint, request);
+        return await SendAndDeserializeAsync<DeviceSelfRevokeResponse>(
+            httpRequest,
+            cancellationToken,
+            notFoundFallbackCode: MirrorErrorCodes.RelayUnreachable,
+            serviceUnavailableFallbackCode: MirrorErrorCodes.AgentOffline).ConfigureAwait(false);
     }
 
     private static HttpRequestMessage CreateJsonPostRequest<TPayload>(Uri endpoint, TPayload payload)

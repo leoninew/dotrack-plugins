@@ -158,10 +158,10 @@ dotrack mirror join <新dmj1_...> --as win --force-pair
 dotrack mirror hosts
 dotrack mirror ls --probe --tag prod --output json
 
-# 切换默认目标、重命名别名、移除已配对主机（同步清理本地缓存令牌）
+# 切换默认目标、重命名别名、对等解除绑定（在线自动同步撤销远端 grantId；离线/旧中继 404 直接清本地并提示）
 dotrack mirror use win
 dotrack mirror hosts rename win win-office
-dotrack mirror hosts remove staging        # 等价：dotrack mirror disconnect --host staging
+dotrack mirror hosts remove staging [--timeout 10]   # 等价：dotrack mirror disconnect --host staging
 
 # 端到端探活与中继侧在线节点/能力查询（区别于 hosts：targets/caps 查中继实时在线态）
 dotrack mirror ping [-t <alias|agentId>]
@@ -269,7 +269,7 @@ dotrack mirror alias export-shims --dir ~/.local/bin/mirror-shims --force
 | `[mirror:relay_unreachable]` | 公网 443 受阻、旧域名缓存或中继宕机 | 核对报错 URL 是否为 `https://relay.example.com`（可 `dotrack config unset mirror:relayUrl`），测 `curl -i <relay>/healthz` |
 | `[mirror:join_code_invalid]` / `pairing_expired` | 口令已耗尽、超 15 分钟、错 5 次销毁或时钟偏差 >5 分钟 | 校准双端时间，在被控机再跑一次 `dotrack mirror up` 取新口令 |
 | `[mirror:agent_identity_mismatch]` / `e2ee_handshake_failed` | 被控机轮换密钥或公钥与钉扎不符 | 线下核对被控机 `dotrack mirror device show` 指纹，确认可信后 `mirror join <新dmj1_...> --force-pair` |
-| `[mirror:device_not_trusted]` / `device_revoked` | 未配对或已被被控机撤销 | 被控机 `mirror up` 出新码，控制机 `mirror join <dmj1_...> --force-pair` |
+| `[mirror:device_not_trusted]` / `device_revoked` | 未配对或任一端已解除绑定 | 被控端或控制端已解绑时先 `mirror hosts remove <alias>` 清理，再在被控机 `mirror up` 出新码、控制机 `mirror join <dmj1_...> --force-pair` |
 | `[mirror:service_install_failed]` / `service_start_failed` | 后台服务安装/启动失败（非 Linux 无 systemd 自动降级场景） | 直接使用默认前台运行：`dotrack mirror up`，或查看日志尾部诊断 |
 | `[mirror:file_exists]` / `is_directory` / `path_denied` / `checksum_mismatch` | 目标已存在、目录漏 `-R`、越出策略根或续传源文件已变 | 按需加 `--overwrite` / `-R` / `--no-resume`，或核对 `allowedTransferRoots` |
 | `[mirror:secret_store_error]` | 无 keyring 的 Linux 非便携包未开 `0600` 兜底 | 用 `0.2.3` 便携包，或传 `--allow-cleartext-fallback` / `dotrack config set mirror:allowCleartextSecretFallback true` |

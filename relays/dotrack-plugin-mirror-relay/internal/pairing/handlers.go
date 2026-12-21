@@ -351,6 +351,149 @@ func (b *Broker) HandleDeviceAuthExchange(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func (b *Broker) HandleSelfRevoke(w http.ResponseWriter, r *http.Request) {
+	var req v1.SelfRevokeRequest
+	if !decodeJSONBody(r, &req) {
+		v1.WriteJSONError(w, http.StatusBadRequest, v1.CodeInvalidRequest, "Invalid self-revoke request payload")
+		return
+	}
+
+	req.AgentID = strings.TrimSpace(req.AgentID)
+	req.ClientDeviceID = strings.TrimSpace(req.ClientDeviceID)
+	req.GrantID = strings.TrimSpace(req.GrantID)
+	req.Timestamp = strings.TrimSpace(req.Timestamp)
+	req.Signature = strings.TrimSpace(req.Signature)
+
+	if !v1.IsValidAgentID(req.AgentID) {
+		v1.WriteJSONError(w, http.StatusBadRequest, v1.CodeInvalidRequest, "Invalid agentId format")
+		return
+	}
+	if !v1.IsValidClientDeviceID(req.ClientDeviceID) {
+		v1.WriteJSONError(w, http.StatusBadRequest, v1.CodeInvalidRequest, "Invalid clientDeviceId format")
+		return
+	}
+	if !v1.IsValidGrantID(req.GrantID) {
+		v1.WriteJSONError(w, http.StatusBadRequest, v1.CodeInvalidRequest, "Invalid grantId format")
+		return
+	}
+	if _, err := time.Parse(time.RFC3339Nano, req.Timestamp); err != nil {
+		v1.WriteJSONError(w, http.StatusBadRequest, v1.CodeInvalidRequest, "Invalid timestamp format")
+		return
+	}
+	if req.Signature == "" || len(req.Signature) > 256 {
+		v1.WriteJSONError(w, http.StatusBadRequest, v1.CodeInvalidRequest, "Invalid signature")
+		return
+	}
+
+	clientIP := b.cfg.ClientIP(r)
+	if !b.allowSelfRevokeAttempt(clientIP) {
+		slog.Warn("device self-revoke rate limited", "agentId", req.AgentID, "clientIP", clientIP)
+		writeRateLimited(w)
+		return
+	}
+
+	tunnel := b.registry.Get(req.AgentID)
+	if tunnel == nil {
+		v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, "Target agent is not connected")
+		return
+	}
+
+	rpcCtx, cancel := context.WithTimeout(r.Context(), b.cfg.HeartbeatTimeout)
+	res, err := tunnel.RequestGrantSelfRevoke(rpcCtx, v1.GrantSelfRevokePayload{
+		AgentID:        req.AgentID,
+		ClientDeviceID: req.ClientDeviceID,
+		GrantID:        req.GrantID,
+		Timestamp:      req.Timestamp,
+		Signature:      req.Signature,
+	})
+	cancel()
+	if err != nil {
+		if errors.Is(err, registry.ErrAgentOffline) {
+			v1.WriteJSONError(w, http.StatusServiceUnavailable, v1.CodeAgentOffline, "Target agent disconnected")
+			return
+		}
+		v1.WriteJSONError(w, http.StatusGatewayTimeout, v1.CodeTunnelDisconnected, "Timed out waiting for agent self-revoke response")
+		return
+	}
+
+	if !res.OK {
+		writeSelfRevokeRPCError(w, res.ErrorCode, res.Message)
+		return
+	}
+	if res.GrantID != "" && res.GrantID != req.GrantID {
+		v1.WriteJSONError(w, http.StatusBadGateway, v1.CodeInternalError, "Invalid self-revoke response from agent")
+		return
+	}
+	if res.Revoked != nil && !*res.Revoked {
+		v1.WriteJSONError(w, http.StatusBadGateway, v1.CodeInternalError, "Invalid self-revoke response from agent")
+		return
+	}
+
+	alreadyRevoked := res.AlreadyRevoked != nil && *res.AlreadyRevoked
+	// Never log signature or any secret material.
+	slog.Info("device self-revoke completed",
+		"agentId", req.AgentID,
+		"clientDeviceId", req.ClientDeviceID,
+		"grantId", req.GrantID,
+		"alreadyRevoked", alreadyRevoked,
+		"clientIP", clientIP,
+	)
+
+	writeJSON(w, http.StatusOK, v1.SelfRevokeResponse{
+		OK:             true,
+		Revoked:        true,
+		AlreadyRevoked: alreadyRevoked,
+		GrantID:        req.GrantID,
+	})
+}
+
+func writeSelfRevokeRPCError(w http.ResponseWriter, rawCode, rawMessage string) {
+	code := v1.ErrorCode(strings.TrimSpace(rawCode))
+	if code == "" {
+		code = v1.CodeDeviceNotTrusted
+	}
+	msg := strings.TrimSpace(rawMessage)
+	switch code {
+	case v1.CodeInvalidDeviceSignature:
+		if msg == "" {
+			msg = "Invalid self-revoke Ed25519 signature or timestamp outside +/-300s window"
+		}
+		v1.WriteJSONError(w, http.StatusUnauthorized, code, msg)
+	case v1.CodeDeviceNotTrusted:
+		if msg == "" {
+			msg = "Client device is not trusted or grantId does not match"
+		}
+		v1.WriteJSONError(w, http.StatusForbidden, code, msg)
+	case v1.CodeDeviceRevoked:
+		if msg == "" {
+			msg = "Device authorization has been revoked"
+		}
+		v1.WriteJSONError(w, http.StatusForbidden, code, msg)
+	case v1.CodePairingRateLimited:
+		writeRateLimited(w)
+	case v1.CodeInvalidRequest, v1.CodeInvalidAgentID, v1.CodeInvalidDeviceAuth:
+		if msg == "" {
+			msg = "Invalid self-revoke request payload"
+		}
+		v1.WriteJSONError(w, http.StatusBadRequest, v1.CodeInvalidRequest, msg)
+	case v1.CodeAgentOffline:
+		if msg == "" {
+			msg = "Target agent is not connected"
+		}
+		v1.WriteJSONError(w, http.StatusServiceUnavailable, code, msg)
+	case v1.CodeTunnelDisconnected:
+		if msg == "" {
+			msg = "Timed out waiting for agent self-revoke response"
+		}
+		v1.WriteJSONError(w, http.StatusGatewayTimeout, code, msg)
+	default:
+		if msg == "" {
+			msg = "Client device is not trusted or grantId does not match"
+		}
+		v1.WriteJSONError(w, http.StatusForbidden, v1.CodeDeviceNotTrusted, msg)
+	}
+}
+
 func writeDeviceAuthRPCError(w http.ResponseWriter, rawCode string, fallback v1.ErrorCode) {
 	code := v1.ErrorCode(strings.TrimSpace(rawCode))
 	if code == "" {

@@ -513,6 +513,60 @@ public sealed record GrantRevokedAckPayload
 }
 
 /// <summary>
+/// JSON payload for <see cref="MirrorFrameType.GrantSelfRevoke"/> (<c>type = 8, streamId = 0</c>).
+/// </summary>
+public sealed record GrantSelfRevokePayload
+{
+    /// <summary>Relay RPC correlation identifier.</summary>
+    public string RequestId { get; init; } = string.Empty;
+
+    /// <summary>Target agent identifier.</summary>
+    public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>Client device identifier owning <see cref="GrantId"/>.</summary>
+    public string ClientDeviceId { get; init; } = string.Empty;
+
+    /// <summary>Persistent grant identifier to revoke (<c>grt_...</c>).</summary>
+    public string GrantId { get; init; } = string.Empty;
+
+    /// <summary>UTC RFC3339 timestamp signed in the canonical <c>self-revoke</c> message.</summary>
+    public string Timestamp { get; init; } = string.Empty;
+
+    /// <summary>64-byte raw Ed25519 signature encoded as unpadded base64url.</summary>
+    public string Signature { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// JSON payload for <see cref="MirrorFrameType.GrantSelfRevokeResult"/> (<c>type = 9, streamId = 0</c>).
+/// </summary>
+public sealed record GrantSelfRevokeResultPayload
+{
+    /// <summary>Relay RPC correlation identifier matching <see cref="GrantSelfRevokePayload.RequestId"/>.</summary>
+    public string RequestId { get; init; } = string.Empty;
+
+    /// <summary>Whether the self-revoke request succeeded (including idempotent already-revoked).</summary>
+    public bool Ok { get; init; }
+
+    /// <summary>Whether the grant is revoked on the agent after this operation.</summary>
+    public bool Revoked { get; init; }
+
+    /// <summary>Whether the grant had already been revoked prior to this request.</summary>
+    public bool AlreadyRevoked { get; init; }
+
+    /// <summary>Revoked grant identifier when <see cref="Ok"/> is <see langword="true"/>.</summary>
+    public string? GrantId { get; init; }
+
+    /// <summary>Number of active local streams immediately aborted on the agent.</summary>
+    public int ClosedStreams { get; init; }
+
+    /// <summary>Canonical error code when <see cref="Ok"/> is <see langword="false"/>.</summary>
+    public string? ErrorCode { get; init; }
+
+    /// <summary>Optional human-readable error message.</summary>
+    public string? Message { get; init; }
+}
+
+/// <summary>
 /// JSON payload for <see cref="MirrorFrameType.DeviceAuthChallenge"/> (<c>type = 14, streamId = 0</c>).
 /// </summary>
 public sealed record DeviceAuthChallengePayload

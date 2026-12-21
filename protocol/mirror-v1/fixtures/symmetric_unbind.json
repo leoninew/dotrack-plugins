@@ -1,0 +1,168 @@
+{
+  "description": "Cross-language contract fixture for symmetric client-initiated unbind (GRANT_SELF_REVOKE=8, GRANT_SELF_REVOKE_RESULT=9, POST /v1/auth/revoke). Reuses RFC 8032 Test Vector 1 from device_auth.json.",
+  "domainPrefix": "dotrack-mirror-v1:self-revoke",
+  "ed25519Vector": {
+    "agentId": "build-linux-01",
+    "canonicalMessage": "dotrack-mirror-v1:self-revoke\nbuild-linux-01\ndev-9f8e7d6c5b4a3210\ngrt_0123456789abcdef\n2026-12-21T08:00:00Z",
+    "canonicalPayload": "dotrack-mirror-v1:self-revoke\nbuild-linux-01\ndev-9f8e7d6c5b4a3210\ngrt_0123456789abcdef\n2026-12-21T08:00:00Z",
+    "canonicalPayloadHex": "646f747261636b2d6d6972726f722d76313a73656c662d7265766f6b650a6275696c642d6c696e75782d30310a6465762d396638653764366335623461333231300a6772745f303132333435363738396162636465660a323032362d31322d32315430383a30303a30305a",
+    "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+    "description": "RFC 8032 Test Vector 1 seed with dotrack-mirror-v1:self-revoke canonical payload and Ed25519 signature",
+    "fingerprint": "21fe31dfa154a261",
+    "grantId": "grt_0123456789abcdef",
+    "publicKeyBase64Url": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+    "publicKeyHex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "seedBase64Url": "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A",
+    "seedHex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    "signatureBase64Url": "0sXjJYVTxVz78if3W90BMD1ScrBqCqPJyAWeFyBFrWVdoQz-u_KnAJz0CY2v2_55TRaRXtSmyPIHbuB8n-RfDQ",
+    "tamperedGrantId": "grt_ffffffffffffffff",
+    "tamperedSignatureBase64Url": "0sXjJYVTxVz78if3W90BMD1ScrBqCqPJyAWeFyBFrWVdoQz-u_KnAJz0CY2v2_55TRaRXtSmyPIHbuB8n-RfDA",
+    "timestamp": "2026-12-21T08:00:00Z"
+  },
+  "frameSamples": [
+    {
+      "flags": 1,
+      "headerHex": "0108000000000001",
+      "name": "grant_self_revoke",
+      "payload": {
+        "agentId": "build-linux-01",
+        "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+        "grantId": "grt_0123456789abcdef",
+        "requestId": "rpc_revoke_01",
+        "signature": "0sXjJYVTxVz78if3W90BMD1ScrBqCqPJyAWeFyBFrWVdoQz-u_KnAJz0CY2v2_55TRaRXtSmyPIHbuB8n-RfDQ",
+        "timestamp": "2026-12-21T08:00:00Z"
+      },
+      "streamId": 0,
+      "type": 8,
+      "version": 1,
+      "wireHex": "01080000000000017b226167656e744964223a226275696c642d6c696e75782d3031222c22636c69656e744465766963654964223a226465762d39663865376436633562346133323130222c226772616e744964223a226772745f30313233343536373839616263646566222c22726571756573744964223a227270635f7265766f6b655f3031222c227369676e6174757265223a223073586a4a59565478567a3738696633573930424d443153637242714371504a7941576546794246725756646f517a2d755f4b6e414a7a3043593276325f3535545261525874536d79504948627542386e2d52664451222c2274696d657374616d70223a22323032362d31322d32315430383a30303a30305a227d"
+    },
+    {
+      "flags": 1,
+      "headerHex": "0109000000000001",
+      "name": "grant_self_revoke_result_ok",
+      "payload": {
+        "alreadyRevoked": false,
+        "closedStreams": 2,
+        "grantId": "grt_0123456789abcdef",
+        "ok": true,
+        "requestId": "rpc_revoke_01",
+        "revoked": true
+      },
+      "streamId": 0,
+      "type": 9,
+      "version": 1,
+      "wireHex": "01090000000000017b22616c72656164795265766f6b6564223a66616c73652c22636c6f73656453747265616d73223a322c226772616e744964223a226772745f30313233343536373839616263646566222c226f6b223a747275652c22726571756573744964223a227270635f7265766f6b655f3031222c227265766f6b6564223a747275657d"
+    },
+    {
+      "flags": 1,
+      "headerHex": "0109000000000001",
+      "name": "grant_self_revoke_result_already_revoked",
+      "payload": {
+        "alreadyRevoked": true,
+        "closedStreams": 0,
+        "grantId": "grt_0123456789abcdef",
+        "ok": true,
+        "requestId": "rpc_revoke_01",
+        "revoked": true
+      },
+      "streamId": 0,
+      "type": 9,
+      "version": 1,
+      "wireHex": "01090000000000017b22616c72656164795265766f6b6564223a747275652c22636c6f73656453747265616d73223a302c226772616e744964223a226772745f30313233343536373839616263646566222c226f6b223a747275652c22726571756573744964223a227270635f7265766f6b655f3031222c227265766f6b6564223a747275657d"
+    },
+    {
+      "flags": 1,
+      "headerHex": "0109000000000001",
+      "name": "grant_self_revoke_result_invalid_signature",
+      "payload": {
+        "errorCode": "invalid_device_signature",
+        "message": "Invalid self-revoke Ed25519 signature or timestamp outside +/-300s window",
+        "ok": false,
+        "requestId": "rpc_revoke_01"
+      },
+      "streamId": 0,
+      "type": 9,
+      "version": 1,
+      "wireHex": "01090000000000017b226572726f72436f6465223a22696e76616c69645f6465766963655f7369676e6174757265222c226d657373616765223a22496e76616c69642073656c662d7265766f6b652045643235353139207369676e6174757265206f722074696d657374616d70206f757473696465202b2f2d333030732077696e646f77222c226f6b223a66616c73652c22726571756573744964223a227270635f7265766f6b655f3031227d"
+    }
+  ],
+  "frameTypes": {
+    "grantSelfRevoke": 8,
+    "grantSelfRevokeResult": 9
+  },
+  "httpSamples": {
+    "method": "POST",
+    "path": "/v1/auth/revoke",
+    "request": {
+      "agentId": "build-linux-01",
+      "clientDeviceId": "dev-9f8e7d6c5b4a3210",
+      "grantId": "grt_0123456789abcdef",
+      "signature": "0sXjJYVTxVz78if3W90BMD1ScrBqCqPJyAWeFyBFrWVdoQz-u_KnAJz0CY2v2_55TRaRXtSmyPIHbuB8n-RfDQ",
+      "timestamp": "2026-12-21T08:00:00Z"
+    },
+    "responses": {
+      "agentOffline": {
+        "body": {
+          "code": "agent_offline",
+          "message": "Target agent is not connected"
+        },
+        "status": 503
+      },
+      "alreadyRevoked": {
+        "body": {
+          "alreadyRevoked": true,
+          "grantId": "grt_0123456789abcdef",
+          "ok": true,
+          "revoked": true
+        },
+        "status": 200
+      },
+      "badRequest": {
+        "body": {
+          "code": "invalid_request",
+          "message": "Invalid self-revoke request payload"
+        },
+        "status": 400
+      },
+      "gatewayTimeout": {
+        "body": {
+          "code": "tunnel_disconnected",
+          "message": "Timed out waiting for agent self-revoke response"
+        },
+        "status": 504
+      },
+      "invalidSignature": {
+        "body": {
+          "code": "invalid_device_signature",
+          "message": "Invalid self-revoke Ed25519 signature or timestamp outside +/-300s window"
+        },
+        "status": 401
+      },
+      "notTrusted": {
+        "body": {
+          "code": "device_not_trusted",
+          "message": "Client device is not trusted or grantId does not match"
+        },
+        "status": 403
+      },
+      "ok": {
+        "body": {
+          "alreadyRevoked": false,
+          "grantId": "grt_0123456789abcdef",
+          "ok": true,
+          "revoked": true
+        },
+        "status": 200
+      },
+      "rateLimited": {
+        "body": {
+          "code": "pairing_rate_limited",
+          "message": "Too many requests; retry later"
+        },
+        "status": 429
+      }
+    }
+  },
+  "maxSkewSeconds": 300
+}

@@ -50,6 +50,8 @@ const (
 	FramePong                      FrameType = 5
 	FrameAuthChallenge             FrameType = 6
 	FrameAuthResponse              FrameType = 7
+	FrameGrantSelfRevoke           FrameType = 8
+	FrameGrantSelfRevokeResult     FrameType = 9
 	FramePairRequest               FrameType = 10
 	FramePairDecision              FrameType = 11
 	FrameGrantRevoked              FrameType = 12
@@ -79,6 +81,7 @@ func IsValidFrameType(ft FrameType) bool {
 	switch ft {
 	case FrameAuthHello, FrameAuthOK, FrameAuthError, FramePing, FramePong,
 		FrameAuthChallenge, FrameAuthResponse,
+		FrameGrantSelfRevoke, FrameGrantSelfRevokeResult,
 		FramePairRequest, FramePairDecision, FrameGrantRevoked, FrameGrantRevokedAck,
 		FrameDeviceAuthChallenge, FrameDeviceAuthChallengeResult,
 		FrameDeviceAuthExchange, FrameDeviceAuthExchangeResult,
@@ -95,8 +98,9 @@ func IsValidFrameType(ft FrameType) bool {
 
 // IsControlPriority returns true when a frame must preempt the data queue.
 // Per mirror-v1 SPEC.md section 3: all streamId == 0 control frames (AUTH_*,
-// PING/PONG, PAIR_*, GRANT_REVOKED*, DEVICE_AUTH_*, JOB_CONTROL*) plus EXEC_SIGNAL,
-// STREAM_WINDOW and STREAM_RESET always use the control queue.
+// PING/PONG, GRANT_SELF_REVOKE*, PAIR_*, GRANT_REVOKED*, DEVICE_AUTH_*,
+// JOB_CONTROL*) plus EXEC_SIGNAL, STREAM_WINDOW and STREAM_RESET always use
+// the control queue.
 func IsControlPriority(ft FrameType, streamID uint32) bool {
 	if streamID == 0 {
 		return true
@@ -104,6 +108,7 @@ func IsControlPriority(ft FrameType, streamID uint32) bool {
 	switch ft {
 	case FrameAuthHello, FrameAuthOK, FrameAuthError, FramePing, FramePong,
 		FrameAuthChallenge, FrameAuthResponse,
+		FrameGrantSelfRevoke, FrameGrantSelfRevokeResult,
 		FramePairRequest, FramePairDecision, FrameGrantRevoked, FrameGrantRevokedAck,
 		FrameDeviceAuthChallenge, FrameDeviceAuthChallengeResult,
 		FrameDeviceAuthExchange, FrameDeviceAuthExchangeResult,
@@ -309,6 +314,26 @@ type GrantRevokedPayload struct {
 type GrantRevokedAckPayload struct {
 	GrantID       string `json:"grantId"`
 	ClosedStreams int    `json:"closedStreams"`
+}
+
+type GrantSelfRevokePayload struct {
+	RequestID      string `json:"requestId"`
+	AgentID        string `json:"agentId"`
+	ClientDeviceID string `json:"clientDeviceId"`
+	GrantID        string `json:"grantId"`
+	Timestamp      string `json:"timestamp"`
+	Signature      string `json:"signature"`
+}
+
+type GrantSelfRevokeResultPayload struct {
+	RequestID      string `json:"requestId"`
+	OK             bool   `json:"ok"`
+	Revoked        *bool  `json:"revoked,omitempty"`
+	AlreadyRevoked *bool  `json:"alreadyRevoked,omitempty"`
+	GrantID        string `json:"grantId,omitempty"`
+	ClosedStreams  *int   `json:"closedStreams,omitempty"`
+	ErrorCode      string `json:"errorCode,omitempty"`
+	Message        string `json:"message,omitempty"`
 }
 
 type DeviceAuthChallengePayload struct {

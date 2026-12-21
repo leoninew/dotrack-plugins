@@ -136,7 +136,8 @@ public sealed class TrustedDeviceStore
     public TrustRevokeResult RevokeDevice(
         string dataDirectory,
         string deviceIdOrGrantId,
-        DateTimeOffset? now = null)
+        DateTimeOffset? now = null,
+        bool enqueueNotification = true)
     {
         if (string.IsNullOrWhiteSpace(deviceIdOrGrantId))
         {
@@ -189,12 +190,15 @@ public sealed class TrustedDeviceStore
                 $"No trusted device found matching '{selector}'.");
         }
 
-        AppendRevocation(revocationsPath, new GrantRevocationRecord
+        if (enqueueNotification)
         {
-            GrantId = updatedRecord.GrantId,
-            ClientDeviceId = updatedRecord.DeviceId,
-            RevokedAt = updatedRecord.RevokedAt ?? currentTime.ToString("O"),
-        });
+            AppendRevocation(revocationsPath, new GrantRevocationRecord
+            {
+                GrantId = updatedRecord.GrantId,
+                ClientDeviceId = updatedRecord.DeviceId,
+                RevokedAt = updatedRecord.RevokedAt ?? currentTime.ToString("O"),
+            });
+        }
 
         return new TrustRevokeResult(updatedRecord, alreadyRevoked);
     }

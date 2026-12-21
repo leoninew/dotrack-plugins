@@ -231,6 +231,12 @@ func (s *RelayServer) route(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.broker.HandleDeviceAuthExchange(w, r)
+	case path == "/v1/auth/revoke":
+		if r.Method != http.MethodPost {
+			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")
+			return
+		}
+		s.broker.HandleSelfRevoke(w, r)
 	case path == "/tunnel/v1":
 		if r.Method != http.MethodGet {
 			v1.WriteJSONError(w, http.StatusMethodNotAllowed, v1.CodeInvalidRequest, "Method not allowed")

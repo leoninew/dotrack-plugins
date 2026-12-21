@@ -1,6 +1,6 @@
 # Plan / 计划：20261221-mirror-symmetric-unbind
 
-最后修改时间: 2026-12-21 15:40:00
+最后修改时间: 2026-12-21 16:33:30
 
 ## Review status / 审查状态
 
@@ -44,7 +44,7 @@ Accepted
 ## Tasks and coordination / 子任务与协调
 
 - 方案修订、权威协调根与主责：`rev-2`，权威根 `<workspace>/dotrack-plugins`，主责 `产品`
-- 阶段授权：方案已获 `用户` 在频道 `<internal-id>` `messageSeq: 21` 确认（`Accepted`）并完成频道任务拆分；具体成员派发按用户后续指定执行
+- 阶段授权：源自频道 `<internal-id>` `messageSeq: 21, 23` 用户授权，先串行完成 `T01`，随后按写入目录隔离并行实施 `T02`（`Go中继开发`）与 `T03`（`开发`），主责完成合流跨进程 E2E 与 `-race` 集成验收
 
 | ID | 任务文档 | 直接前置任务与版本要求 | 预期交付与验收归属 |
 | --- | --- | --- | --- |
@@ -54,12 +54,12 @@ Accepted
 
 | ID | 执行状态 | 执行者 | 分配编号 | 工作基线或交付位置 | 审查结论或阻塞 |
 | --- | --- | --- | --- | --- | --- |
-| T01 | unassigned | 无 | 无 | 待登记 | 方案已 Accepted，待派发 |
-| T02 | unassigned | 无 | 无 | 待登记 | 依赖 T01 |
-| T03 | unassigned | 无 | 无 | 待登记 | 依赖 T01（E2E 依赖 T02） |
+| T01 | accepted | `开发`（`<internal-id>`） | `alloc-unbind-t01-01` | `develop @ 3ac9bf4` 工作区交付（频道任务 `T6`） | 已审查接受；确定性 Ed25519 向量与 4 帧样本交叉验签通过 |
+| T02 | accepted | `Go中继开发`（`<internal-id>`） | `alloc-unbind-t02-01` | `develop @ 3ac9bf4 + T6` 工作区交付（频道任务 `T9`） | 已审查接受；`go vet`、`go test` 与 Linux 容器 `go test -race` 6/6 全绿 |
+| T03 | accepted | `开发`（`<internal-id>`） | `alloc-unbind-t03-01` | `develop @ 3ac9bf4 + T6` 工作区交付（频道任务 `T11`） | 已审查接受；主责增补跨进程伪造签名 `401` / 错配 `grantId` `403` E2E 断言并校正新测试文件 Git 索引小写目录名 |
 
-- 集成顺序与责任：`T01 → (T02 || T03 单元测试) → T03 跨进程 E2E → 主责整体验收`；`T02`（`relays/**`）与 `T03`（`plugins/**` + `tests/**`）写入目录严格隔离，可安全并行。
-- 分配历史：已在频道 `<internal-id>` 创建对应任务卡，待派发执行者。
+- 集成顺序与责任：`T01 → (T02 || T03) → 主责跨进程 E2E 与 -race 整体验收`（已完成）。
+- 分配历史：`alloc-unbind-t01-01`（`T6`，`done`）→ `alloc-unbind-t02-01`（`T9`，`done`）|| `alloc-unbind-t03-01`（`T11`，`done`）。
 
 ## Checks and review / 检查与审查记录
 
@@ -67,4 +67,4 @@ Accepted
   - `(cd relays/dotrack-plugin-mirror-relay && go vet ./... && go test -race -count=1 ./...)`
   - `dotnet build Dotrack.Plugins.sln -c Release && dotnet test Dotrack.Plugins.sln -c Release --no-build`
   - `python scripts/agent.py sync && python scripts/agent.py check`
-- **当前状态**：`Accepted`（频道 `<internal-id>` `messageSeq: 21`）。
+- **当前状态**：`Accepted`，验收报告见 [docs/verification/20261221-mirror-symmetric-unbind.md](../verification/20261221-mirror-symmetric-unbind.md)。
