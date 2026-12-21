@@ -1,6 +1,6 @@
 # Plan / 计划：20261221-bundle-size-reduction
 
-最后修改时间: 2026-12-21 15:40:00
+最后修改时间: 2026-12-21 17:02:00
 
 ## Review status / 审查状态
 
@@ -45,8 +45,8 @@ Accepted
 
 | ID | 执行状态 | 执行者 | 分配编号 | 工作基线或交付位置 | 审查结论或阻塞 |
 | --- | --- | --- | --- | --- | --- |
-| T01 | assigned | 性能评估 (`<internal-id>`) | alloc-bundle-t01-01 | `<workspace>/dotrack-plugins-bundle-size` (`conflua/bundle-size` @ `c5c40d4`) | 待用户切入频道 `<internal-id>` 粘贴交接提示启动 |
-| T02 | assigned | 性能评估 (`<internal-id>`) | alloc-bundle-t02-01 | `<workspace>/dotrack-plugins-bundle-size` (`conflua/bundle-size` @ `c5c40d4`) | 接续 T01 连续推进 |
+| T01 | accepted | 性能评估 (`<internal-id>`) | alloc-bundle-t01-01 | `<workspace>/dotrack-plugins-bundle-size` (`conflua/bundle-size` @ `c5c40d4`) | 主责复核通过，已闭环 |
+| T02 | accepted | 性能评估 (`<internal-id>`) | alloc-bundle-t02-01 | `<workspace>/dotrack-plugins-bundle-size` (`conflua/bundle-size` @ `c5c40d4`) | 主责复核并补测 Debian 12 通过，用户于 `messageSeq: 38` 拍板按档位 A → 档位 B 分两步实施 |
 
 - 集成顺序与责任：`T01 → T02` 均由 `性能评估` 在独立 worktree 内连续完成，交付评估报告与可复现 PoC diff（严禁未经授权合并回 `develop` 或修改 `<workspace>/dotrack` 正式分支工作区）；完成后由 `产品` 审查并向 `用户` 汇报选型。
 - 分配历史：
@@ -55,4 +55,4 @@ Accepted
 ## Checks and review / 检查与审查记录
 
 - **检查入口**：PoC 产物须通过 `--version`、`plugin list`、`mirror up`、`mirror join`、`mirror exec`（含 E2EE）与 `mirror push/pull -R -z` 冒烟验证；评估报告明确列出精确字节/MiB 数据、冷启动耗时与兼容性限制。
-- **当前状态**：`Accepted`（频道 `<internal-id>` `messageSeq: 21`）。
+- **当前状态**：`Accepted`，验收评估报告已收口见 [docs/verification/20261221-bundle-size-reduction.md](../verification/20261221-bundle-size-reduction.md)；后续工程实施已拆分为 `20261221-bundle-tier-a-slim` 与 `20261221-bundle-tier-b-lite`。
