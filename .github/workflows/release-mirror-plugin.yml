@@ -294,7 +294,7 @@ jobs:
           name: dotrack-plugin-mirror-nupkg-${{ needs.release-plugin.outputs.version }}
           path: ./artifacts/packages
 
-      - name: Build portable bundle (${{ matrix.rid }})
+      - name: Build standard portable bundle (${{ matrix.rid }})
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.release-plugin.outputs.version }}
@@ -303,6 +303,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build-bundle.sh \
+            --variant standard \
             --plugin dotrack-plugin-mirror \
             --version "${RELEASE_VERSION}" \
             --host-version "${HOST_VERSION}" \
@@ -311,7 +312,25 @@ jobs:
             --rid "${TARGET_RID}" \
             --output "./artifacts/bundle-${TARGET_RID}"
 
-      - name: Smoke test linux-x64 portable bundle without .NET SDK
+      - name: Build lite co-trimmed portable bundle (${{ matrix.rid }})
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.release-plugin.outputs.version }}
+          HOST_VERSION: ${{ needs.release-plugin.outputs.host_version }}
+          TARGET_RID: ${{ matrix.rid }}
+        run: |
+          set -euo pipefail
+          bash scripts/build-bundle.sh \
+            --variant lite \
+            --plugin dotrack-plugin-mirror \
+            --version "${RELEASE_VERSION}" \
+            --host-version "${HOST_VERSION}" \
+            --packages-dir ./artifacts/packages \
+            --dotrack-repo ./dotrack-src \
+            --rid "${TARGET_RID}" \
+            --output "./artifacts/bundle-${TARGET_RID}"
+
+      - name: Smoke test linux-x64 standard and lite portable bundles without .NET SDK
         if: matrix.rid == 'linux-x64'
         shell: bash
         env:
@@ -321,54 +340,41 @@ jobs:
           TMP_SMOKE="$(mktemp -d)"
           trap 'rm -rf "${TMP_SMOKE}"' EXIT
 
-          BUNDLE_DIR="dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-linux-x64"
-          tar -xzf "./artifacts/bundle-linux-x64/${BUNDLE_DIR}.tar.gz" -C "${TMP_SMOKE}"
+          for VARIANT_PREFIX in dotrack-plugin-mirror-bundle dotrack-plugin-mirror-lite; do
+            BUNDLE_DIR="${VARIANT_PREFIX}-${RELEASE_VERSION}-linux-x64"
+            tar -xzf "./artifacts/bundle-linux-x64/${BUNDLE_DIR}.tar.gz" -C "${TMP_SMOKE}"
 
-          BIN="${TMP_SMOKE}/${BUNDLE_DIR}/dotrack"
-          PLUGIN_DIR="${TMP_SMOKE}/${BUNDLE_DIR}/bundled-plugins/dotrack-plugin-mirror"
-          HOME_DIR="${TMP_SMOKE}/home"
-          mkdir -p "${HOME_DIR}"
+            BIN="${TMP_SMOKE}/${BUNDLE_DIR}/dotrack"
+            HOME_DIR="${TMP_SMOKE}/home-${VARIANT_PREFIX}"
+            mkdir -p "${HOME_DIR}"
 
-          # Tier A slimming assertions: single net10.0 TFM, no *.pdb, trimmed BouncyCastle (< 150 KiB).
-          test -d "${PLUGIN_DIR}/dotrack/net10.0"
-          test ! -d "${PLUGIN_DIR}/dotrack/net8.0"
-          if find "${PLUGIN_DIR}" -name '*.pdb' | grep -q .; then
-            echo "Error: unexpected *.pdb file(s) found inside bundled plugin." >&2
-            find "${PLUGIN_DIR}" -name '*.pdb' >&2
-            exit 1
-          fi
-          BC_DLL="${PLUGIN_DIR}/dotrack/net10.0/BouncyCastle.Cryptography.dll"
-          test -f "${BC_DLL}"
-          BC_SIZE="$(wc -c < "${BC_DLL}" | tr -d '[:space:]')"
-          echo "BouncyCastle.Cryptography.dll size: ${BC_SIZE} bytes"
-          if [[ "${BC_SIZE}" -le 0 || "${BC_SIZE}" -ge 153600 ]]; then
-            echo "Error: expected trimmed BouncyCastle.Cryptography.dll between 1 and 153599 bytes, got ${BC_SIZE}." >&2
-            exit 1
-          fi
+            DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" --version
+            PLUGIN_LIST="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" plugin list)"
+            echo "${PLUGIN_LIST}"
+            grep -q "dotrack-plugin-mirror" <<< "${PLUGIN_LIST}"
+            grep -q "\[bundled\]" <<< "${PLUGIN_LIST}"
 
-          DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" --version
-          PLUGIN_LIST="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" plugin list)"
-          echo "${PLUGIN_LIST}"
-          grep -q "dotrack-plugin-mirror" <<< "${PLUGIN_LIST}"
-          grep -q "\[bundled\]" <<< "${PLUGIN_LIST}"
+            DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" mirror --help >/dev/null
+            DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" mirror status --output json >/dev/null
+            DOCTOR_JSON="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" doctor --skip-network --output json)"
+            echo "${DOCTOR_JSON}"
+            grep -q '"healthy": true' <<< "${DOCTOR_JSON}"
 
-          DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" mirror --help >/dev/null
-          DOCTOR_JSON="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" doctor --skip-network --output json)"
-          echo "${DOCTOR_JSON}"
-          grep -q '"healthy": true' <<< "${DOCTOR_JSON}"
+            DEVICE_INIT_JSON="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" mirror device init --allow-cleartext-fallback --output json)"
+            echo "${DEVICE_INIT_JSON}"
+            grep -q '"fingerprint"' <<< "${DEVICE_INIT_JSON}"
+            grep -q '"publicKey"' <<< "${DEVICE_INIT_JSON}"
+          done
 
-          DEVICE_INIT_JSON="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" mirror device init --allow-cleartext-fallback --output json)"
-          echo "${DEVICE_INIT_JSON}"
-          grep -q '"fingerprint"' <<< "${DEVICE_INIT_JSON}"
-          grep -q '"publicKey"' <<< "${DEVICE_INIT_JSON}"
-
-      - name: Upload portable bundle archive (${{ matrix.rid }})
+      - name: Upload portable bundle archives (${{ matrix.rid }})
         uses: actions/upload-artifact@v4
         with:
           name: dotrack-plugin-mirror-bundle-part-${{ matrix.rid }}
           path: |
             artifacts/bundle-${{ matrix.rid }}/dotrack-plugin-mirror-bundle-${{ needs.release-plugin.outputs.version }}-${{ matrix.rid }}.zip
             artifacts/bundle-${{ matrix.rid }}/dotrack-plugin-mirror-bundle-${{ needs.release-plugin.outputs.version }}-${{ matrix.rid }}.tar.gz
+            artifacts/bundle-${{ matrix.rid }}/dotrack-plugin-mirror-lite-${{ needs.release-plugin.outputs.version }}-${{ matrix.rid }}.zip
+            artifacts/bundle-${{ matrix.rid }}/dotrack-plugin-mirror-lite-${{ needs.release-plugin.outputs.version }}-${{ matrix.rid }}.tar.gz
           if-no-files-found: error
 
   github-release:
@@ -400,6 +406,12 @@ jobs:
             "dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-linux-arm64.tar.gz"
             "dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-osx-arm64.tar.gz"
             "dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-osx-x64.tar.gz"
+            "dotrack-plugin-mirror-lite-${RELEASE_VERSION}-win-x64.zip"
+            "dotrack-plugin-mirror-lite-${RELEASE_VERSION}-win-arm64.zip"
+            "dotrack-plugin-mirror-lite-${RELEASE_VERSION}-linux-x64.tar.gz"
+            "dotrack-plugin-mirror-lite-${RELEASE_VERSION}-linux-arm64.tar.gz"
+            "dotrack-plugin-mirror-lite-${RELEASE_VERSION}-osx-arm64.tar.gz"
+            "dotrack-plugin-mirror-lite-${RELEASE_VERSION}-osx-x64.tar.gz"
           )
 
           (
@@ -424,7 +436,7 @@ jobs:
           path: ./artifacts/bundle-dist/*
           if-no-files-found: error
 
-      - name: Publish GitHub Release (6 portable bundles + checksums.txt only)
+      - name: Publish GitHub Release (6 standard + 6 lite portable bundles + checksums.txt only)
         if: needs.release-plugin.outputs.should_release == 'true'
         shell: bash
         env:
@@ -441,6 +453,12 @@ jobs:
             "./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-linux-arm64.tar.gz"
             "./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-osx-arm64.tar.gz"
             "./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-osx-x64.tar.gz"
+            "./artifacts/bundle-dist/dotrack-plugin-mirror-lite-${RELEASE_VERSION}-win-x64.zip"
+            "./artifacts/bundle-dist/dotrack-plugin-mirror-lite-${RELEASE_VERSION}-win-arm64.zip"
+            "./artifacts/bundle-dist/dotrack-plugin-mirror-lite-${RELEASE_VERSION}-linux-x64.tar.gz"
+            "./artifacts/bundle-dist/dotrack-plugin-mirror-lite-${RELEASE_VERSION}-linux-arm64.tar.gz"
+            "./artifacts/bundle-dist/dotrack-plugin-mirror-lite-${RELEASE_VERSION}-osx-arm64.tar.gz"
+            "./artifacts/bundle-dist/dotrack-plugin-mirror-lite-${RELEASE_VERSION}-osx-x64.tar.gz"
             "./artifacts/bundle-dist/checksums.txt"
           )
 

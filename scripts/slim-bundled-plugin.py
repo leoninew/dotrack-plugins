@@ -30,6 +30,7 @@ BOUNCY_CASTLE_ASSEMBLY_NAME = "BouncyCastle.Cryptography"
 DEFAULT_TARGET_TFM = "net10.0"
 DEFAULT_MAX_TRIMMED_BC_BYTES = 150 * 1024  # 150 KiB hard ceiling (~60.5 KiB expected)
 MANIFEST_FILE_NAME = "dotrack-plugin.json"
+HOST_ROOT_ASSEMBLIES = ("Dotrack.Abstractions", "Dotrack.Core", "Dotrack.Plugins")
 
 
 def sha256_file(path: Path) -> str:
@@ -323,14 +324,109 @@ def slim_bundled_plugin(
     }
 
 
+def build_cotrim_targets_xml(
+    plugin_dirs: list[Path],
+    *,
+    target_tfm: str = DEFAULT_TARGET_TFM,
+    exclude_from_single_file: bool = False,
+    host_root_assemblies: tuple[str, ...] = HOST_ROOT_ASSEMBLIES,
+) -> str:
+    """Build MSBuild CustomAfterMicrosoftCommonTargets XML for co-trimming Dotrack.Host + plugins."""
+    seen_asm_names: set[str] = set()
+    ref_lines: list[str] = []
+    root_names: list[str] = []
+
+    for plugin_dir in plugin_dirs:
+        tfm_dir = plugin_dir.resolve() / "dotrack" / target_tfm
+        if not tfm_dir.is_dir():
+            raise FileNotFoundError(
+                f"Expected target TFM directory '{tfm_dir}' when generating co-trim targets."
+            )
+        dlls = sorted(p for p in tfm_dir.glob("*.dll") if p.is_file())
+        if not dlls:
+            raise FileNotFoundError(f"No *.dll assemblies found in '{tfm_dir}'.")
+
+        for dll in dlls:
+            asm_name = dll.stem
+            key = asm_name.lower()
+            if key in seen_asm_names:
+                continue
+            seen_asm_names.add(key)
+            extra = (
+                "\n      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>"
+                if exclude_from_single_file
+                else ""
+            )
+            ref_lines.append(
+                f"    <Reference Include={quoteattr(asm_name)}>\n"
+                f"      <HintPath>{escape(dll.as_posix())}</HintPath>\n"
+                "      <Private>true</Private>"
+                f"{extra}\n"
+                "    </Reference>"
+            )
+            root_names.append(asm_name)
+
+    for host_asm in host_root_assemblies:
+        if host_asm.lower() not in seen_asm_names:
+            seen_asm_names.add(host_asm.lower())
+            root_names.append(host_asm)
+
+    refs_block = "\n".join(ref_lines)
+    roots_block = "\n".join(
+        f"    <TrimmerRootAssembly Include={quoteattr(name)} />" for name in root_names
+    )
+    return (
+        "<Project>\n"
+        "  <ItemGroup>\n"
+        f"{refs_block}\n"
+        f"{roots_block}\n"
+        "  </ItemGroup>\n"
+        "</Project>\n"
+    )
+
+
+def write_cotrim_targets(
+    output_path: Path,
+    plugin_dirs: list[Path],
+    *,
+    target_tfm: str = DEFAULT_TARGET_TFM,
+    exclude_from_single_file: bool = False,
+) -> Path:
+    """Write co-trim MSBuild targets file and return its resolved path."""
+    xml = build_cotrim_targets_xml(
+        plugin_dirs,
+        target_tfm=target_tfm,
+        exclude_from_single_file=exclude_from_single_file,
+    )
+    resolved = output_path.resolve()
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    resolved.write_text(xml, encoding="utf-8", newline="\n")
+    return resolved
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Slim an unpacked Dotrack bundled plugin directory and recompute checksum.filesHash."
+        description=(
+            "Slim an unpacked Dotrack bundled plugin directory and recompute checksum.filesHash, "
+            "or emit MSBuild co-trim targets for --variant lite."
+        )
     )
     parser.add_argument(
-        "plugin_dir",
+        "plugin_dirs",
+        nargs="+",
         type=Path,
-        help="Path to unpacked bundled plugin directory containing dotrack-plugin.json and dotrack/.",
+        help="Path(s) to unpacked bundled plugin directory containing dotrack-plugin.json and dotrack/.",
+    )
+    parser.add_argument(
+        "--emit-cotrim-targets",
+        type=Path,
+        default=None,
+        help="Generate MSBuild CustomAfterMicrosoftCommonTargets XML for co-trimming Dotrack.Host with plugin_dirs.",
+    )
+    parser.add_argument(
+        "--exclude-from-single-file",
+        action="store_true",
+        help="Mark plugin references with <ExcludeFromSingleFile>true</ExcludeFromSingleFile> in emitted co-trim targets.",
     )
     parser.add_argument(
         "--target-tfm",
@@ -384,8 +480,25 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    if args.emit_cotrim_targets is not None:
+        out_path = write_cotrim_targets(
+            args.emit_cotrim_targets,
+            args.plugin_dirs,
+            target_tfm=args.target_tfm,
+            exclude_from_single_file=args.exclude_from_single_file,
+        )
+        print(
+            f"Generated co-trim targets: {out_path} "
+            f"(plugins={len(args.plugin_dirs)}, exclude_from_single_file={args.exclude_from_single_file})"
+        )
+        return 0
+
+    if len(args.plugin_dirs) != 1:
+        sys.stderr.write("Error: slimming mode expects exactly one plugin directory argument.\n")
+        return 2
+
     result = slim_bundled_plugin(
-        args.plugin_dir,
+        args.plugin_dirs[0],
         target_tfm=args.target_tfm,
         keep_all_tfms=args.keep_all_tfms,
         keep_pdb=args.keep_pdb,

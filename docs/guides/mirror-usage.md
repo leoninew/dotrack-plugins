@@ -8,11 +8,15 @@
 
 #### 渠道 A：绿色便携包（开箱即用，推荐快速落地）
 
-通过 `scripts/build-bundle.sh` 构建的便携包（`.zip` / `.tar.gz`）内置自包含单文件 `dotrack`（Linux 构建开启 `-p:InvariantGlobalization=true`，无 `.NET SDK`、无 `libicu` 也可直接运行）、`defaults/config.json`（只读 `BundledDefault` 默认配置层，默认中继 `https://relay.example.com`）与 `bundled-plugins/dotrack-plugin-mirror/`（扁平单版本只读 `[bundled]` 插件，永不写入 `<DataDir>/plugins.json`）。便携包组装阶段默认通过 `scripts/slim-bundled-plugin.py` 保留单 TFM `net10.0`、去除 `*.pdb`、使用 ILLink 定向裁剪 `BouncyCastle.Cryptography.dll`（`~60.5 KiB`）并重算 `checksum.filesHash`（可用 `--keep-all-tfms` / `--keep-pdb` / `--no-trim-deps` 回退）；NuGet `.nupkg` 仍维持双 TFM 与未裁剪官方依赖。
+通过 `scripts/build-bundle.sh` 构建的便携包（`.zip` / `.tar.gz`）内置自包含单文件 `dotrack`（Linux 构建开启 `-p:InvariantGlobalization=true`，无 `.NET SDK`、无 `libicu` 也可直接运行）、`defaults/config.json`（只读 `BundledDefault` 默认配置层，默认中继 `https://relay.example.com`）与 `bundled-plugins/dotrack-plugin-mirror/`（扁平单版本只读 `[bundled]` 插件，永不写入 `<DataDir>/plugins.json`）。便携包提供两种变体，NuGet `.nupkg` 仍维持双 TFM 与未裁剪官方依赖：
+
+- **标准版（`--variant standard`，`dotrack-plugin-mirror-bundle-<ver>-<rid>.{zip,tar.gz}`，约 `~32.8 MiB`）**：完整 BCL，100% 兼容任意第三方插件；内置插件默认经 `scripts/slim-bundled-plugin.py` 保留单 TFM `net10.0`、去除 `*.pdb`、ILLink 定向裁剪 `BouncyCastle.Cryptography.dll`（`~60.5 KiB`）并重算 `checksum.filesHash`（可用 `--keep-all-tfms` / `--keep-pdb` / `--no-trim-deps` 回退）。
+- **Mirror 轻量专版（`--variant lite`，`dotrack-plugin-mirror-lite-<ver>-<rid>.{zip,tar.gz}`，约 `~10.1–10.4 MiB`）**：零改动 `Dotrack` 宿主，通过 MSBuild `CustomAfterMicrosoftCommonTargets` 联合 `TrimMode=partial` 裁剪，专供 Mirror 快速下载与临时容器上线（**仅保证内置 `dotrack-plugin-mirror` 及其升级，不保证安装任意未知第三方插件**）。
 
 ```bash
-# 从源码打包便携包（支持 --plugin 可重复、--bundle-name、--default-relay、--rid、--output；调试可选 --keep-all-tfms / --keep-pdb / --no-trim-deps）
+# 从源码打包标准版与 lite 轻量专版（--variant lite 须配合 --dotrack-repo，不可与 --host-dist 同用）
 bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle-dist
+bash scripts/build-bundle.sh --variant lite --rid win-x64,linux-x64 --output ./artifacts/lite-dist
 
 # 校验并解压后直接运行（无需运行 plugin install）
 sha256sum -c ./artifacts/bundle-dist/checksums.txt
@@ -848,8 +852,9 @@ dotnet test Dotrack.Plugins.sln -c Release --no-build
 ```bash
 bash scripts/pack-plugins.sh --output ./artifacts/packages
 
-# 打包包含自包含 dotrack + defaults/config.json + bundled-plugins/（默认档位 A 瘦身）的绿色便携包
+# 打包标准版与 lite 轻量专版便携包（默认开启档位 A 瘦身；lite 另行联合裁剪 Dotrack.Host）
 bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle-dist
+bash scripts/build-bundle.sh --variant lite --rid win-x64,linux-x64 --output ./artifacts/lite-dist
 ```
 
 使用 `--skip-tests` 可跳过测试直接打包，使用 `--plugin <name>` 可按项目名或 PackageId 过滤，使用 `--version <semver>` 可覆盖包版本号。

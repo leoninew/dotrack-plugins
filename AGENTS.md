@@ -12,7 +12,7 @@
 - `relays/dotrack-plugin-mirror-relay/`：独立 Go module 中继服务（`github.com/leoninew/dotrack-plugins/relays/dotrack-plugin-mirror-relay`，多平台单二进制 + 多架构 Dockerfile，借鉴 `conflua/gate` 复用隧道架构）
 - `plugins/`：Dotrack 插件工程集合（首个插件 `plugins/Dotrack.Plugin.Mirror/`，NuGet `PackageId=dotrack-plugin-mirror`，各插件自身 `.csproj` 独立声明 `<VersionPrefix>`，根 `Directory.Build.props` 不定义 `<VersionPrefix>`）
 - `tests/`：.NET 单元测试与 Go 中继 + .NET 插件真实跨进程 E2E 集成测试
-- `scripts/`：Agent 资产派生与校验引擎（`agent.py`）、多平台中继构建与 SHA-256 生成（`build-relay.sh`）、多插件打包（`pack-plugins.sh`，支持 `--plugin`）、便携包内置插件瘦身器（`slim-bundled-plugin.py`：单 TFM `net10.0` + 去 `.pdb` + ILLink 定向裁剪 `BouncyCastle.Cryptography.dll` + 重算 `filesHash`）及通用绿色便携包构建（`build-bundle.sh`，默认启用档位 A 瘦身，提供 `--keep-all-tfms` / `--keep-pdb` / `--no-trim-deps`；单插件默认读取目标 `.csproj` `<VersionPrefix>`，默认读取 `Directory.Packages.props` 的 `Dotrack.Sdk` 版本）
+- `scripts/`：Agent 资产派生与校验引擎（`agent.py`）、多平台中继构建与 SHA-256 生成（`build-relay.sh`）、多插件打包（`pack-plugins.sh`，支持 `--plugin`）、便携包内置插件瘦身器（`slim-bundled-plugin.py`：单 TFM `net10.0` + 去 `.pdb` + ILLink 定向裁剪 `BouncyCastle.Cryptography.dll` + 重算 `filesHash` + `lite` 联合裁剪 `cotrim.targets` 生成）及通用绿色便携包构建（`build-bundle.sh`，支持 `--variant standard|lite`，默认启用档位 A 瘦身，提供 `--keep-all-tfms` / `--keep-pdb` / `--no-trim-deps`；单插件默认读取目标 `.csproj` `<VersionPrefix>`，默认读取 `Directory.Packages.props` 的 `Dotrack.Sdk` 版本）
 - `Dotrack.Plugins.sln`：多插件根解决方案
 
 ## 架构硬约束
@@ -31,7 +31,7 @@
 - **分渠道发布契约**：
   - 推送标签 `dotrack-plugin-mirror-v*` 触发 `release-mirror-plugin.yml`；
   - `.nupkg` 插件包仅归档为 Actions Artifact 并在配置凭据时发布至 `nuget.org`，严禁附加到 GitHub Releases；
-  - 6 平台绿色便携包（`dotrack-plugin-mirror-bundle-<ver>-<rid>.{zip,tar.gz}` + `checksums.txt`）发布至 GitHub Releases `dotrack-plugin-mirror-v*`；
+  - 6 平台绿色便携包（标准版 `dotrack-plugin-mirror-bundle-<ver>-<rid>.{zip,tar.gz}` 与轻量专版 `dotrack-plugin-mirror-lite-<ver>-<rid>.{zip,tar.gz}` 共 12 个归档 + `checksums.txt`）发布至 GitHub Releases `dotrack-plugin-mirror-v*`；
   - GitHub Actions 流水线不制作 Go 中继二进制与容器镜像资产。
 - **分阶段推进**：每阶段使用独立 SpecFlow 文档推进并在验收后由用户授权提交/发布。
 

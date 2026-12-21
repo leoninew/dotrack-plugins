@@ -28,6 +28,7 @@ dotrack plugin list
 预期 `plugin list` 出现 `dotrack-plugin-mirror 0.2.3 [bundled]`（或已启用的用户安装版）。若未安装，**优先下载 0.2.3 绿色便携包**（免 `.NET SDK` 与 `libicu`，已预置默认中继 `https://relay.example.com` 与 Linux 无头 `0600` 密钥兜底，控制机与被控机用同一份包）：
 
 - 全 6 平台 R2 永久公开直链与 SHA-256 清单见 [references/reference.md](references/reference.md#1-023-全平台便携包下载与安装通道)（基址 `https://downloads.example.com/releases/dotrack/bundles/0.2.3/`）。
+- 便携包分标准版（`dotrack-plugin-mirror-bundle-*`，约 `~32.8 MiB`，完整 BCL 兼容任意第三方插件）与 Mirror 轻量专版（`dotrack-plugin-mirror-lite-*`，约 `~10.1–10.4 MiB`，仅保证内置 `dotrack-plugin-mirror`，适合容器救急与低带宽快速下载）。
 - 已有 `dotrack` 宿主的 NuGet 生态用户也可执行 `dotrack plugin install dotrack-plugin-mirror`。
 - 若机器残留旧包名 `dotrack-mirror-plugin` 导致冲突或降级，执行 `dotrack plugin uninstall dotrack-mirror-plugin` 清理后即可由 `0.2.3 [bundled]` 接管。
 

@@ -31,7 +31,7 @@ Accepted
   2. **全量 18 项跨进程 E2E 便携二进制门禁**：
      - 扩展 `tests/Dotrack.Plugin.Mirror.E2E.Tests/MirrorE2EFixture.cs`，支持环境变量 `DOTRACK_E2E_PORTABLE_BIN`（指向解压后的便携 `dotrack(.exe)` 路径）：配置该环境变量时，E2E 测试直接执行真实便携单文件二进制（使用内嵌 `bundled-plugins/`，跳过 `dotnet Dotrack.Host.dll` 与 `plugin install`），让现有全部 **18 项跨进程 E2E 测试** 零重写即可直接验证 `lite` 专版！
   3. **发布流水线与文档同步**：
-     - 更新 `.github/workflows/release-mirror-plugin.yml`：构建 6 平台 `standard`（~32.8 MiB）与 6 平台 `lite`（~10.1–10.4 MiB），在 `linux-x64` 上对 `lite` 包运行完整跨进程 E2E 门禁（`DOTRACK_E2E_PORTABLE_BIN` 跑全量 `Dotrack.Plugin.Mirror.E2E.Tests`），统一汇总至 `checksums.txt` 并发布至 GitHub Releases；
+     - 更新 `.github/workflows/release-mirror-plugin.yml`：构建 6 平台 `standard`（~32.8 MiB）与 6 平台 `lite`（~9.8–10.0 MiB），在 `linux-x64` 上对 `standard` 与 `lite` 仅做正向行为冒烟（`--version`/`plugin list`/`mirror --help`/`mirror status`/`doctor --skip-network`/`mirror device init`，不引入 `Setup Go` 重复跑 E2E，不写反向断言或静态文件体积/目录布局测试），统一汇总至 `checksums.txt` 并发布至 GitHub Releases；
      - 同步更新 `README.md`、`AGENTS.md`、`docs/guides/mirror-usage.md`、`agent-plugins/dotrack-mirror/skills/dotrack-mirror/SKILL.md`（清晰区分标准版 vs `lite` 专版适用场景与边界）。
 - **本步不包含**：
   - 不改造 `../dotrack` 为 NativeAOT 或全量 `JsonSerializerContext`；

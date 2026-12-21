@@ -38,6 +38,10 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
 
     public string DotrackHostDllPath { get; private set; } = string.Empty;
 
+    public string? PortableBinaryPath { get; private set; }
+
+    public bool IsPortableMode => !string.IsNullOrEmpty(PortableBinaryPath);
+
     public string PythonExecutable { get; private set; } = string.Empty;
 
     public async Task InitializeAsync()
@@ -46,6 +50,23 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
 
         RepoRoot = FindRepoRoot();
         PythonExecutable = ResolvePythonExecutable();
+
+        var portableEnv = Environment.GetEnvironmentVariable("DOTRACK_E2E_PORTABLE_BIN");
+        if (!string.IsNullOrWhiteSpace(portableEnv))
+        {
+            var resolved = Path.GetFullPath(portableEnv.Trim());
+            if (!File.Exists(resolved))
+            {
+                throw new FileNotFoundException(
+                    $"DOTRACK_E2E_PORTABLE_BIN points to a non-existent file: '{resolved}'.",
+                    resolved);
+            }
+
+            PortableBinaryPath = resolved;
+            RelayBinaryPath = await BuildGoRelayBinaryAsync(RepoRoot, _workspaceRoot).ConfigureAwait(false);
+            return;
+        }
+
         DotrackHostDllPath = await ResolveDotrackHostDllAsync(RepoRoot, _workspaceRoot).ConfigureAwait(false);
         RelayBinaryPath = await BuildGoRelayBinaryAsync(RepoRoot, _workspaceRoot).ConfigureAwait(false);
         PluginNupkgPath = await PackMirrorPluginAsync(RepoRoot, _workspaceRoot).ConfigureAwait(false);
@@ -72,6 +93,12 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
     {
         var home = Path.Combine(_workspaceRoot, $"home-{Guid.NewGuid():N}");
         Directory.CreateDirectory(home);
+
+        if (IsPortableMode)
+        {
+            // Portable bundles auto-discover bundled-plugins/ next to the executable.
+            return home;
+        }
 
         var install = await RunDotrackAsync(
             home,
@@ -400,7 +427,7 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
     {
         var psi = new ProcessStartInfo
         {
-            FileName = "dotnet",
+            FileName = IsPortableMode ? PortableBinaryPath! : "dotnet",
             WorkingDirectory = RepoRoot,
             UseShellExecute = false,
             RedirectStandardInput = redirectStdin,
@@ -409,13 +436,21 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
             CreateNoWindow = true,
         };
 
-        psi.ArgumentList.Add(DotrackHostDllPath);
+        if (!IsPortableMode)
+        {
+            psi.ArgumentList.Add(DotrackHostDllPath);
+        }
+
         foreach (var arg in args)
         {
             psi.ArgumentList.Add(arg);
         }
 
         psi.Environment["DOTRACK_HOME"] = dotrackHome;
+        if (IsPortableMode)
+        {
+            psi.Environment["DOTNET_ROOT"] = string.Empty;
+        }
         // Clear any ambient mirror env vars so tests are strictly deterministic and isolated.
         psi.Environment.Remove("DOTRACK_MIRROR_AGENT_SECRET");
         psi.Environment.Remove("DOTRACK_MIRROR_RELAY_API_TOKEN");

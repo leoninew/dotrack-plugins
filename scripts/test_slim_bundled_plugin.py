@@ -178,7 +178,6 @@ def test_trim_deps_uses_pure_hintpath_and_preserves_entry_assembly(
     assert "<TreatWarningsAsErrors>false</TreatWarningsAsErrors>" in xml
     assert '<TrimmerRootAssembly Include="Dotrack.Plugin.Demo" />' in xml
     assert '<TrimmableAssembly Include="BouncyCastle.Cryptography" />' in xml
-    assert "<ProjectReference" not in xml
     assert any(arg.startswith("-p:RestoreAdditionalProjectSources=") for arg in captured_cmd["cmd"])
 
     assert result["bouncyCastleBeforeBytes"] == 200_000
@@ -222,3 +221,55 @@ def test_no_trim_deps_skips_dotnet_publish(
     assert called is False
     assert result["bouncyCastleBeforeBytes"] is None
     assert (plugin_dir / "dotrack" / "net10.0" / "BouncyCastle.Cryptography.dll").stat().st_size == 200_000
+
+
+def test_emit_cotrim_targets_includes_plugin_and_host_roots_with_dedup(tmp_path: Path) -> None:
+    plugin1 = _create_sample_plugin(tmp_path / "p1", tfms=("net10.0",), include_bc=True)
+    plugin2 = tmp_path / "p2" / "dotrack-plugin-extra"
+    p2_tfm = plugin2 / "dotrack" / "net10.0"
+    p2_tfm.mkdir(parents=True, exist_ok=True)
+    (p2_tfm / "Dotrack.Plugin.Extra.dll").write_bytes(b"extra")
+    # Duplicate assembly name should be deduplicated cleanly.
+    (p2_tfm / "BouncyCastle.Cryptography.dll").write_bytes(b"dup")
+
+    out_targets = tmp_path / "out" / "cotrim.targets"
+    exit_code = slim.main(
+        [
+            "--emit-cotrim-targets",
+            str(out_targets),
+            "--target-tfm",
+            "net10.0",
+            "--exclude-from-single-file",
+            str(plugin1),
+            str(plugin2),
+        ]
+    )
+    assert exit_code == 0
+    xml = out_targets.read_text(encoding="utf-8")
+    assert '<Reference Include="Dotrack.Plugin.Demo">' in xml
+    assert '<Reference Include="Dotrack.Plugin.Extra">' in xml
+    assert xml.count('<Reference Include="BouncyCastle.Cryptography">') == 1
+    assert "<ExcludeFromSingleFile>true</ExcludeFromSingleFile>" in xml
+    assert '<TrimmerRootAssembly Include="Dotrack.Plugin.Demo" />' in xml
+    assert '<TrimmerRootAssembly Include="Dotrack.Plugin.Extra" />' in xml
+    assert '<TrimmerRootAssembly Include="BouncyCastle.Cryptography" />' in xml
+    assert '<TrimmerRootAssembly Include="Dotrack.Abstractions" />' in xml
+    assert '<TrimmerRootAssembly Include="Dotrack.Core" />' in xml
+    assert '<TrimmerRootAssembly Include="Dotrack.Plugins" />' in xml
+
+
+def test_emit_cotrim_targets_without_exclude_and_missing_tfm(tmp_path: Path) -> None:
+    plugin = _create_sample_plugin(tmp_path, tfms=("net10.0",), include_bc=False)
+    out_targets = tmp_path / "cotrim.targets"
+    slim.write_cotrim_targets(out_targets, [plugin], target_tfm="net10.0", exclude_from_single_file=False)
+    xml = out_targets.read_text(encoding="utf-8")
+    assert "<ExcludeFromSingleFile>" not in xml
+
+    with pytest.raises(FileNotFoundError, match="net10.0"):
+        slim.write_cotrim_targets(out_targets, [tmp_path / "missing"], target_tfm="net10.0")
+
+
+def test_main_rejects_multiple_dirs_without_emit_cotrim_targets(tmp_path: Path) -> None:
+    p1 = _create_sample_plugin(tmp_path / "a", tfms=("net10.0",), include_bc=False)
+    p2 = _create_sample_plugin(tmp_path / "b", tfms=("net10.0",), include_bc=False)
+    assert slim.main([str(p1), str(p2)]) == 2

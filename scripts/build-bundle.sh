@@ -7,6 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 PLUGINS=()
+VARIANT="standard"
 BUNDLE_NAME=""
 VERSION=""
 VERSION_EXPLICIT="false"
@@ -39,7 +40,10 @@ Usage: bash scripts/build-bundle.sh [options]
 
 Options:
   --plugin <name>           Plugin project name or PackageId to bundle (repeatable; default: dotrack-plugin-mirror)
-  --bundle-name <name>      Archive/folder name prefix (default: <packageId>-bundle for single plugin, dotrack-bundle for multiple)
+  --variant <standard|lite> Bundle variant (default: standard). 'lite' co-trims Dotrack.Host with bundled plugin(s)
+                            for smaller downloads (~10.1-10.4 MiB); cannot be combined with --host-dist.
+  --bundle-name <name>      Archive/folder name prefix (default: <packageId>-bundle / dotrack-bundle for standard,
+                            <packageId>-lite / dotrack-lite for lite)
   --version <semver>        Plugin & bundle version without leading 'v' (default: single plugin .csproj <VersionPrefix>; required for multiple plugins)
   --host-version <semver>   Dotrack host version without leading 'v' (default: Dotrack.Sdk version in Directory.Packages.props)
   --dotrack-repo <dir>      Path to local dotrack repository (default: ../dotrack; unused when --host-dist is set)
@@ -66,6 +70,11 @@ while [[ $# -gt 0 ]]; do
     --plugin)
       [[ $# -ge 2 ]] || { echo "Error: --plugin requires a value." >&2; exit 2; }
       PLUGINS+=("$2")
+      shift 2
+      ;;
+    --variant)
+      [[ $# -ge 2 ]] || { echo "Error: --variant requires a value (standard or lite)." >&2; exit 2; }
+      VARIANT="$2"
       shift 2
       ;;
     --bundle-name)
@@ -173,7 +182,21 @@ if [[ "${#RIDS[@]}" -eq 0 ]]; then
   RIDS=("${DEFAULT_RIDS[@]}")
 fi
 
+case "${VARIANT}" in
+  standard|lite) ;;
+  *)
+    echo "Error: invalid --variant '${VARIANT}'. Expected 'standard' or 'lite'." >&2
+    exit 2
+    ;;
+esac
+
+if [[ "${VARIANT}" == "lite" && -n "${HOST_DIST}" ]]; then
+  echo "Error: --variant lite cannot be combined with --host-dist; it must co-trim Dotrack.Host from --dotrack-repo." >&2
+  exit 2
+fi
+
 HOST_PUBLISH_SCRIPT=""
+HOST_CSPROJ=""
 if [[ -n "${HOST_DIST}" ]]; then
   if [[ ! -d "${HOST_DIST}" ]]; then
     echo "Error: prebuilt host archive directory not found: ${HOST_DIST}" >&2
@@ -189,10 +212,21 @@ else
     exit 1
   fi
   DOTRACK_REPO="$(cd "${DOTRACK_REPO}" && pwd)"
-  HOST_PUBLISH_SCRIPT="${DOTRACK_REPO}/scripts/publish-host-binaries.sh"
-  if [[ ! -f "${HOST_PUBLISH_SCRIPT}" ]]; then
-    echo "Error: host publish script not found: ${HOST_PUBLISH_SCRIPT}" >&2
-    exit 1
+  if [[ "${VARIANT}" == "lite" ]]; then
+    if [[ -f "${DOTRACK_REPO}/src/Dotrack.Host/Dotrack.Host.csproj" ]]; then
+      HOST_CSPROJ="${DOTRACK_REPO}/src/Dotrack.Host/Dotrack.Host.csproj"
+    elif [[ -f "${DOTRACK_REPO}/src/DotRack.Host/Dotrack.Host.csproj" ]]; then
+      HOST_CSPROJ="${DOTRACK_REPO}/src/DotRack.Host/Dotrack.Host.csproj"
+    else
+      echo "Error: Dotrack.Host.csproj not found under ${DOTRACK_REPO}/src/Dotrack.Host or src/DotRack.Host." >&2
+      exit 1
+    fi
+  else
+    HOST_PUBLISH_SCRIPT="${DOTRACK_REPO}/scripts/publish-host-binaries.sh"
+    if [[ ! -f "${HOST_PUBLISH_SCRIPT}" ]]; then
+      echo "Error: host publish script not found: ${HOST_PUBLISH_SCRIPT}" >&2
+      exit 1
+    fi
   fi
 fi
 
@@ -482,10 +516,18 @@ if [[ -z "${HOST_VERSION}" ]]; then
 fi
 
 if [[ -z "${BUNDLE_NAME}" ]]; then
-  if [[ "${#SELECTED_PKG_IDS[@]}" -eq 1 ]]; then
-    BUNDLE_NAME="${SELECTED_PKG_IDS[0]}-bundle"
+  if [[ "${VARIANT}" == "lite" ]]; then
+    if [[ "${#SELECTED_PKG_IDS[@]}" -eq 1 ]]; then
+      BUNDLE_NAME="${SELECTED_PKG_IDS[0]}-lite"
+    else
+      BUNDLE_NAME="dotrack-lite"
+    fi
   else
-    BUNDLE_NAME="dotrack-bundle"
+    if [[ "${#SELECTED_PKG_IDS[@]}" -eq 1 ]]; then
+      BUNDLE_NAME="${SELECTED_PKG_IDS[0]}-bundle"
+    else
+      BUNDLE_NAME="dotrack-bundle"
+    fi
   fi
 fi
 
@@ -500,7 +542,7 @@ HOST_OUT_DIR="${TMP_ROOT}/host-dist"
 PLUGINS_UNPACKED_DIR="${TMP_ROOT}/plugins-unpacked"
 mkdir -p "${PKG_OUT_DIR}" "${HOST_OUT_DIR}" "${PLUGINS_UNPACKED_DIR}"
 
-echo "==> Building portable bundle '${BUNDLE_NAME}' v${VERSION} (host v${HOST_VERSION})"
+echo "==> Building portable bundle '${BUNDLE_NAME}' v${VERSION} (variant=${VARIANT}, host v${HOST_VERSION})"
 echo "    Plugins: ${SELECTED_PKG_IDS[*]}"
 echo "    RIDs:    ${VALID_RIDS[*]}"
 if [[ -n "${DEFAULT_RELAY}" ]]; then
@@ -594,7 +636,42 @@ for i in "${!SELECTED_PKG_IDS[@]}"; do
 done
 
 # 3. Publish self-contained single-file Dotrack host binaries (or reuse prebuilt --host-dist).
-if [[ -n "${HOST_DIST}" ]]; then
+if [[ "${VARIANT}" == "lite" ]]; then
+  COTRIM_TARGETS="${TMP_ROOT}/cotrim.targets"
+  COTRIM_ARGS=(
+    "--emit-cotrim-targets" "$(to_native_path "${COTRIM_TARGETS}")"
+    "--target-tfm" "${HOST_TFM}"
+    "--exclude-from-single-file"
+  )
+  for pkg_id in "${SELECTED_PKG_IDS[@]}"; do
+    COTRIM_ARGS+=("$(to_native_path "${PLUGINS_UNPACKED_DIR}/${pkg_id}")")
+  done
+  echo "==> Step 3/4: Generating co-trim targets and publishing lite Dotrack host v${HOST_VERSION}..."
+  "${SLIM_PY}" "$(to_native_path "${SCRIPT_DIR}/slim-bundled-plugin.py")" "${COTRIM_ARGS[@]}"
+
+  HOST_CSPROJ_NATIVE="$(to_native_path "${HOST_CSPROJ}")"
+  COTRIM_TARGETS_NATIVE="$(to_native_path "${COTRIM_TARGETS}")"
+  for rid in "${VALID_RIDS[@]}"; do
+    pub_dir="${TMP_ROOT}/lite-pub-${rid}"
+    mkdir -p "${pub_dir}"
+    echo "  -> dotnet publish lite (${rid}, ${HOST_TFM}, PublishTrimmed=true, TrimMode=partial)..."
+    dotnet publish "${HOST_CSPROJ_NATIVE}" \
+      -c Release -f "${HOST_TFM}" -r "${rid}" --self-contained true \
+      -p:PublishSingleFile=true \
+      -p:IncludeNativeLibrariesForSelfExtract=true \
+      -p:EnableCompressionInSingleFile=true \
+      -p:PublishTrimmed=true \
+      -p:TrimMode=partial \
+      -p:JsonSerializerIsReflectionEnabledByDefault=true \
+      -p:TreatWarningsAsErrors=false \
+      -p:InvariantGlobalization=true \
+      -p:DebugType=none \
+      -p:DebugSymbols=false \
+      -p:Version="${HOST_VERSION}" \
+      -p:CustomAfterMicrosoftCommonTargets="${COTRIM_TARGETS_NATIVE}" \
+      -o "$(to_native_path "${pub_dir}")"
+  done
+elif [[ -n "${HOST_DIST}" ]]; then
   HOST_OUT_DIR="${HOST_DIST}"
   echo "==> Step 3/4: Verifying prebuilt Dotrack host v${HOST_VERSION} archives in ${HOST_OUT_DIR}..."
   for rid in "${VALID_RIDS[@]}"; do
@@ -655,7 +732,24 @@ for rid in "${VALID_RIDS[@]}"; do
   HOST_BIN_DIR="${TMP_ROOT}/host-bin-${rid}"
   mkdir -p "${BUNDLE_ROOT}/bundled-plugins" "${HOST_BIN_DIR}"
 
-  if [[ "${rid}" == win-* ]]; then
+  if [[ "${VARIANT}" == "lite" ]]; then
+    if [[ "${rid}" == win-* ]]; then
+      LITE_BIN="${TMP_ROOT}/lite-pub-${rid}/Dotrack.Host.exe"
+      if [[ ! -f "${LITE_BIN}" ]]; then
+        echo "Error: 'Dotrack.Host.exe' missing from lite publish output for ${rid}." >&2
+        exit 1
+      fi
+      cp "${LITE_BIN}" "${BUNDLE_ROOT}/dotrack.exe"
+    else
+      LITE_BIN="${TMP_ROOT}/lite-pub-${rid}/Dotrack.Host"
+      if [[ ! -f "${LITE_BIN}" ]]; then
+        echo "Error: 'Dotrack.Host' missing from lite publish output for ${rid}." >&2
+        exit 1
+      fi
+      cp "${LITE_BIN}" "${BUNDLE_ROOT}/dotrack"
+      chmod 0755 "${BUNDLE_ROOT}/dotrack"
+    fi
+  elif [[ "${rid}" == win-* ]]; then
     HOST_ARCHIVE="${HOST_OUT_DIR}/dotrack-${HOST_VERSION}-${rid}.zip"
     extract_zip "${HOST_ARCHIVE}" "${HOST_BIN_DIR}"
     if [[ ! -f "${HOST_BIN_DIR}/dotrack.exe" ]]; then

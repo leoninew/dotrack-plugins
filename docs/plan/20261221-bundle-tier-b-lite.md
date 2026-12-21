@@ -1,6 +1,6 @@
 # Plan / 计划：20261221-bundle-tier-b-lite
 
-最后修改时间: 2026-12-21 17:02:00
+最后修改时间: 2026-12-21 17:33:00
 
 ## Review status / 审查状态
 
@@ -36,7 +36,7 @@ Accepted
    - 在 `build-portable-bundles` 矩阵中依次构建：
      - 标准版：`dotrack-plugin-mirror-bundle-<ver>-<rid>.{zip,tar.gz}`（`--variant standard`）；
      - 轻量专版：`dotrack-plugin-mirror-lite-<ver>-<rid>.{zip,tar.gz}`（`--variant lite`）；
-   - 在 `linux-x64` 矩阵节点增设 `lite` 专版验证门禁：除 `--version`/`plugin list`/`doctor`/`mirror device init` 冒烟外，构建 Go 中继并设置 `DOTRACK_E2E_PORTABLE_BIN` 跑全量 `Dotrack.Plugin.Mirror.E2E.Tests (net10.0)`！
+   - 遵循 `testing-policy` 原则：`release-plugin` 作业已执行全量编译与测试，`build-portable-bundles` 仅对 `linux-x64` 的 `standard` 与 `lite` 执行快速正向行为冒烟（`--version`/`plugin list`/`mirror --help`/`mirror status`/`doctor --skip-network`/`mirror device init`），不增设 `Setup Go` 重复跑重型 E2E，也不在工作流中编写“目录不含 `net8.0`/`.pdb`”或静态体积阈值等反向/布局断言；`DOTRACK_E2E_PORTABLE_BIN` 仅保留在 `MirrorE2EFixture.cs` 作为按需手工/发版前集成验证开关；
    - 在 `github-release` 作业中将 6 个标准版 + 6 个 `lite` 专版共 12 个归档统一写入 `checksums.txt` 并发布至 GitHub Releases `dotrack-plugin-mirror-v<ver>`（依然严禁附带 `.nupkg` 或中继二进制）；
    - 同步更新 `README.md`、`AGENTS.md`、`docs/guides/mirror-usage.md`、`agent-plugins/dotrack-mirror/skills/dotrack-mirror/SKILL.md`（清晰说明标准版 `~32.8 MiB` 与 `lite` 专版 `~10.1–10.4 MiB` 的选择建议与兼容边界）并运行 `python scripts/agent.py sync && check`。
 
@@ -62,4 +62,4 @@ Accepted
   - `dotnet test Dotrack.Plugins.sln -c Release`（默认非便携模式回归全通过）
   - Debian 12 容器 `linux-x64` `lite` 实测冒烟（`--version`/`plugin list`/`doctor`/`mirror status`/`mirror device init`）
   - `python scripts/agent.py sync && python scripts/agent.py check` & `uv run --with pytest python -m pytest scripts/test_agent.py scripts/test_slim_bundled_plugin.py -q`
-- **当前状态**：`Accepted`，等待步骤 1（`20261221-bundle-tier-a-slim`）收口后启动。
+- **当前状态**：`Accepted`，验收报告见 [docs/verification/20261221-bundle-tier-b-lite.md](../verification/20261221-bundle-tier-b-lite.md)。
