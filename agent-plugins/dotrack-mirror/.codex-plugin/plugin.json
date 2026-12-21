@@ -1,6 +1,6 @@
 {
   "name": "dotrack-mirror",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "基于 dotrack-plugin-mirror 与 Go 中继实现跨网段发起控制（控制机）与被控端上线运维（被控机）的完整操作指南。",
   "author": {
     "name": "Dotrack Plugins contributors",

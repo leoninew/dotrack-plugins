@@ -1,6 +1,6 @@
 # Dotrack Plugins
 
-基于 [Dotrack](https://github.com/leoninew/dotrack)（`v0.0.3` / `HostApiVersion 0.2`，双 LTS 目标 `net8.0` 与 `net10.0`）构建的官方多插件仓库，首批承载**命令行镜像（CLI Mirror）**插件（NuGet 包名 **`dotrack-plugin-mirror`**，当前版本 **`0.2.3`**，顶层命令 `dotrack mirror`，短别名 `dotrack m`）：在被控机通过唯一入口 `dotrack mirror up`（默认前台运行并签发 15 分钟 `dmj1_...` 口令，支持 `i`/`s`/`q` 热键与 `--events-json`；后台常驻传 `-b|--background`，Linux 无 `systemd`/D-Bus 自动降级为脱离终端的 `detached` 进程）主动出站连接中继，控制机通过 `dotrack mirror join <dmj1_...>` 一步完成 Ed25519 设备配对与公钥钉扎，并以本地别名跨中继一控多管理多台主机，内置防中继 MITM 的端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）、策略白名单、大文件/目录分片断点续传、后台异步任务、跨平台 `dm` 快捷垫片与 UI-Ready 控制面。
+基于 [Dotrack](https://github.com/leoninew/dotrack)（`v0.0.3` / `HostApiVersion 0.2`，双 LTS 目标 `net8.0` 与 `net10.0`）构建的官方多插件仓库，首批承载**命令行镜像（CLI Mirror）**插件（NuGet 包名 **`dotrack-plugin-mirror`**，当前版本 **`0.2.4`**，顶层命令 `dotrack mirror`，短别名 `dotrack m`）：在被控机通过唯一入口 `dotrack mirror up`（默认前台运行并签发 15 分钟 `dmj1_...` 口令，支持 `i`/`s`/`q` 热键与 `--events-json`；后台常驻传 `-b|--background`，Linux 无 `systemd`/D-Bus 自动降级为脱离终端的 `detached` 进程）主动出站连接中继，控制机通过 `dotrack mirror join <dmj1_...>` 一步完成 Ed25519 设备配对与公钥钉扎，并以本地别名跨中继一控多管理多台主机，内置防中继 MITM 的端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）、策略白名单、大文件/目录分片断点续传、后台异步任务、跨平台 `dm` 快捷垫片与 UI-Ready 控制面。
 
 本仓库采用多插件平级扩展结构，后续可在 `plugins/` 下继续承接其他 Dotrack 官方插件。
 
@@ -58,8 +58,8 @@ bash scripts/build-bundle.sh --variant lite --rid win-x64,linux-x64 --output ./a
 
 # 校验并解压 Linux 便携包后直接可用（无需运行 plugin install）
 sha256sum -c ./artifacts/bundle-dist/checksums.txt
-tar -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-0.2.3-linux-x64.tar.gz
-./dotrack-plugin-mirror-bundle-0.2.3-linux-x64/dotrack plugin list
+tar -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-0.2.4-linux-x64.tar.gz
+./dotrack-plugin-mirror-bundle-0.2.4-linux-x64/dotrack plugin list
 ```
 
 ### 渠道 B：NuGet 插件生态（推荐多插件 / 开发者 / 进阶用户）

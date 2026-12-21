@@ -5,7 +5,7 @@ description: 使用 Dotrack Mirror 插件（dotrack-plugin-mirror，命令 `dotr
 
 # Dotrack Mirror 跨网段远程控制与被控指南
 
-基于 `Dotrack`（基线 `v0.0.3` / `HostApiVersion 0.2`）、`dotrack-plugin-mirror`（`0.2.3`，顶层命令 `dotrack mirror`，短别名 `dotrack m`）与轻量 Go 中继 `dotrack-plugin-mirror-relay`（`0.1.0`，默认公网入口 `https://relay.example.com`），在不暴露入站端口、不依赖公网 IP 的前提下，以零信任 Ed25519 身份与默认防 MITM 端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）完成跨网段命令行执行与文件/目录传输。
+基于 `Dotrack`（基线 `v0.0.3` / `HostApiVersion 0.2`）、`dotrack-plugin-mirror`（`0.2.4`，顶层命令 `dotrack mirror`，短别名 `dotrack m`）与轻量 Go 中继 `dotrack-plugin-mirror-relay`（默认公网入口 `https://relay.example.com`），在不暴露入站端口、不依赖公网 IP 的前提下，以零信任 Ed25519 身份与默认防 MITM 端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）完成跨网段命令行执行与文件/目录传输。
 
 ## 1. 先判角色与检查环境
 
@@ -25,12 +25,12 @@ dotrack --version
 dotrack plugin list
 ```
 
-预期 `plugin list` 出现 `dotrack-plugin-mirror 0.2.3 [bundled]`（或已启用的用户安装版）。若未安装，**优先下载 0.2.3 绿色便携包**（免 `.NET SDK` 与 `libicu`，已预置默认中继 `https://relay.example.com` 与 Linux 无头 `0600` 密钥兜底，控制机与被控机用同一份包）：
+预期 `plugin list` 出现 `dotrack-plugin-mirror 0.2.4 [bundled]`（或已启用的用户安装版）。若未安装，**优先下载 0.2.4 绿色便携包**（免 `.NET SDK` 与 `libicu`，已预置默认中继 `https://relay.example.com` 与 Linux 无头 `0600` 密钥兜底，控制机与被控机用同一份包）：
 
-- 全 6 平台 R2 永久公开直链与 SHA-256 清单见 [references/reference.md](references/reference.md#1-023-全平台便携包下载与安装通道)（基址 `https://downloads.example.com/releases/dotrack/bundles/0.2.3/`）。
-- 便携包分标准版（`dotrack-plugin-mirror-bundle-*`，约 `~32.8 MiB`，完整 BCL 兼容任意第三方插件）与 Mirror 轻量专版（`dotrack-plugin-mirror-lite-*`，约 `~10.1–10.4 MiB`，仅保证内置 `dotrack-plugin-mirror`，适合容器救急与低带宽快速下载）。
+- 全 6 平台 R2 永久公开直链与 SHA-256 清单见 [references/reference.md](references/reference.md#1-024-全平台便携包下载与安装通道)（基址 `https://downloads.example.com/releases/dotrack/bundles/0.2.4/`）。
+- 便携包分标准版（`dotrack-plugin-mirror-bundle-*`，约 `30.8–32.8 MiB`，完整 BCL 兼容任意第三方插件）与 Mirror 轻量专版（`dotrack-plugin-mirror-lite-*`，约 `9.5–10.0 MiB`，仅保证内置 `dotrack-plugin-mirror`，适合容器救急与低带宽快速下载）。
 - 已有 `dotrack` 宿主的 NuGet 生态用户也可执行 `dotrack plugin install dotrack-plugin-mirror`。
-- 若机器残留旧包名 `dotrack-mirror-plugin` 导致冲突或降级，执行 `dotrack plugin uninstall dotrack-mirror-plugin` 清理后即可由 `0.2.3 [bundled]` 接管。
+- 若机器残留旧包名 `dotrack-mirror-plugin` 导致冲突或降级，执行 `dotrack plugin uninstall dotrack-mirror-plugin` 清理后即可由 `0.2.4 [bundled]` 接管。
 
 ---
 
@@ -273,6 +273,6 @@ dotrack mirror alias export-shims --dir ~/.local/bin/mirror-shims --force
 | `[mirror:device_not_trusted]` / `device_revoked` | 未配对或任一端已解除绑定 | 被控端或控制端已解绑时先 `mirror hosts remove <alias>` 清理，再在被控机 `mirror up` 出新码、控制机 `mirror join <dmj1_...> --force-pair` |
 | `[mirror:service_install_failed]` / `service_start_failed` | 后台服务安装/启动失败（非 Linux 无 systemd 自动降级场景） | 直接使用默认前台运行：`dotrack mirror up`，或查看日志尾部诊断 |
 | `[mirror:file_exists]` / `is_directory` / `path_denied` / `checksum_mismatch` | 目标已存在、目录漏 `-R`、越出策略根或续传源文件已变 | 按需加 `--overwrite` / `-R` / `--no-resume`，或核对 `allowedTransferRoots` |
-| `[mirror:secret_store_error]` | 无 keyring 的 Linux 非便携包未开 `0600` 兜底 | 用 `0.2.3` 便携包，或传 `--allow-cleartext-fallback` / `dotrack config set mirror:allowCleartextSecretFallback true` |
+| `[mirror:secret_store_error]` | 无 keyring 的 Linux 非便携包未开 `0600` 兜底 | 用 `0.2.4` 便携包，或传 `--allow-cleartext-fallback` / `dotrack config set mirror:allowCleartextSecretFallback true` |
 
-完整退出码表、策略 JSON 规范、6 级配置优先级、本地目录与文件清册、6 平台 `0.2.3` 下载直链与自建 Go 中继运维见 [references/reference.md](references/reference.md)。
+完整退出码表、策略 JSON 规范、6 级配置优先级、本地目录与文件清册、6 平台 `0.2.4` 下载直链与自建 Go 中继运维见 [references/reference.md](references/reference.md)。
