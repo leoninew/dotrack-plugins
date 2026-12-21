@@ -103,8 +103,10 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         Assert.True(File.Exists(taskXmlPath));
         var cmdContent = File.ReadAllText(spec.DefinitionPath);
         Assert.Contains("\r\n", cmdContent, StringComparison.Ordinal);
+        Assert.Contains("set \"DOTRACK_MIRROR_HOSTING_MODE=service\"", cmdContent, StringComparison.Ordinal);
         Assert.Contains("set \"DOTRACK_HOME=C:\\Custom\\DotrackHome\"", cmdContent, StringComparison.Ordinal);
-        Assert.Contains("\"C:\\Tools\\Dotrack\\dotrack.exe\" --profile office mirror up --foreground --no-join-code --skip-probe --relay https://relay.example.com --agent-id win-office", cmdContent, StringComparison.Ordinal);
+        Assert.DoesNotContain("--foreground", cmdContent, StringComparison.Ordinal);
+        Assert.Contains("\"C:\\Tools\\Dotrack\\dotrack.exe\" --profile office mirror up --no-join-code --skip-probe --relay https://relay.example.com --agent-id win-office", cmdContent, StringComparison.Ordinal);
         Assert.Contains(">> \"", cmdContent, StringComparison.Ordinal);
 
         // Verify UTF-16LE BOM + valid Task Scheduler 1.2 XML running conhost.exe --headless
@@ -288,8 +290,10 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         var unitText = File.ReadAllText(installRes.DefinitionPath);
         Assert.DoesNotContain("\r", unitText, StringComparison.Ordinal);
         Assert.Contains("[Unit]", unitText, StringComparison.Ordinal);
+        Assert.Contains("Environment=\"DOTRACK_MIRROR_HOSTING_MODE=service\"", unitText, StringComparison.Ordinal);
         Assert.Contains("Environment=\"DOTRACK_HOME=/srv/dotrack-home\"", unitText, StringComparison.Ordinal);
-        Assert.Contains("ExecStart=\"/usr/local/bin/dotrack\" \"--profile\" \"prod\" \"mirror\" \"up\" \"--foreground\" \"--no-join-code\" \"--skip-probe\" \"--relay\" \"https://relay.example.com\" \"--agent-id\" \"linux-node-01\" \"--require-e2ee\" \"--no-shell\" \"--tag\" \"gpu\" \"--tag\" \"linux\"", unitText, StringComparison.Ordinal);
+        Assert.DoesNotContain("--foreground", unitText, StringComparison.Ordinal);
+        Assert.Contains("ExecStart=\"/usr/local/bin/dotrack\" \"--profile\" \"prod\" \"mirror\" \"up\" \"--no-join-code\" \"--skip-probe\" \"--relay\" \"https://relay.example.com\" \"--agent-id\" \"linux-node-01\" \"--require-e2ee\" \"--no-shell\" \"--tag\" \"gpu\" \"--tag\" \"linux\"", unitText, StringComparison.Ordinal);
         Assert.Contains("WantedBy=default.target", unitText, StringComparison.Ordinal);
 
         Assert.Equal(2, calls.Count);
@@ -356,7 +360,9 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         Assert.Contains("io.dotrack.mirror.agent.macbook", plistText, StringComparison.Ordinal);
         Assert.Contains("/opt/dotrack/dotrack", plistText, StringComparison.Ordinal);
         Assert.Contains("<string>up</string>", plistText, StringComparison.Ordinal);
-        Assert.Contains("<string>--foreground</string>", plistText, StringComparison.Ordinal);
+        Assert.DoesNotContain("<string>--foreground</string>", plistText, StringComparison.Ordinal);
+        Assert.Contains("<key>DOTRACK_MIRROR_HOSTING_MODE</key>", plistText, StringComparison.Ordinal);
+        Assert.Contains("<string>service</string>", plistText, StringComparison.Ordinal);
         Assert.Contains("<string>--no-join-code</string>", plistText, StringComparison.Ordinal);
         Assert.Contains("<string>--skip-probe</string>", plistText, StringComparison.Ordinal);
         Assert.Contains("<key>RunAtLoad</key>", plistText, StringComparison.Ordinal);
@@ -408,7 +414,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
     }
 
     [Fact]
-    public async Task MirrorUpCommand_DefaultBackgroundMode_InstallsServiceIssues15MinJoinTokenAndExitsImmediately_AndShowsForegroundTipOnFailure()
+    public async Task MirrorUpCommand_ExplicitBackgroundMode_InstallsServiceIssues15MinJoinTokenAndExitsImmediately_AndShowsForegroundTipOnFailure()
     {
         var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => false);
         var controlStore = new AgentControlCommandStore();
@@ -425,7 +431,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             serviceCalls.Add((file, args.ToArray()));
             if (failServiceInstall)
             {
-                return new ServiceProcessResult(1, string.Empty, "Failed to connect to bus: No medium found");
+                return new ServiceProcessResult(1, string.Empty, "Permission denied creating unit symlink");
             }
 
             return new ServiceProcessResult(0, "OK", string.Empty);
@@ -466,6 +472,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         {
             Relay = "https://relay.example.com",
             AgentId = "bg-agent-01",
+            Background = true,
             SkipProbe = true,
             AllowCleartextFallback = true,
         };
@@ -480,6 +487,8 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
             Assert.True(doc.RootElement.GetProperty("background").GetBoolean());
             Assert.False(doc.RootElement.GetProperty("alreadyRunning").GetBoolean());
+            Assert.Equal(ControlPlaneSchema.HostingModeService, doc.RootElement.GetProperty("hostingMode").GetString());
+            Assert.False(doc.RootElement.GetProperty("fallbackUsed").GetBoolean());
             Assert.Equal("dotrack-mirror-agent-bg-prof.service", doc.RootElement.GetProperty("serviceName").GetString());
             var token = doc.RootElement.GetProperty("joinToken").GetString();
             Assert.NotNull(token);
@@ -503,6 +512,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         {
             Relay = "https://relay.example.com",
             AgentId = "bg-agent-01",
+            Background = true,
             SkipProbe = true,
             NoJoinCode = true,
             AllowCleartextFallback = true,
@@ -515,7 +525,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             Assert.False(noCodeDoc.RootElement.TryGetProperty("joinToken", out var jt) && jt.ValueKind == JsonValueKind.String);
         }
 
-        // Verify background service failure returns RuntimeError with actionable --foreground tip
+        // Verify background service failure returns RuntimeError with actionable foreground default tip
         failServiceInstall = true;
         var failCtx = new FakeCommandContext(OutputFormat.Text, secretStore: ctx.SecretStore, tempRoot: _tempRoot) { ActiveProfile = "bg-prof" };
         var failCmd = new MirrorUpCommand(
@@ -531,11 +541,12 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         {
             Relay = "https://relay.example.com",
             AgentId = "bg-agent-01",
+            Background = true,
             SkipProbe = true,
             AllowCleartextFallback = true,
         };
         Assert.Equal(ExitCodes.RuntimeError, await failCmd.ExecuteAsync(failCtx));
-        Assert.Contains("Tip: run 'dotrack mirror up --foreground' (or '-f')", failCtx.OutputWriter.StderrText, StringComparison.Ordinal);
+        Assert.Contains("Tip: run 'dotrack mirror up' (foreground default)", failCtx.OutputWriter.StderrText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -637,6 +648,317 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             Assert.Equal("ARGS:mirror exec -t \"win\" -- hostname -f", await RunCmdAsync(winShimPath, "@win hostname -f"));
             Assert.Equal("ARGS:mirror exec -- hostname", await RunCmdAsync(winShimPath, "hostname"));
         }
+    }
+
+    [Fact]
+    public void AgentRuntimeStateStore_IsAgentAlive_DetectsPidReuseAllowsMatchingStartTimeAndFallsBackWhenUnreadable()
+    {
+        var baseTime = new DateTimeOffset(2026, 12, 21, 8, 0, 0, TimeSpan.Zero);
+        var recordedStart = baseTime.AddMinutes(-5);
+        var state = new AgentRuntimeState
+        {
+            Pid = 5555,
+            ProcessStartTimeUtc = recordedStart.ToString("O"),
+            InstanceNonce = "0123456789abcdef0123456789abcdef",
+            HostingMode = ControlPlaneSchema.HostingModeDetached,
+            AgentId = "container-node",
+            RelayUrl = "https://relay.example.com",
+            State = "connected",
+            UpdatedAt = baseTime.AddSeconds(-5).ToString("O"),
+        };
+
+        // Same PID, start time differs by > 2s -> PID reuse detected (false)
+        var reusedStore = new AgentRuntimeStateStore(
+            probeProcess: _ => new ProcessProbeResult(IsAlive: true, StartTimeUtc: recordedStart.AddSeconds(5)));
+        Assert.False(reusedStore.IsAgentAlive(state, "container-node", baseTime));
+
+        // Same PID, start time differs by exactly 2s (within tolerance) -> alive (true)
+        var withinToleranceStore = new AgentRuntimeStateStore(
+            probeProcess: _ => new ProcessProbeResult(IsAlive: true, StartTimeUtc: recordedStart.AddSeconds(2)));
+        Assert.True(withinToleranceStore.IsAgentAlive(state, "container-node", baseTime));
+
+        // Same PID, matching start time -> alive (true)
+        var matchingStore = new AgentRuntimeStateStore(
+            probeProcess: _ => new ProcessProbeResult(IsAlive: true, StartTimeUtc: recordedStart));
+        Assert.True(matchingStore.IsAgentAlive(state, "container-node", baseTime));
+
+        // Same PID, start time unreadable (permission restriction) -> falls back to alive + UpdatedAt window (true)
+        var unreadableStore = new AgentRuntimeStateStore(
+            probeProcess: _ => new ProcessProbeResult(IsAlive: true, StartTimeUtc: null));
+        Assert.True(unreadableStore.IsAgentAlive(state, "container-node", baseTime));
+
+        // Same PID, start time unreadable and heartbeat stale (> 60s) -> false
+        Assert.False(unreadableStore.IsAgentAlive(state, "container-node", baseTime.AddSeconds(70)));
+
+        // Legacy state without ProcessStartTimeUtc -> falls back to alive + UpdatedAt window (true)
+        var legacyState = state with { ProcessStartTimeUtc = null };
+        Assert.True(reusedStore.IsAgentAlive(legacyState, "container-node", baseTime));
+
+        // Dead process -> false
+        var deadStore = new AgentRuntimeStateStore(
+            probeProcess: _ => new ProcessProbeResult(IsAlive: false, StartTimeUtc: null));
+        Assert.False(deadStore.IsAgentAlive(state, "container-node", baseTime));
+    }
+
+    [Fact]
+    public async Task AgentServiceManager_LinuxWithoutSystemdOrDBus_FallsBackToDetachedReportsHostingModeAndStopsGracefully()
+    {
+        var dataDir = Path.Combine(_tempRoot, "container-data");
+        Directory.CreateDirectory(dataDir);
+
+        var startUtc = DateTimeOffset.UtcNow.AddSeconds(-1);
+        var alivePid = 7777;
+        var runtimeStore = new AgentRuntimeStateStore(
+            probeProcess: pid => pid == alivePid
+                ? new ProcessProbeResult(IsAlive: true, StartTimeUtc: startUtc)
+                : new ProcessProbeResult(IsAlive: false));
+        var controlStore = new AgentControlCommandStore();
+        var controlPlane = new AgentControlPlane(runtimeStore, controlStore, new TrustedDeviceStore(), new JoinCodeStore());
+
+        var platform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.Linux,
+            UserHomeDirectory = Path.Combine(_tempRoot, "c-home"),
+            XdgConfigHome = Path.Combine(_tempRoot, "c-xdg"),
+            CurrentProcessPath = "/usr/local/bin/dotrack",
+            DotrackHomeOverride = "/srv/dotrack",
+        };
+
+        var capturedRequests = new List<DetachedProcessRequest>();
+        var serviceCalls = new List<(string FileName, IReadOnlyList<string> Args)>();
+        var systemdResult = new ServiceProcessResult(127, string.Empty, "Executable 'systemctl' not found");
+        var runner = new FakeServiceProcessRunner((file, args) =>
+        {
+            serviceCalls.Add((file, args.ToArray()));
+            return systemdResult;
+        });
+
+        var manager = new AgentServiceManager(
+            runner,
+            platform,
+            controlPlane,
+            detachedLauncher: (req, _) =>
+            {
+                capturedRequests.Add(req);
+                runtimeStore.Write(dataDir, new AgentRuntimeState
+                {
+                    Pid = alivePid,
+                    ProcessStartTimeUtc = startUtc.ToString("O"),
+                    InstanceNonce = "abcdef0123456789abcdef0123456789",
+                    HostingMode = ControlPlaneSchema.HostingModeDetached,
+                    AgentId = "k8s-pod-01",
+                    RelayUrl = "https://relay.example.com",
+                    State = "connected",
+                    Generation = 1,
+                    StartedAt = DateTimeOffset.UtcNow.ToString("O"),
+                });
+                return Task.FromResult(new DetachedProcessStartResult(Started: true, Pid: alivePid, ErrorMessage: null));
+            },
+            detachedReadyTimeout: TimeSpan.FromSeconds(2),
+            detachedPollInterval: TimeSpan.FromMilliseconds(10),
+            delayAsync: static (_, _) => Task.CompletedTask);
+
+        // Case 1: systemctl missing (exit 127) -> auto-fallback to detached
+        var install1 = await manager.InstallAsync(new AgentServiceInstallOptions
+        {
+            DataDirectory = dataDir,
+            ProfileName = "pod",
+            RelayUrl = "https://relay.example.com",
+            AgentId = "k8s-pod-01",
+            StartImmediately = true,
+        });
+
+        Assert.True(install1.Ok);
+        Assert.True(install1.FallbackUsed);
+        Assert.False(install1.Installed);
+        Assert.True(install1.Running);
+        Assert.Equal(ControlPlaneSchema.HostingModeDetached, install1.HostingMode);
+        Assert.Equal(alivePid, install1.Pid);
+        Assert.False(File.Exists(install1.DefinitionPath));
+        Assert.Single(capturedRequests);
+        Assert.Equal(ControlPlaneSchema.HostingModeDetached, capturedRequests[0].EnvironmentVariables[ControlPlaneSchema.HostingModeEnvVar]);
+        Assert.Equal("/srv/dotrack", capturedRequests[0].EnvironmentVariables["DOTRACK_HOME"]);
+        Assert.EndsWith("agent-pod.log", capturedRequests[0].LogFilePath, StringComparison.Ordinal);
+
+        // Status surfaces hostingMode=detached without requiring systemctl
+        serviceCalls.Clear();
+        var status = await manager.GetStatusAsync(dataDir, "pod");
+        Assert.False(status.Installed);
+        Assert.False(status.ServiceRunning);
+        Assert.Equal("detached", status.ServiceState);
+        Assert.True(status.AgentAlive);
+        Assert.Equal(ControlPlaneSchema.HostingModeDetached, status.HostingMode);
+        Assert.Empty(serviceCalls);
+
+        // StopAsync requests graceful ControlPlane stop and skips systemctl for detached agent
+        var stopRes = await manager.StopAsync(dataDir, "pod");
+        Assert.True(stopRes.Ok);
+        Assert.True(stopRes.GracefulStopRequested);
+        Assert.Equal(ControlPlaneSchema.HostingModeDetached, stopRes.HostingMode);
+        Assert.Equal(alivePid, stopRes.Pid);
+        Assert.Empty(serviceCalls);
+        Assert.Contains(controlStore.Drain(dataDir), static c => c.Action == ControlPlaneSchema.ActionStopAgent);
+
+        // Case 2: user D-Bus unavailable -> also falls back to detached
+        systemdResult = new ServiceProcessResult(1, string.Empty, "Failed to connect to bus: No medium found");
+        capturedRequests.Clear();
+        var install2 = await manager.InstallAsync(new AgentServiceInstallOptions
+        {
+            DataDirectory = dataDir,
+            ProfileName = "pod",
+            RelayUrl = "https://relay.example.com",
+            AgentId = "k8s-pod-01",
+            StartImmediately = true,
+        });
+        Assert.True(install2.Ok);
+        Assert.True(install2.FallbackUsed);
+        Assert.Equal(ControlPlaneSchema.HostingModeDetached, install2.HostingMode);
+        Assert.Single(capturedRequests);
+    }
+
+    [Fact]
+    public async Task AgentServiceManager_StartDetachedFallbackAsync_IncludesLogTailOnEarlyExit()
+    {
+        var dataDir = Path.Combine(_tempRoot, "early-exit-data");
+        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => false);
+        var controlPlane = new AgentControlPlane(runtimeStore, new AgentControlCommandStore(), new TrustedDeviceStore(), new JoinCodeStore());
+        var platform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.Linux,
+            UserHomeDirectory = _tempRoot,
+            CurrentProcessPath = "/usr/local/bin/dotrack",
+        };
+
+        var manager = new AgentServiceManager(
+            new FakeServiceProcessRunner((_, _) => new ServiceProcessResult(127, "", "not found")),
+            platform,
+            controlPlane,
+            detachedLauncher: (req, _) =>
+            {
+                File.WriteAllText(req.LogFilePath, "fatal: relay rejected identity\n");
+                return Task.FromResult(new DetachedProcessStartResult(Started: true, Pid: 8888, ErrorMessage: null, HasExitedEarly: static () => true));
+            },
+            detachedReadyTimeout: TimeSpan.FromSeconds(1),
+            detachedPollInterval: TimeSpan.FromMilliseconds(5),
+            delayAsync: static (_, _) => Task.CompletedTask);
+
+        var res = await manager.StartDetachedFallbackAsync(new AgentServiceInstallOptions
+        {
+            DataDirectory = dataDir,
+            ProfileName = "failprof",
+            RelayUrl = "https://relay.example.com",
+        });
+
+        Assert.False(res.Ok);
+        Assert.True(res.FallbackUsed);
+        Assert.Equal("service_start_failed", res.ErrorCode);
+        Assert.Contains("fatal: relay rejected identity", res.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MirrorAgentRunner_ResolveHostingMode_AndStartTimeHelper_BehaveDeterministically()
+    {
+        Assert.Equal(ControlPlaneSchema.HostingModeForeground, MirrorAgentRunner.ResolveHostingMode(null, null));
+        Assert.Equal(ControlPlaneSchema.HostingModeForeground, MirrorAgentRunner.ResolveHostingMode(null, "unknown"));
+        Assert.Equal(ControlPlaneSchema.HostingModeService, MirrorAgentRunner.ResolveHostingMode(null, "service"));
+        Assert.Equal(ControlPlaneSchema.HostingModeDetached, MirrorAgentRunner.ResolveHostingMode(null, "DETACHED"));
+        Assert.Equal(ControlPlaneSchema.HostingModeService, MirrorAgentRunner.ResolveHostingMode("service", "detached"));
+
+        var startTimeIso = MirrorAgentRunner.TryGetCurrentProcessStartTimeUtc();
+        Assert.False(string.IsNullOrWhiteSpace(startTimeIso));
+        Assert.True(DateTimeOffset.TryParse(startTimeIso, null, System.Globalization.DateTimeStyles.RoundtripKind, out var parsed));
+        Assert.Equal(TimeSpan.Zero, parsed.Offset);
+
+        // Detached launch script must use pure LF line endings even when built on Windows CRLF checkouts.
+        Assert.DoesNotContain("\r", AgentServiceManager.DetachedLaunchScript, StringComparison.Ordinal);
+        Assert.Contains("\n", AgentServiceManager.DetachedLaunchScript, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MirrorUpCommand_BackgroundDetachedFallback_ReportsHostingModeFallbackAndStopHint()
+    {
+        var startUtc = DateTimeOffset.UtcNow;
+        const int detachedPid = 9191;
+        var runtimeStore = new AgentRuntimeStateStore(
+            probeProcess: pid => pid == detachedPid
+                ? new ProcessProbeResult(IsAlive: true, StartTimeUtc: startUtc)
+                : new ProcessProbeResult(IsAlive: false));
+        var controlStore = new AgentControlCommandStore();
+        var trustStore = new TrustedDeviceStore();
+        var joinCodeStore = new JoinCodeStore();
+        var identityStore = new DeviceIdentityStore();
+        var profileStore = new MirrorProfileSettingsStore();
+        var controlPlane = new AgentControlPlane(runtimeStore, controlStore, trustStore, joinCodeStore);
+
+        var platform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.Linux,
+            UserHomeDirectory = Path.Combine(_tempRoot, "df-home"),
+            XdgConfigHome = Path.Combine(_tempRoot, "df-xdg"),
+            CurrentProcessPath = "/usr/local/bin/dotrack",
+        };
+        var ctx = new FakeCommandContext(OutputFormat.Text, tempRoot: _tempRoot) { ActiveProfile = "df-prof" };
+        var dataDir = ctx.Paths.DataDirectory;
+
+        var serviceManager = new AgentServiceManager(
+            new FakeServiceProcessRunner((_, _) => new ServiceProcessResult(127, string.Empty, "Executable 'systemctl' not found")),
+            platform,
+            controlPlane,
+            detachedLauncher: (_, _) =>
+            {
+                runtimeStore.Write(dataDir, new AgentRuntimeState
+                {
+                    Pid = detachedPid,
+                    ProcessStartTimeUtc = startUtc.ToString("O"),
+                    InstanceNonce = "fedcba9876543210fedcba9876543210",
+                    HostingMode = ControlPlaneSchema.HostingModeDetached,
+                    AgentId = "df-node",
+                    RelayUrl = "https://relay.example.com",
+                    State = "connected",
+                    Generation = 1,
+                    StartedAt = startUtc.ToString("O"),
+                });
+                return Task.FromResult(new DetachedProcessStartResult(Started: true, Pid: detachedPid, ErrorMessage: null));
+            },
+            detachedReadyTimeout: TimeSpan.FromSeconds(1),
+            detachedPollInterval: TimeSpan.FromMilliseconds(5),
+            delayAsync: static (_, _) => Task.CompletedTask);
+
+        var agentRunner = new MirrorAgentRunner(
+            new FakeWebSocketConnector((_, _) => throw new InvalidOperationException("Must not run foreground.")),
+            trustStore: trustStore,
+            joinCodeStore: joinCodeStore,
+            runtimeStateStore: runtimeStore,
+            controlCommandStore: controlStore);
+
+        using var httpClient = new HttpClient();
+        var cmd = new MirrorUpCommand(
+            new RelayHttpClient(httpClient),
+            identityStore,
+            profileStore,
+            agentRunner,
+            new ToolCapabilityProber(),
+            controlPlane,
+            runtimeStore,
+            serviceManager,
+            joinCodeStore)
+        {
+            Relay = "https://relay.example.com",
+            AgentId = "df-node",
+            Background = true,
+            SkipProbe = true,
+            AllowCleartextFallback = true,
+        };
+
+        Assert.Equal(ExitCodes.Success, await cmd.ExecuteAsync(ctx));
+        Assert.Contains("detached background mode", ctx.OutputWriter.StdoutText, StringComparison.Ordinal);
+        Assert.Contains("hostingMode=detached", ctx.OutputWriter.StdoutText, StringComparison.Ordinal);
+        Assert.Contains("pid=9191", ctx.OutputWriter.StdoutText, StringComparison.Ordinal);
+        Assert.Contains("dotrack mirror disconnect --agent", ctx.OutputWriter.StdoutText, StringComparison.Ordinal);
+
+        var statusCtx = new FakeCommandContext(OutputFormat.Text, secretStore: ctx.SecretStore, tempRoot: _tempRoot) { ActiveProfile = "df-prof" };
+        Assert.Equal(ExitCodes.Success, await new MirrorServiceStatusCommand(serviceManager).ExecuteAsync(statusCtx));
+        Assert.Contains("Hosting Mode : detached", statusCtx.OutputWriter.StdoutText, StringComparison.Ordinal);
     }
 
     private static async Task<string> RunCmdAsync(string cmdPath, string rawArgs)

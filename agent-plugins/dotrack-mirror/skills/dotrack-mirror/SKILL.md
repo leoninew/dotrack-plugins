@@ -38,15 +38,20 @@ dotrack plugin list
 ### 2.1 上线与签发 `dmj1_...` 接入令牌（唯一入口：`mirror up`）
 
 ```bash
-# 1. 首次上线：自动初始化 Ed25519 身份、安装并启动免管理员用户级后台服务、
-#    打印 15 分钟单次有效的自包含 dmj1_... 令牌后立即退出释放终端
+# 1. 首次上线：默认前台连接中继、自动初始化 Ed25519 身份并打印 15 分钟单次有效的 dmj1_... 令牌
+#    支持 stdin 行命令热键：i+Enter 发新码 / s+Enter 查状态 / q+Enter 优雅停机
 dotrack mirror up
+dotrack mirror up --events-json   # 向 stderr 输出 schemaVersion:1 NDJSON 生命周期事件
 
-# 2. 邀请第二台控制机：在已运行的被控机再次执行 `up`，零中断复用现有隧道并签发新令牌
+# 2. 后台常驻：安装并启动免管理员用户级后台服务；
+#    若 Linux 容器缺 systemctl 或 user D-Bus，自动降级为 detached 后台进程并立即退出
+dotrack mirror up --background    # 短别名 -b
+
+# 3. 邀请第二台控制机：在已运行的被控机再次执行 `up`，零中断复用现有隧道并签发新令牌
 dotrack mirror up
 dotrack mirror up --output json
 
-# 3. 常用参数：指定自建中继、自定义节点 ID、默认工作目录与多用/长效口令
+# 4. 常用参数：指定自建中继、自定义节点 ID、默认工作目录与多用/长效口令
 dotrack mirror up \
   -r https://relay.example.com \
   -a office-win \
@@ -54,21 +59,16 @@ dotrack mirror up \
   --join-code-ttl 3600 \
   --join-code-uses 5
 
-# 4. 已配对主机重新拉起但不签发新口令
+# 5. 已配对主机重新拉起但不签发新口令
 dotrack mirror up --no-join-code
 
-# 5. 查看有效接入码元数据（零明文）或立即清空全部待用码
+# 6. 查看有效接入码元数据（零明文）或立即清空全部待用码
 dotrack mirror up --list-codes
 dotrack mirror up --clear-codes
-
-# 6. 容器 / 无 systemd --user / 临时调试：使用前台模式
-#    支持 stdin 行命令热键：i+Enter 发新码 / s+Enter 查状态 / q+Enter 优雅停机
-dotrack mirror up -f
-dotrack mirror up -f --events-json   # 向 stderr 输出 schemaVersion:1 NDJSON 生命周期事件
 ```
 
 **关键约束**：
-- `--list-codes`、`--clear-codes`、`-f|--foreground` 彼此互斥；`--events-json` 仅可配合 `-f|--foreground` 使用（违背返回退出码 `2`）。
+- `--list-codes`、`--clear-codes`、`-b|--background` 彼此互斥；`--events-json` 仅可用于默认前台模式（与 `--background`/`--list-codes`/`--clear-codes` 同传返回退出码 `2`）。
 - 接入码默认有效期 `900s`（范围 `30–3600`），默认次数 `1`（范围 `1–20`），累计输错 `5` 次自动销毁作废。
 - 面向自动化/Agent 解析时，优先追加 `--output json` 从 `stdout` 读取结构化 `joinToken`、`joinCommand`、`agentId`、`agentFingerprint`。
 
@@ -95,7 +95,7 @@ dotrack mirror up \
 
 ### 2.3 用户级后台服务运维（免管理员 / 免 `sudo`）
 
-三平台均由用户级服务托管（Windows `schtasks` + `conhost.exe --headless` 无黑窗、Linux `systemd --user`、macOS `launchd`），启动器内部固定运行 `dotrack --profile <profile> mirror up --foreground --no-join-code --skip-probe`：
+三平台均由用户级服务托管（Windows `schtasks` + `conhost.exe --headless` 无黑窗、Linux `systemd --user`、macOS `launchd`），启动器内部固定运行 `dotrack --profile <profile> mirror up --no-join-code --skip-probe` 并注入 `DOTRACK_MIRROR_HOSTING_MODE=service`；Linux 无 `systemd`/D-Bus 时 `mirror up --background` 自动降级为脱离终端的 `detached` 后台进程：
 
 ```bash
 dotrack mirror service status [--output json]  # 聚合系统服务状态与 runtime-state.json 实时在线态
@@ -258,7 +258,7 @@ dotrack mirror alias export-shims --dir ~/.local/bin/mirror-shims --force
 3. **不越界使用不支持能力**：
    - 不支持全交互 PTY / TUI（如 `vim`、`top`、交互式密码提示），应改用非交互参数或管道；
    - 不存在桌面 GUI / 托盘程序（仅提供 CLI、JSON 控制面与 `runtime-state.json` / `--events-json`）。
-4. **互斥参数防误用**：`exec` 中 `--e2ee` 与 `--detach`（或 `--no-e2ee`）互斥；`up` 中 `--list-codes`/`--clear-codes`/`-f` 互斥；`disconnect` 中 `--stream`/`--device`/`--agent`/`--host` 互斥；`push`/`pull`/`cp` 中 `--resume`/`--no-resume`、`--e2ee`/`--no-e2ee`、`--no-progress`/`--progress-json` 互斥。
+4. **互斥参数防误用**：`exec` 中 `--e2ee` 与 `--detach`（或 `--no-e2ee`）互斥；`up` 中 `--list-codes`/`--clear-codes`/`-b` 互斥且 `--events-json` 仅限前台模式；`disconnect` 中 `--stream`/`--device`/`--agent`/`--host` 互斥；`push`/`pull`/`cp` 中 `--resume`/`--no-resume`、`--e2ee`/`--no-e2ee`、`--no-progress`/`--progress-json` 互斥。
 
 ---
 
@@ -270,7 +270,7 @@ dotrack mirror alias export-shims --dir ~/.local/bin/mirror-shims --force
 | `[mirror:join_code_invalid]` / `pairing_expired` | 口令已耗尽、超 15 分钟、错 5 次销毁或时钟偏差 >5 分钟 | 校准双端时间，在被控机再跑一次 `dotrack mirror up` 取新口令 |
 | `[mirror:agent_identity_mismatch]` / `e2ee_handshake_failed` | 被控机轮换密钥或公钥与钉扎不符 | 线下核对被控机 `dotrack mirror device show` 指纹，确认可信后 `mirror join <新dmj1_...> --force-pair` |
 | `[mirror:device_not_trusted]` / `device_revoked` | 未配对或已被被控机撤销 | 被控机 `mirror up` 出新码，控制机 `mirror join <dmj1_...> --force-pair` |
-| `[mirror:service_install_failed]` / `service_start_failed` | 容器或精简 Linux 缺 `systemd --user` D-Bus | 改用前台运行：`dotrack mirror up -f` |
+| `[mirror:service_install_failed]` / `service_start_failed` | 后台服务安装/启动失败（非 Linux 无 systemd 自动降级场景） | 直接使用默认前台运行：`dotrack mirror up`，或查看日志尾部诊断 |
 | `[mirror:file_exists]` / `is_directory` / `path_denied` / `checksum_mismatch` | 目标已存在、目录漏 `-R`、越出策略根或续传源文件已变 | 按需加 `--overwrite` / `-R` / `--no-resume`，或核对 `allowedTransferRoots` |
 | `[mirror:secret_store_error]` | 无 keyring 的 Linux 非便携包未开 `0600` 兜底 | 用 `0.2.3` 便携包，或传 `--allow-cleartext-fallback` / `dotrack config set mirror:allowCleartextSecretFallback true` |
 

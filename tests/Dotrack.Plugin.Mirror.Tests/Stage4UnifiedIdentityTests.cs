@@ -99,7 +99,6 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
             Relay = "https://relay.example.com",
             AgentId = null, // Omit --agent-id to verify automatic sanitized hostname default
             WorkDir = _tempRoot,
-            Foreground = true,
             SkipProbe = true,
             AllowCleartextFallback = true,
         };

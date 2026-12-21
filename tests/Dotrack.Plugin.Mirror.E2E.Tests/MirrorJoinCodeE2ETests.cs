@@ -8,7 +8,7 @@ namespace Dotrack.Plugin.Mirror.E2E.Tests;
 
 /// <summary>
 /// Real cross-process E2E verification for zero-approval one-time join token onboarding (<c>mirror up</c> + <c>mirror join</c>):
-/// 1. <c>dotrack mirror up --foreground</c> automatically emits a single-use self-contained <c>dmj1_...</c> join token;
+/// 1. <c>dotrack mirror up</c> (default foreground) automatically emits a single-use self-contained <c>dmj1_...</c> join token;
 /// 2. Client 1 runs <c>dotrack mirror join &lt;dmj1_...&gt;</c> and completes zero-approval pairing,
 ///    public key pinning, end-to-end PING, and default E2EE remote execution;
 /// 3. Reusing the consumed single-use join token from Client 2 fails fast with <c>[mirror:join_code_invalid]</c> (exit 255);
@@ -35,11 +35,11 @@ public sealed class MirrorJoinCodeE2ETests(MirrorE2EFixture fixture)
             apiToken: "api_joincode_secret_token_01",
             autoRegister: true);
 
-        // 1. Start `dotrack mirror up --foreground` — automatically generates one-time dmj1_ join token and connects.
+        // 1. Start `dotrack mirror up` (default foreground) — automatically generates one-time dmj1_ join token and connects.
         await using var agentProc = fixture.StartDotrackBackground(
             agentHome,
             [
-                "mirror", "up", "--foreground",
+                "mirror", "up",
                 "-r", relay.BaseUrl,
                 "-a", agentId,
                 "--workdir", workDir,

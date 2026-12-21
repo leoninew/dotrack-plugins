@@ -48,7 +48,7 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
         await using var agent1 = fixture.StartDotrackBackground(
             agent1Home,
             [
-                "mirror", "up", "--foreground",
+                "mirror", "up",
                 "--relay", relay.BaseUrl,
                 "--agent-id", agent1Id,
                 "--workdir", allowedDir,
@@ -64,7 +64,7 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
         await using var agent2 = fixture.StartDotrackBackground(
             agent2Home,
             [
-                "mirror", "up", "--foreground",
+                "mirror", "up",
                 "--relay", relay.BaseUrl,
                 "--agent-id", agent2Id,
                 "--workdir", outsideDir,
@@ -241,7 +241,7 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
         await using var agentProc = fixture.StartDotrackBackground(
             agentHome,
             [
-                "mirror", "up", "--foreground",
+                "mirror", "up",
                 "--relay", relay.BaseUrl,
                 "--agent-id", agentId,
                 "--workdir", workDir,
@@ -357,7 +357,7 @@ public sealed class MirrorStage3E2ETests(MirrorE2EFixture fixture)
         await using var agentProc = fixture.StartDotrackBackground(
             agentHome,
             [
-                "mirror", "up", "--foreground",
+                "mirror", "up",
                 "--relay", relay.BaseUrl,
                 "--agent-id", agentId,
                 "--workdir", workDir,

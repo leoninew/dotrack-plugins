@@ -220,7 +220,7 @@ public sealed class MirrorDeviceRotateCommand(DeviceIdentityStore identityStore)
                 context.Output.WriteResultLine($"Rotated Ed25519 key pair for device '{identity.DeviceId}'.");
                 context.Output.WriteResultLine($"New Fingerprint: {identity.Fingerprint}");
                 context.Output.WriteResultLine($"New Public Key: {identity.PublicKey}");
-                context.Output.WriteResultLine("Note: Re-pair this device with target agents using 'dotrack mirror pair'.");
+                context.Output.WriteResultLine("Note: Re-pair this device with target agents using 'dotrack mirror join <dmj1_...>'.");
             }
 
             return Task.FromResult(ExitCodes.Success);

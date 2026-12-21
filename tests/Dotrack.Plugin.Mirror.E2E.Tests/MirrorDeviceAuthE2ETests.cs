@@ -169,10 +169,10 @@ public sealed class MirrorDeviceAuthE2ETests(MirrorE2EFixture fixture)
             agentsFile,
             autoRegister: true);
 
-        // Unified Ed25519 identity + fail-closed device auth via `mirror up --foreground`.
+        // Unified Ed25519 identity + fail-closed device auth via `mirror up` (default foreground).
         var agentProc = fixture.StartDotrackBackground(
             agentHome,
-            ["mirror", "up", "--foreground", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+            ["mirror", "up", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
 
         try
         {
@@ -255,12 +255,12 @@ public sealed class MirrorDeviceAuthE2ETests(MirrorE2EFixture fixture)
             Assert.Equal(0, exec2.ExitCode);
             Assert.Equal("silent-exec-2", exec2.Stdout.Trim());
 
-            // 4. Restart `mirror up --foreground --no-join-code` (wiping in-memory short-lived tokens on A):
+            // 4. Restart `mirror up --no-join-code` (wiping in-memory short-lived tokens on A):
             // B must automatically refresh via silent challenge -> Ed25519 sign -> exchange WITHOUT re-pairing!
             await agentProc.DisposeAsync();
             agentProc = fixture.StartDotrackBackground(
                 agentHome,
-                ["mirror", "up", "--foreground", "--no-join-code", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--no-join-code", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
 
             await agentProc.WaitForStderrMatchAsync(
                 static line => line.Contains("[mirror:connected]", StringComparison.Ordinal) &&
@@ -341,7 +341,7 @@ public sealed class MirrorDeviceAuthE2ETests(MirrorE2EFixture fixture)
         // Run agent with unified Ed25519 device auth
         var agentProc = fixture.StartDotrackBackground(
             agentHome,
-            ["mirror", "up", "--foreground", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+            ["mirror", "up", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
 
         try
         {
@@ -450,7 +450,7 @@ public sealed class MirrorDeviceAuthE2ETests(MirrorE2EFixture fixture)
 
             agentProc = fixture.StartDotrackBackground(
                 agentHome,
-                ["mirror", "up", "--foreground", "--no-join-code", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--no-join-code", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
 
             await agentProc.WaitForStderrMatchAsync(
                 static line => line.Contains("[mirror:connected]", StringComparison.Ordinal) &&

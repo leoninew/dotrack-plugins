@@ -48,13 +48,13 @@ public sealed record AgentServiceInstallOptions
     /// <summary>Optional explicit path to the <c>dotrack</c> executable.</summary>
     public string? DotrackExecutableOverride { get; init; }
 
-    /// <summary>Optional relay URL explicitly passed to <c>mirror up --foreground</c>.</summary>
+    /// <summary>Optional relay URL explicitly passed to <c>mirror up</c>.</summary>
     public string? RelayUrl { get; init; }
 
-    /// <summary>Optional agent ID explicitly passed to <c>mirror up --foreground</c>.</summary>
+    /// <summary>Optional agent ID explicitly passed to <c>mirror up</c>.</summary>
     public string? AgentId { get; init; }
 
-    /// <summary>Optional working directory explicitly passed to <c>mirror up --foreground</c>.</summary>
+    /// <summary>Optional working directory explicitly passed to <c>mirror up</c>.</summary>
     public string? WorkDir { get; init; }
 
     /// <summary>Optional Stage 3 execution policy file path.</summary>
@@ -129,6 +129,15 @@ public sealed record AgentServiceOperationResult
     /// <summary>Whether graceful ControlPlane stop was queued prior to stopping/uninstalling.</summary>
     public bool GracefulStopRequested { get; init; }
 
+    /// <summary>Effective hosting mode (<c>service</c> or <c>detached</c>), when applicable.</summary>
+    public string? HostingMode { get; init; }
+
+    /// <summary>Whether automatic fallback from OS user service to detached background process was used.</summary>
+    public bool FallbackUsed { get; init; }
+
+    /// <summary>Process identifier of the started or stopped detached agent, when available.</summary>
+    public int? Pid { get; init; }
+
     /// <summary>Optional machine-readable error code when <see cref="Ok"/> is <see langword="false"/>.</summary>
     public string? ErrorCode { get; init; }
 
@@ -173,6 +182,9 @@ public sealed record AgentServiceStatusResult
 
     /// <summary>Whether the local mirror agent process is alive according to <c>runtime-state.json</c>.</summary>
     public bool AgentAlive { get; init; }
+
+    /// <summary>Effective hosting mode (<c>foreground</c>, <c>service</c>, or <c>detached</c>), when known.</summary>
+    public string? HostingMode { get; init; }
 
     /// <summary>Latest runtime state snapshot from <c>runtime-state.json</c>, if available.</summary>
     public AgentRuntimeState? RuntimeState { get; init; }

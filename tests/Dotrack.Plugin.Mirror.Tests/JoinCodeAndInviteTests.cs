@@ -340,20 +340,30 @@ public sealed class JoinCodeAndInviteTests : IDisposable
         conflictListClear.ClearCodes = true;
         await Assert.ThrowsAsync<CommandUsageException>(() => conflictListClear.ExecuteAsync(clearCtx));
 
-        var conflictListFg = CreateUpCommand();
-        conflictListFg.ListCodes = true;
-        conflictListFg.Foreground = true;
-        await Assert.ThrowsAsync<CommandUsageException>(() => conflictListFg.ExecuteAsync(clearCtx));
+        var conflictListBg = CreateUpCommand();
+        conflictListBg.ListCodes = true;
+        conflictListBg.Background = true;
+        await Assert.ThrowsAsync<CommandUsageException>(() => conflictListBg.ExecuteAsync(clearCtx));
 
-        var conflictClearFg = CreateUpCommand();
-        conflictClearFg.ClearCodes = true;
-        conflictClearFg.Foreground = true;
-        await Assert.ThrowsAsync<CommandUsageException>(() => conflictClearFg.ExecuteAsync(clearCtx));
+        var conflictClearBg = CreateUpCommand();
+        conflictClearBg.ClearCodes = true;
+        conflictClearBg.Background = true;
+        await Assert.ThrowsAsync<CommandUsageException>(() => conflictClearBg.ExecuteAsync(clearCtx));
 
-        var eventsWithoutFg = CreateUpCommand();
-        eventsWithoutFg.EventsJson = true;
-        eventsWithoutFg.Foreground = false;
-        await Assert.ThrowsAsync<CommandUsageException>(() => eventsWithoutFg.ExecuteAsync(clearCtx));
+        var eventsWithBg = CreateUpCommand();
+        eventsWithBg.EventsJson = true;
+        eventsWithBg.Background = true;
+        await Assert.ThrowsAsync<CommandUsageException>(() => eventsWithBg.ExecuteAsync(clearCtx));
+
+        var eventsWithList = CreateUpCommand();
+        eventsWithList.EventsJson = true;
+        eventsWithList.ListCodes = true;
+        await Assert.ThrowsAsync<CommandUsageException>(() => eventsWithList.ExecuteAsync(clearCtx));
+
+        var eventsWithClear = CreateUpCommand();
+        eventsWithClear.EventsJson = true;
+        eventsWithClear.ClearCodes = true;
+        await Assert.ThrowsAsync<CommandUsageException>(() => eventsWithClear.ExecuteAsync(clearCtx));
 
         var badTtl = CreateUpCommand();
         badTtl.Relay = "https://relay.example.com";

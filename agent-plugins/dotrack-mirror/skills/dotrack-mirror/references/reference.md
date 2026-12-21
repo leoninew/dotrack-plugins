@@ -99,7 +99,7 @@
 | Linux | `~/.local/share/dotrack` | `~/.config/dotrack` |
 | macOS | `~/Library/Application Support/dotrack` | `~/Library/Application Support/dotrack` |
 
-`<DataDir>/mirror/` 下核心文件：`device.json`（公开身份）、`profiles/<profile>.json`、`paired-targets.json`（控制机多机清册）、`aliases.json`、`trusted-devices.json`（被控机信任表）、`join-codes.json`（`0600` 待用接入码）、`runtime-state.json`（实时状态与活跃流）、`control-commands.json`（控制面指令队列）、`audit.jsonl`（`0600` 审计日志，零机密）、`logs/agent-<profile>.log`。
+`<DataDir>/mirror/` 下核心文件：`device.json`（公开身份）、`profiles/<profile>.json`、`paired-targets.json`（控制机多机清册）、`aliases.json`、`trusted-devices.json`（被控机信任表）、`join-codes.json`（`0600` 待用接入码）、`runtime-state.json`（实时状态、`processStartTimeUtc`/`instanceNonce`/`hostingMode` 与活跃流）、`control-commands.json`（控制面指令队列）、`audit.jsonl`（`0600` 审计日志，零机密）、`logs/agent-<profile>.log`。
 
 ### 标识符约束
 

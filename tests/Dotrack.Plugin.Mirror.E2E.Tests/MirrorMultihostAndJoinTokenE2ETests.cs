@@ -55,7 +55,7 @@ public sealed class MirrorMultihostAndJoinTokenE2ETests(MirrorE2EFixture fixture
         await using var agent1Proc = fixture.StartDotrackBackground(
             agent1Home,
             [
-                "mirror", "up", "--foreground",
+                "mirror", "up",
                 "-r", relay1.BaseUrl,
                 "-a", "win-node",
                 "--workdir", agent1WorkDir,
@@ -81,7 +81,7 @@ public sealed class MirrorMultihostAndJoinTokenE2ETests(MirrorE2EFixture fixture
         await using var agent2Proc = fixture.StartDotrackBackground(
             agent2Home,
             [
-                "mirror", "up", "--foreground",
+                "mirror", "up",
                 "-r", relay2.BaseUrl,
                 "-a", "linux-node",
                 "--workdir", agent2WorkDir,

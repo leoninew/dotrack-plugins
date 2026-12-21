@@ -228,6 +228,11 @@ public sealed class MirrorServiceStatusCommand : CommandBase<MirrorServiceComman
             context.Output.WriteResultLine($"  Service Name : {status.ServiceName}");
             context.Output.WriteResultLine($"  Installed    : {status.Installed.ToString().ToLowerInvariant()}");
             context.Output.WriteResultLine($"  Service State: {status.ServiceState} (running={status.ServiceRunning.ToString().ToLowerInvariant()})");
+            if (!string.IsNullOrWhiteSpace(status.HostingMode))
+            {
+                context.Output.WriteResultLine($"  Hosting Mode : {status.HostingMode}");
+            }
+
             context.Output.WriteResultLine($"  Agent Alive  : {status.AgentAlive.ToString().ToLowerInvariant()} (activeSessions={status.ActiveSessionCount})");
             if (status.RuntimeState is not null)
             {
@@ -315,6 +320,11 @@ internal static class MirrorServiceCommandOutput
         {
             context.Output.WriteResultLine(result.Message);
             context.Output.WriteResultLine($"  Service Name: {result.ServiceName}");
+            if (!string.IsNullOrWhiteSpace(result.HostingMode))
+            {
+                context.Output.WriteResultLine($"  Hosting Mode: {result.HostingMode}");
+            }
+
             context.Output.WriteResultLine($"  Definition  : {result.DefinitionPath}");
             context.Output.WriteResultLine($"  Log File    : {result.LogFilePath}");
         }

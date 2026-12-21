@@ -1,6 +1,6 @@
 # Plan / 计划：20261221-mirror-up-foreground-default
 
-最后修改时间: 2026-12-21 15:40:00
+最后修改时间: 2026-12-21 16:17:00
 
 ## Review status / 审查状态
 
@@ -43,7 +43,7 @@ Accepted
 ## Tasks and coordination / 子任务与协调
 
 - 方案修订、权威协调根与主责：`rev-1`，权威根 `<workspace>/dotrack-plugins`，主责 `产品`
-- 阶段授权：当前处于 `Draft` 规划审查阶段，待用户在频道 `<internal-id>` 批准后派发实施
+- 阶段授权：源自频道 `<internal-id>` `messageSeq: 21, 23` 用户授权，由执行成员 `开发`（`<internal-id>`）串行实施 `T01 → T02`，主责审查并完成阶段 2 集成验收
 
 | ID | 任务文档 | 直接前置任务与版本要求 | 预期交付与验收归属 |
 | --- | --- | --- | --- |
@@ -52,11 +52,11 @@ Accepted
 
 | ID | 执行状态 | 执行者 | 分配编号 | 工作基线或交付位置 | 审查结论或阻塞 |
 | --- | --- | --- | --- | --- | --- |
-| T01 | unassigned | 无 | 无 | 待登记 | 等待计划审批与实施授权 |
-| T02 | unassigned | 无 | 无 | 待登记 | 依赖 T01 |
+| T01 | accepted | `开发`（`<internal-id>`） | `alloc-up-t01-01` | `develop @ bdc60ae` 工作区交付（频道任务 `T5`） | 已审查接受；`DetachedLaunchScript` 强制 LF 已随 `T02` 一并修复 |
+| T02 | accepted | `开发`（`<internal-id>`） | `alloc-up-t02-01` | `develop @ bdc60ae + T5` 工作区交付（频道任务 `T8`） | 已审查接受；主责补齐 `docs/guides/mirror-usage.md` 2 处残留标题/步骤文案 |
 
-- 集成顺序与责任：`T01 → T02 → 主责集成验收`；两任务均操作 `plugins/Dotrack.Plugin.Mirror/`，串行推进避免文件冲突。
-- 分配历史：尚未派发。
+- 集成顺序与责任：`T01 → T02 → 主责集成验收`（已完成）。
+- 分配历史：`alloc-up-t01-01`（`T5`，`done`）→ `alloc-up-t02-01`（`T8`，`done`）。
 
 ## Checks and review / 检查与审查记录
 
@@ -65,4 +65,4 @@ Accepted
   - `dotnet test Dotrack.Plugins.sln -c Release --no-build`
   - `python scripts/agent.py sync && python scripts/agent.py check`
   - `uv run --with pytest python -m pytest scripts/test_agent.py`
-- **当前状态**：`Draft`，等待用户评审方案与参数设计。
+- **当前状态**：`Accepted`，验收报告见 [docs/verification/20261221-mirror-up-foreground-default.md](../verification/20261221-mirror-up-foreground-default.md)。

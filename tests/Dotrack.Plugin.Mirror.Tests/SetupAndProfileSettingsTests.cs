@@ -156,7 +156,7 @@ public sealed class SetupAndProfileSettingsTests : IDisposable
         var agentWorkDir = Path.Combine(_tempRoot, "inherited-workdir");
         Directory.CreateDirectory(agentWorkDir);
 
-        // 1. Zero-arg mirror up --foreground inherits profile relay, agentId, workDir, tags, exposeTools, requireE2ee
+        // 1. Zero-arg mirror up (foreground default) inherits profile relay, agentId, workDir, tags, exposeTools, requireE2ee
         var agentCtx = new FakeCommandContext(OutputFormat.Text, tempRoot: _tempRoot) { ActiveProfile = "zero-agent" };
         profileStore.Save(agentCtx.Paths.DataDirectory, "zero-agent", new MirrorProfileSettings
         {
@@ -221,7 +221,6 @@ public sealed class SetupAndProfileSettingsTests : IDisposable
                 new AgentServiceManager(new SystemServiceProcessRunner(), new SystemServicePlatformProvider(new FakeEnvironmentVariableProvider()), controlPlane),
                 joinCodeStore)
             {
-                Foreground = true,
                 NoJoinCode = true,
                 SkipProbe = true,
             };

@@ -70,6 +70,7 @@ public sealed class MirrorStatusCommand : CommandBase<MirrorRootCommand>
                         ? agentStatus.RuntimeState?.State ?? "connected"
                         : agentStatus.RuntimeState?.State ?? "stopped",
                     Pid = agentStatus.RuntimeState?.Pid,
+                    HostingMode = agentStatus.RuntimeState?.HostingMode,
                     AgentId = agentStatus.RuntimeState?.AgentId ?? settings.AgentId,
                     RelayUrl = agentStatus.RuntimeState?.RelayUrl ?? settings.RelayUrl,
                     Generation = agentStatus.RuntimeState?.Generation ?? 0,
@@ -102,8 +103,11 @@ public sealed class MirrorStatusCommand : CommandBase<MirrorRootCommand>
             context.Output.WriteResultLine("  Local Device : not initialized");
         }
 
+        var hostingModePart = !string.IsNullOrWhiteSpace(agentStatus.RuntimeState?.HostingMode)
+            ? $", mode={agentStatus.RuntimeState.HostingMode}"
+            : string.Empty;
         var agentStateLabel = agentStatus.IsAlive
-            ? $"{agentStatus.RuntimeState!.State} (pid={agentStatus.RuntimeState.Pid}, gen={agentStatus.RuntimeState.Generation}, agentId={agentStatus.RuntimeState.AgentId})"
+            ? $"{agentStatus.RuntimeState!.State} (pid={agentStatus.RuntimeState.Pid}{hostingModePart}, gen={agentStatus.RuntimeState.Generation}, agentId={agentStatus.RuntimeState.AgentId})"
             : "stopped";
         context.Output.WriteResultLine($"  Agent        : {agentStateLabel}");
         if (agentStatus.IsAlive && !string.IsNullOrWhiteSpace(agentStatus.RuntimeState?.RelayUrl))

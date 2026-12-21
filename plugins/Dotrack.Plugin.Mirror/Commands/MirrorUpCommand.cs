@@ -15,16 +15,18 @@ namespace Dotrack.Plugin.Mirror.Commands;
 
 /// <summary>
 /// Single host entry point (<c>dotrack mirror up</c>):
-/// by default installs and starts the user-level background agent service (or reuses an already-alive local tunnel)
-/// and prints a 15-minute self-contained <c>dmj1_...</c> join token before exiting immediately.
-/// Pass <c>-f|--foreground</c> to attach in the current terminal with stdin hotkeys (<c>i</c>/<c>s</c>/<c>q</c>)
-/// and optional <c>--events-json</c>, or use <c>--list-codes</c> / <c>--clear-codes</c> to inspect/clear active join codes.
+/// by default runs the mirror agent in the foreground (or reuses an already-alive local tunnel)
+/// and prints a 15-minute self-contained <c>dmj1_...</c> join token with stdin hotkeys (<c>i</c>/<c>s</c>/<c>q</c>)
+/// and optional <c>--events-json</c>.
+/// Pass <c>-b|--background</c> to install and start the user-level background agent service
+/// (falling back to a detached background process on Linux without systemd/D-Bus) before exiting immediately,
+/// or use <c>--list-codes</c> / <c>--clear-codes</c> to inspect/clear active join codes.
 /// </summary>
-[Command("up", Description = "Bring this host online as a mirror agent (background service by default) and issue a dmj1_... join token.")]
+[Command("up", Description = "Bring this host online as a mirror agent (foreground by default) and issue a dmj1_... join token.")]
 public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
 {
     private const string ForegroundFallbackTip =
-        "Tip: run 'dotrack mirror up --foreground' (or '-f') if no user service manager is available in this environment.";
+        "Tip: run 'dotrack mirror up' (foreground default) if no user service manager is available in this environment.";
 
     private readonly IRelayHttpClient _relayHttpClient;
     private readonly DeviceIdentityStore _identityStore;
@@ -98,8 +100,8 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
     [Option("--join-code-uses", Description = "Maximum number of uses for the issued join code (1-20, default: 1).")]
     public int JoinCodeUses { get; set; } = MirrorProtocolConstants.JoinCodeDefaultMaxUses;
 
-    [Option("-f|--foreground", Description = "Run the mirror agent attached in the foreground with interactive stdin hotkeys (i/s/q) instead of installing a background service.")]
-    public bool Foreground { get; set; }
+    [Option("-b|--background", Description = "Run the mirror agent in the background via user-level OS service (or detached fallback on Linux without systemd/D-Bus).")]
+    public bool Background { get; set; }
 
     [Option("--list-codes", Description = "List active one-time join code metadata (never prints plaintext codes) and exit.")]
     public bool ListCodes { get; set; }
@@ -107,7 +109,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
     [Option("--clear-codes", Description = "Clear active one-time join codes and exit.")]
     public bool ClearCodes { get; set; }
 
-    [Option("--events-json", Description = "Emit single-line NDJSON lifecycle events (schemaVersion: 1) to stderr (requires --foreground).")]
+    [Option("--events-json", Description = "Emit single-line NDJSON lifecycle events (schemaVersion: 1) to stderr (foreground mode only).")]
     public bool EventsJson { get; set; }
 
     [Option("--policy-file", Description = "Optional JSON file configuring execution policy.")]
@@ -147,18 +149,18 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                 "--clear-codes");
         }
 
-        if ((ListCodes || ClearCodes) && Foreground)
+        if ((ListCodes || ClearCodes) && Background)
         {
             throw new CommandUsageException(
-                "--list-codes and --clear-codes cannot be combined with --foreground.",
+                "--list-codes and --clear-codes cannot be combined with --background.",
                 "mirror up",
-                "--foreground");
+                "--background");
         }
 
-        if (EventsJson && !Foreground)
+        if (EventsJson && (Background || ListCodes || ClearCodes))
         {
             throw new CommandUsageException(
-                "--events-json requires --foreground (-f).",
+                "--events-json cannot be combined with --background, --list-codes, or --clear-codes.",
                 "mirror up",
                 "--events-json");
         }
@@ -235,9 +237,10 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                 {
                     SchemaVersion = ControlPlaneSchema.CurrentVersion,
                     Ok = true,
-                    Background = !Foreground,
+                    Background = Background,
                     AlreadyRunning = true,
                     existingState.Pid,
+                    existingState.HostingMode,
                     AgentId = validatedAgentId,
                     RelayUrl = runningRelay,
                     existingState.State,
@@ -382,8 +385,8 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         var effectiveExposeTools = explicitExposeTools ?? (persistedProfile.ExposeTools is { Count: > 0 } ? persistedProfile.ExposeTools : null);
         var effectiveTags = explicitTags ?? (persistedProfile.Tags is { Count: > 0 } ? persistedProfile.Tags : null);
 
-        // Default mode: install and start user-level background service, issue a 15m join token, and exit immediately.
-        if (!Foreground)
+        // Background mode (-b|--background): install/start user-level service (or detached fallback on Linux without systemd/D-Bus).
+        if (Background)
         {
             var serviceResult = await _serviceManager.InstallAsync(
                 new AgentServiceInstallOptions
@@ -424,6 +427,10 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                         RelayUrl = normalizedRelayUrl,
                         serviceResult.ServiceName,
                         serviceResult.Platform,
+                        serviceResult.HostingMode,
+                        serviceResult.FallbackUsed,
+                        serviceResult.Pid,
+                        serviceResult.LogFilePath,
                         ErrorCode = serviceResult.ErrorCode ?? "service_error",
                         Message = failureMessage,
                         Tip = ForegroundFallbackTip,
@@ -446,6 +453,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                     agentFingerprint: identity.Fingerprint);
             }
 
+            var effectiveHostingMode = serviceResult.HostingMode ?? ControlPlaneSchema.HostingModeService;
             if (context.Format == OutputFormat.Json)
             {
                 context.Output.WriteJson(new
@@ -460,6 +468,9 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                     AgentFingerprint = identity.Fingerprint,
                     serviceResult.Platform,
                     serviceResult.ServiceName,
+                    HostingMode = effectiveHostingMode,
+                    serviceResult.FallbackUsed,
+                    serviceResult.Pid,
                     serviceResult.DefinitionPath,
                     serviceResult.LogFilePath,
                     JoinCode = bgToken?.JoinCode,
@@ -470,11 +481,27 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             }
             else
             {
-                context.Output.WriteResultLine($"Mirror agent started in background ({serviceResult.Platform}, service '{serviceResult.ServiceName}').");
+                if (serviceResult.FallbackUsed)
+                {
+                    var pidLabel = serviceResult.Pid.HasValue ? $", pid={serviceResult.Pid.Value}" : string.Empty;
+                    context.Output.WriteResultLine(
+                        $"Systemd user service unavailable; mirror agent started in detached background mode (hostingMode={effectiveHostingMode}{pidLabel}).");
+                }
+                else
+                {
+                    context.Output.WriteResultLine(
+                        $"Mirror agent started in background ({serviceResult.Platform}, hostingMode={effectiveHostingMode}, service '{serviceResult.ServiceName}').");
+                }
+
                 context.Output.WriteResultLine($"  Agent ID    : {validatedAgentId}");
                 context.Output.WriteResultLine($"  Relay       : {normalizedRelayUrl}");
                 context.Output.WriteResultLine($"  Fingerprint : {identity.Fingerprint}");
                 context.Output.WriteResultLine($"  Log File    : {serviceResult.LogFilePath}");
+                if (serviceResult.FallbackUsed)
+                {
+                    context.Output.WriteResultLine("  Stop With   : dotrack mirror disconnect --agent");
+                }
+
                 if (bgToken is not null)
                 {
                     context.Output.WriteResultLine($"  Join Token  : {bgToken.JoinToken}");
@@ -487,7 +514,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             return ExitCodes.Success;
         }
 
-        // Foreground mode (-f|--foreground): attach in current terminal with interactive stdin hotkeys.
+        // Default mode (foreground): attach in current terminal with interactive stdin hotkeys.
         IssuedJoinTokenResult? initialToken = null;
         if (!NoJoinCode)
         {

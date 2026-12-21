@@ -36,10 +36,10 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
                          apiToken: null,
                          autoRegister: true))
         {
-            // Launch `dotrack mirror up --foreground` WITHOUT `--agent-id` and WITHOUT any pre-created device or secret!
+            // Launch `dotrack mirror up` (default foreground) WITHOUT `--agent-id` and WITHOUT any pre-created device or secret!
             await using var agentProc = fixture.StartDotrackBackground(
                 agentHome,
-                ["mirror", "up", "--foreground", "--relay", relay.BaseUrl, "--workdir", workDir, "--tag", "unified", "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--relay", relay.BaseUrl, "--workdir", workDir, "--tag", "unified", "--allow-cleartext-fallback"]);
 
             var connectedLine = await agentProc.WaitForStderrMatchAsync(
                 static line => line.Contains("[mirror:connected]", StringComparison.Ordinal),
@@ -132,7 +132,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
         {
             var denied = await fixture.RunDotrackAsync(
                 agentHome,
-                ["mirror", "up", "--foreground", "--no-join-code", "--relay", strictRelay1.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--no-join-code", "--relay", strictRelay1.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
             Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, denied.ExitCode);
             Assert.Contains(MirrorErrorCodes.AuthFailed, denied.Stderr, StringComparison.Ordinal);
         }
@@ -166,7 +166,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
         {
             await using var allowedAgent = fixture.StartDotrackBackground(
                 agentHome,
-                ["mirror", "up", "--foreground", "--no-join-code", "--relay", strictRelay2.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--no-join-code", "--relay", strictRelay2.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
             await allowedAgent.WaitForStderrMatchAsync(
                 static l => l.Contains("[mirror:connected]", StringComparison.Ordinal),
                 TimeSpan.FromSeconds(20));
@@ -189,7 +189,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
         {
             var mismatchDenied = await fixture.RunDotrackAsync(
                 agentHome,
-                ["mirror", "up", "--foreground", "--no-join-code", "--relay", strictRelay3.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--no-join-code", "--relay", strictRelay3.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
             Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, mismatchDenied.ExitCode);
             Assert.Contains(MirrorErrorCodes.AuthFailed, mismatchDenied.Stderr, StringComparison.Ordinal);
         }
@@ -211,7 +211,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
         {
             await using var rotatedAgent = fixture.StartDotrackBackground(
                 agentHome,
-                ["mirror", "up", "--foreground", "--no-join-code", "--relay", strictRelay4.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--no-join-code", "--relay", strictRelay4.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
             await rotatedAgent.WaitForStderrMatchAsync(
                 static l => l.Contains("[mirror:connected]", StringComparison.Ordinal),
                 TimeSpan.FromSeconds(20));
@@ -238,7 +238,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
         {
             var revokedTunnel = await fixture.RunDotrackAsync(
                 agentHome,
-                ["mirror", "up", "--foreground", "--no-join-code", "--relay", strictRelay5.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--no-join-code", "--relay", strictRelay5.BaseUrl, "--agent-id", strictAgentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
             Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, revokedTunnel.ExitCode);
             Assert.Contains(MirrorErrorCodes.AuthFailed, revokedTunnel.Stderr, StringComparison.Ordinal);
 
@@ -273,7 +273,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
             await using var agentProc1 = fixture.StartDotrackBackground(
                 agentHome,
                 [
-                    "mirror", "up", "--foreground",
+                    "mirror", "up",
                     "--relay", relay1.BaseUrl,
                     "--agent-id", agentId,
                     "--workdir", workDir,
@@ -338,7 +338,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
             await using var rotatedAgentProc = fixture.StartDotrackBackground(
                 agentHome,
                 [
-                    "mirror", "up", "--foreground", "--no-join-code",
+                    "mirror", "up", "--no-join-code",
                     "--relay", relay2.BaseUrl,
                     "--agent-id", agentId,
                     "--workdir", workDir,

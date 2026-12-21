@@ -5,20 +5,40 @@ using Dotrack.Plugin.Mirror.Device;
 namespace Dotrack.Plugin.Mirror.ControlPlane;
 
 /// <summary>
+/// Observed operating system state for a candidate agent PID.
+/// </summary>
+public sealed record ProcessProbeResult(
+    bool IsAlive,
+    DateTimeOffset? StartTimeUtc = null);
+
+/// <summary>
 /// Multi-process-safe atomic storage for <c>&lt;DataDir&gt;/mirror/runtime-state.json</c>.
 /// Stores strictly non-secret runtime metadata for <c>mirror up</c>, <c>mirror status</c>,
 /// <c>mirror disconnect</c>, and future UI clients.
 /// </summary>
 public sealed class AgentRuntimeStateStore
 {
-    private readonly Func<int, bool> _isPidAlive;
+    private readonly Func<int, ProcessProbeResult> _probeProcess;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AgentRuntimeStateStore"/> class.
     /// </summary>
-    public AgentRuntimeStateStore(Func<int, bool>? isPidAlive = null)
+    public AgentRuntimeStateStore(
+        Func<int, bool>? isPidAlive = null,
+        Func<int, ProcessProbeResult>? probeProcess = null)
     {
-        _isPidAlive = isPidAlive ?? DefaultIsPidAlive;
+        if (probeProcess is not null)
+        {
+            _probeProcess = probeProcess;
+        }
+        else if (isPidAlive is not null)
+        {
+            _probeProcess = pid => new ProcessProbeResult(isPidAlive(pid), StartTimeUtc: null);
+        }
+        else
+        {
+            _probeProcess = DefaultProbeProcess;
+        }
     }
 
     /// <summary>Returns the canonical path to <c>&lt;DataDir&gt;/mirror/runtime-state.json</c>.</summary>
@@ -63,7 +83,8 @@ public sealed class AgentRuntimeStateStore
 
     /// <summary>
     /// Determines whether <paramref name="state"/> represents an active, live local agent process
-    /// (<c>state</c> is <c>connected</c> or <c>connecting</c>, process PID is alive, and <c>updatedAt</c> is fresh within 60s).
+    /// (<c>state</c> is <c>connected</c> or <c>connecting</c>, process PID is alive, <c>updatedAt</c> is fresh within 60s,
+    /// and process start time matches within ±2s when both recorded and live timestamps are available).
     /// </summary>
     public bool IsAgentAlive(
         AgentRuntimeState? state,
@@ -104,33 +125,70 @@ public sealed class AgentRuntimeStateStore
             return false;
         }
 
-        return _isPidAlive(state.Pid);
+        var probe = _probeProcess(state.Pid);
+        if (!probe.IsAlive)
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(state.ProcessStartTimeUtc) &&
+            probe.StartTimeUtc.HasValue &&
+            DateTimeOffset.TryParse(
+                state.ProcessStartTimeUtc,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind,
+                out var recordedStartUtc))
+        {
+            var delta = (probe.StartTimeUtc.Value.ToUniversalTime() - recordedStartUtc.ToUniversalTime()).Duration();
+            if (delta > TimeSpan.FromSeconds(ControlPlaneSchema.ProcessStartTimeToleranceSeconds))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
-    private static bool DefaultIsPidAlive(int pid)
+    private static ProcessProbeResult DefaultProbeProcess(int pid)
     {
         if (pid <= 0)
         {
-            return false;
+            return new ProcessProbeResult(IsAlive: false, StartTimeUtc: null);
         }
 
         try
         {
             using var proc = Process.GetProcessById(pid);
-            return !proc.HasExited;
+            if (proc.HasExited)
+            {
+                return new ProcessProbeResult(IsAlive: false, StartTimeUtc: null);
+            }
+
+            DateTimeOffset? startTimeUtc = null;
+            try
+            {
+                var utcStart = DateTime.SpecifyKind(proc.StartTime.ToUniversalTime(), DateTimeKind.Utc);
+                startTimeUtc = new DateTimeOffset(utcStart, TimeSpan.Zero);
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException or PlatformNotSupportedException)
+            {
+                // Access denied or unsupported platform query: fall back to alive + UpdatedAt heartbeat window.
+            }
+
+            return new ProcessProbeResult(IsAlive: true, StartTimeUtc: startTimeUtc);
         }
         catch (ArgumentException)
         {
-            return false;
+            return new ProcessProbeResult(IsAlive: false, StartTimeUtc: null);
         }
         catch (InvalidOperationException)
         {
-            return false;
+            return new ProcessProbeResult(IsAlive: false, StartTimeUtc: null);
         }
         catch (System.ComponentModel.Win32Exception)
         {
             // Access denied implies the process still exists under another privilege level.
-            return true;
+            return new ProcessProbeResult(IsAlive: true, StartTimeUtc: null);
         }
     }
 }

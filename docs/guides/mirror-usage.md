@@ -46,15 +46,20 @@ dotrack plugin install dotrack-plugin-mirror
 
 ### 1.2 三步极简配对（`up` → `join` → `exec` / `cp`）
 
-#### 第 1 步（被控机 A）：`dotrack mirror up`（唯一启动入口，默认后台常驻 + 出码）
+#### 第 1 步（被控机 A）：`dotrack mirror up`（唯一启动入口，默认前台运行 + 出码）
 
-`dotrack mirror up` 是被控机唯一启动入口，**默认在后台常驻运行**并自动完成：Ed25519 身份初始化、active Profile 持久化（`<DataDir>/mirror/profiles/<profile>.json`）、探测中继 `/healthz`（可 `--skip-probe`）、签发默认 **15 分钟**（`--join-code-ttl` `30`–`3600`，`--join-code-uses` `1`–`20`，无需出码时传 `--no-join-code`）的自包含 `dmj1_...` 接入令牌（内含中继地址、`agentId`、一次性接入码与可选指纹 `f` 钉扎），以及安装并启动用户级后台服务，随后打印日志路径与可复制的 `dotrack mirror join <dmj1_...>` 命令并立即退出 `0`：
+`dotrack mirror up` 是被控机唯一启动入口，**默认在前台运行**并自动完成：Ed25519 身份初始化、active Profile 持久化（`<DataDir>/mirror/profiles/<profile>.json`）、探测中继 `/healthz`（可 `--skip-probe`）、签发默认 **15 分钟**（`--join-code-ttl` `30`–`3600`，`--join-code-uses` `1`–`20`，无需出码时传 `--no-join-code`）的自包含 `dmj1_...` 接入令牌（内含中继地址、`agentId`、一次性接入码与可选指纹 `f` 钉扎），并接入控制台交互热键（`i`/`s`/`q`）与可选 `--events-json`；如需后台常驻则显式传入 `-b|--background`（优先用户级系统服务，Linux 无 `systemd`/D-Bus 时自动降级为脱离终端的 `detached` 后台进程并立即退出 `0`）：
 
 ```bash
-# 首次运行（默认后台常驻 + 签发 15 分钟 dmj1_...，立即返回释放终端）
+# 首次运行（默认前台运行 + 签发 15 分钟 dmj1_...）
+# 控制台支持按行输入 i+Enter 热签发新令牌、s+Enter 查看状态、q+Enter 优雅停止；可选 --events-json 输出 NDJSON 事件流
 dotrack mirror up -r https://relay.example.com --workdir /workspace
+dotrack mirror up -r https://relay.example.com --events-json
 
-# 新增第二台控制机：再次运行 `up` 会智能复用运行中隧道（alreadyRunning: true）并仅签发新令牌
+# 后台常驻：优先安装并启动用户级服务；若 Linux 容器缺 systemctl 或 user D-Bus，自动降级为 detached 后台进程
+dotrack mirror up --background -r https://relay.example.com --workdir /workspace
+
+# 新增第二台控制机：在已有运行中隧道时再次运行 `up` 会智能复用现有隧道（alreadyRunning: true）并仅签发新令牌
 dotrack mirror up --output json
 
 # 断开重连且无需新配对口令：
@@ -63,11 +68,6 @@ dotrack mirror up --no-join-code
 # 查看未过期接入码元数据（零明文）与清空全部有效接入码
 dotrack mirror up --list-codes
 dotrack mirror up --clear-codes
-
-# 调试 / 容器 / 无用户级服务管理器场景：使用 -f|--foreground 前台运行
-# 控制台支持按行输入 i+Enter 热签发新令牌、s+Enter 查看状态、q+Enter 优雅停止；可选 --events-json 输出 NDJSON 事件流
-dotrack mirror up -f -r https://relay.example.com --workdir /workspace
-dotrack mirror up --foreground -r https://relay.example.com --events-json
 ```
 
 常用策略与身份选项：`-a|--agent-id`、`--label`、`--tag`、`--expose`、`--require-e2ee`、`--policy-file`、`--allow`、`--deny`、`--allow-cwd`、`--no-shell`、`--allow-env`、`--allow-cleartext-fallback`、`--timeout`。
@@ -128,7 +128,7 @@ dotrack mirror cp -R -z ./dist win-prod:/workspace/dist
 
 ### 1.4 用户级后台服务托管（`mirror service`，免管理员/免 `sudo`）
 
-`dotrack mirror service` 自动按当前平台生成用户级开机自启配置（全程无需管理员或 `sudo` 权限），后台启动器内部统一执行 `dotrack --profile <profile> mirror up --foreground --no-join-code --skip-probe ...`（防止递归注册或重启自动出码），日志统一落盘 `<DataDir>/mirror/logs/agent-<profile>.log`（零机密）：
+`dotrack mirror service` 自动按当前平台生成用户级开机自启配置（全程无需管理员或 `sudo` 权限），后台启动器内部统一执行 `dotrack --profile <profile> mirror up --no-join-code --skip-probe ...` 并注入 `DOTRACK_MIRROR_HOSTING_MODE=service`（防止递归注册或重启自动出码），日志统一落盘 `<DataDir>/mirror/logs/agent-<profile>.log`（零机密）；在缺少 `systemctl` 或 user D-Bus 的 Linux 容器环境中，`mirror up --background` 会自动降级为脱离终端的 `detached` 后台进程（`hostingMode: detached`，可用 `mirror service status` 观测、`mirror disconnect --agent` 或 `mirror service stop` 优雅停机）：
 
 | 平台 | 用户级托管机制 | 定义 / 启动器路径 |
 | --- | --- | --- |
@@ -172,9 +172,9 @@ dm join dmj1_...           # 透传：dotrack mirror join dmj1_...
 
 为未来桌面托盘/GUI 提供稳定无耦合的控制面契约（全部 JSON 输出均带 `"schemaVersion": 1`，且**零机密**）：
 
-- **`<DataDir>/mirror/runtime-state.json`**：运行中的 Agent 原子更新 `pid`、`agentId`、`relayUrl`、`state`（`starting`/`connecting`/`connected`/`reconnecting`/`stopped`）、`generation`、`startedAt`/`connectedAt`/`updatedAt` 与 `activeSessions`（含 `streamId`、`kind`、`clientDeviceId`、`grantId`、`e2ee`、`summary`）；
+- **`<DataDir>/mirror/runtime-state.json`**：运行中的 Agent 原子更新 `pid`、`processStartTimeUtc`、`instanceNonce`、`hostingMode`（`foreground`/`service`/`detached`）、`agentId`、`relayUrl`、`state`（`starting`/`connecting`/`connected`/`reconnecting`/`stopped`）、`generation`、`startedAt`/`connectedAt`/`updatedAt` 与 `activeSessions`（含 `streamId`、`kind`、`clientDeviceId`、`grantId`、`e2ee`、`summary`）；`IsAgentAlive` 会结合 `processStartTimeUtc`（`±2s` 容差）防止 PID 复用误判；
 - **`<DataDir>/mirror/control-commands.json`**：排队下发给运行中 Agent 的本地控制命令（`disconnect_session`/`disconnect_device`/`stop_agent`）；
-- **`--events-json`**：仅在 `dotrack mirror up -f|--foreground` 模式下生效，向 `stderr` 输出单行 NDJSON 生命周期事件（如 `tunnel_connected`）；未传 `-f` 时返回用法错误（退出码 `2`）。
+- **`--events-json`**：仅在 `dotrack mirror up` 前台模式下生效，向 `stderr` 输出单行 NDJSON 生命周期事件（如 `tunnel_connected`）；与 `--background`/`--list-codes`/`--clear-codes` 同传时返回用法错误（退出码 `2`）。
 
 ```bash
 # 聚合查看本机设备身份、Agent 实时运行态/活跃会话、信任统计与客户端主机清单
@@ -292,7 +292,7 @@ dotrack mirror device rotate --label "Leon Laptop (2026)"
 
 ### 3.2 `dmj1_...` 自包含口令配对与 Agent 公钥钉扎
 
-1. 环境 A 执行 `dotrack mirror up`（默认后台常驻并签发 15 分钟有效、单次消费即删、累计 5 次失败自动锁定的 `dmj1_...`；有效码元数据可通过 `--list-codes` 查看，通过 `--clear-codes` 立即清空）。
+1. 环境 A 执行 `dotrack mirror up`（默认前台运行并签发 15 分钟有效、单次消费即删、累计 5 次失败自动锁定的 `dmj1_...`，后台常驻传 `-b|--background`；有效码元数据可通过 `--list-codes` 查看，通过 `--clear-codes` 立即清空）。
 2. 环境 B 执行 `dotrack mirror join <dmj1_...> --as <alias>`，使用基于 `HMAC-SHA256` 绑定自身公钥的 `joinProof` 提交配对请求。
 3. 环境 A 严格校验 `joinProof`（缺失或无效立即返回 `join_code_invalid`），通过后将信任记录持久化至 `<DataDir>/mirror/trusted-devices.json`（含 `grantId`），并在 `PAIR_DECISION` 中附带自身的 `agentDeviceId`、`agentPublicKey`、`agentFingerprint`。
 4. 中继核对与已认证隧道会话一致后随 `GET /v1/pairings/{requestId}` 返回；环境 B 校验 `SHA-256(agentPublicKey)`、`agentFingerprint` 及 `dmj1_...` 中可选钉扎指纹 `f` 一致后，将配对记录连同 Agent 公钥三元组持久化至 `<DataDir>/mirror/paired-targets.json`。
@@ -753,7 +753,7 @@ dotrack mirror exec -t dev-box-01 --raw -- cat archive.tar.gz > local.tar.gz
 | 退出码 | 含义 | 说明 |
 | --- | --- | --- |
 | `0–255` | 远端进程退出码 | 传输正常完成收到 `EXEC_EXIT` 后原样透传（钳位在 `0–255`） |
-| `2` | 本地用法/参数错误 | 缺少 `--target`、缺少 `--` 后命令、`--e2ee` 与 `--detach` 同时使用、冲突参数（如 `--resume --no-resume`、`--e2ee --no-e2ee`、`--list-codes`/`--clear-codes`/`--foreground` 互斥、未传 `-f` 时使用 `--events-json`）、非法 `--env`/`--timeout`/`--chunk-size`/`--window-size` |
+| `2` | 本地用法/参数错误 | 缺少 `--target`、缺少 `--` 后命令、`--e2ee` 与 `--detach` 同时使用、冲突参数（如 `--resume --no-resume`、`--e2ee --no-e2ee`、`--list-codes`/`--clear-codes`/`--background` 互斥、`--events-json` 与 `--background`/`--list-codes`/`--clear-codes` 互斥）、非法 `--env`/`--timeout`/`--chunk-size`/`--window-size` |
 | `124` | 远端执行超时 | 超过 `min(--timeout, agent --max-timeout)`，A 端终止整棵进程树并返回 `timedOut: true` |
 | `127` | 远端命令未找到 | 远端可执行文件不存在，A 端输出 `stderr` 诊断并返回 `exitCode: 127` |
 | `130` | 本地 `Ctrl+C` 中断 | `exec` 本地发送 `EXEC_SIGNAL(SIGINT)`（3 秒宽限）；`push`/`pull` 保留已落盘 `.part` 便于下次续传并以 `130` 退出 |

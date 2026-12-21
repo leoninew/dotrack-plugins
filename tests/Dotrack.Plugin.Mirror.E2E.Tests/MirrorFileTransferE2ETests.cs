@@ -40,7 +40,7 @@ public sealed class MirrorFileTransferE2ETests(MirrorE2EFixture fixture)
         await using var agentProc = fixture.StartDotrackBackground(
             agentHome,
             [
-                "mirror", "up", "--foreground",
+                "mirror", "up",
                 "-r", relay.BaseUrl,
                 "-a", agentId,
                 "--workdir", workDir,
@@ -311,7 +311,7 @@ public sealed class MirrorFileTransferE2ETests(MirrorE2EFixture fixture)
         await using var agentProc = fixture.StartDotrackBackground(
             agentHome,
             [
-                "mirror", "up", "--foreground",
+                "mirror", "up",
                 "-r", relay.BaseUrl,
                 "-a", agentId,
                 "--workdir", workDir,

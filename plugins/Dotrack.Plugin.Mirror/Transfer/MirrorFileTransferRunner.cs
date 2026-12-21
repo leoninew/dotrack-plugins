@@ -2448,7 +2448,7 @@ public sealed class MirrorFileTransferRunner
 
         if (string.IsNullOrWhiteSpace(options.ClientDeviceId) || string.IsNullOrWhiteSpace(options.DevicePrivateKeySeed))
         {
-            var code = EmitFailure(context, jsonMode, options, requestId, localFullPath, options.RemotePath, MirrorErrorCodes.DeviceNotTrusted, "Local device identity or private key is missing. Run 'dotrack mirror device init' and 'dotrack mirror pair'.", startedTs);
+            var code = EmitFailure(context, jsonMode, options, requestId, localFullPath, options.RemotePath, MirrorErrorCodes.DeviceNotTrusted, "Local device identity or private key is missing. Run 'dotrack mirror device init' and 'dotrack mirror join <dmj1_...>'.", startedTs);
             return new DeviceTokenAcquireResult(false, null, code);
         }
 

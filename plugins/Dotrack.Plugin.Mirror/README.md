@@ -16,11 +16,11 @@ dotrack plugin info dotrack-plugin-mirror
 1. **Bring a remote host online (Environment A)**:
 
 ```bash
-# Default: installs & starts user-level background service and prints a 15-minute dmj1_... join token
+# Default: runs in the foreground (interactive hotkeys: i / s / q) and prints a 15-minute dmj1_... join token
 dotrack m up --relay https://relay.example.com
 
-# Or attach in the foreground (interactive hotkeys: i / s / q)
-dotrack m up --foreground --relay https://relay.example.com
+# Background mode: installs & starts user-level background service (or detached fallback on Linux without systemd/D-Bus)
+dotrack m up --background --relay https://relay.example.com
 
 # Reconnect without issuing a new join token, or manage active codes
 dotrack m up --no-join-code
@@ -47,7 +47,7 @@ dotrack m shortcut install   # installs dm / dm.cmd -> dm uname -a | dm @prod ho
 
 ## Command Groups (`dotrack mirror` / `dotrack m`)
 
-- **Core**: `up` (`-f|--foreground`, `--no-join-code`, `--list-codes`, `--clear-codes`) / `join` / `hosts` (`ls`, `rename`, `remove`/`rm`) / `use` / `exec` (`x`) / `cp` / `push` / `pull` / `ping`
+- **Core**: `up` (`-b|--background`, `--no-join-code`, `--list-codes`, `--clear-codes`, `--events-json`) / `join` / `hosts` (`ls`, `rename`, `remove`/`rm`) / `use` / `exec` (`x`) / `cp` / `push` / `pull` / `ping`
 - **Control Plane & Operations**: `status` / `disconnect` / `service <install|uninstall|start|stop|status|logs>` / `shortcut <install|uninstall|status>`
 - **Security & Administration**: `trust <list|revoke>` / `device <init|show|rotate>` / `auth <set|show|clear>` (`relay-api-token`) / `alias <set|list|show|remove|export-shims>` / `run` / `jobs <list|status|logs|cancel>` / `targets` / `capabilities` (`caps`) / `relay <download|path|start|status>`
 

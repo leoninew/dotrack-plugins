@@ -281,7 +281,7 @@ public sealed class MirrorExecRunner
                 requestId,
                 ElapsedMs(startedTimestamp),
                 MirrorErrorCodes.DeviceNotTrusted,
-                "Local device identity or private key is missing. Run 'dotrack mirror device init' and 'dotrack mirror pair'.",
+                "Local device identity or private key is missing. Run 'dotrack mirror device init' and 'dotrack mirror join <dmj1_...>'.",
                 [],
                 []);
             return new DeviceTokenAcquireResult(false, null, code);

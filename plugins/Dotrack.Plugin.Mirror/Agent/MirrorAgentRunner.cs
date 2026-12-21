@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
 using Dotrack.Abstractions.Commands;
 using Dotrack.Plugin.Mirror.Configuration;
 using Dotrack.Plugin.Mirror.ControlPlane;
@@ -81,6 +83,15 @@ public sealed record AgentRunnerOptions
 
     /// <summary>Optional process ID override recorded in <c>runtime-state.json</c> (defaults to <c>Environment.ProcessId</c>).</summary>
     public int? ProcessIdOverride { get; init; }
+
+    /// <summary>Optional process start time UTC override (ISO-8601 UTC) recorded in <c>runtime-state.json</c>.</summary>
+    public string? ProcessStartTimeUtcOverride { get; init; }
+
+    /// <summary>Optional per-instance nonce override recorded in <c>runtime-state.json</c>.</summary>
+    public string? InstanceNonceOverride { get; init; }
+
+    /// <summary>Optional hosting mode override (<c>foreground</c>, <c>service</c>, or <c>detached</c>).</summary>
+    public string? HostingModeOverride { get; init; }
 }
 
 /// <summary>
@@ -95,6 +106,7 @@ public sealed class MirrorAgentRunner
     private readonly ToolCapabilityProber _capabilityProber;
     private readonly AgentRuntimeStateStore _runtimeStateStore;
     private readonly AgentControlCommandStore _controlCommandStore;
+    private readonly IEnvironmentVariableProvider _envProvider;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly Func<double> _nextJitterSample;
 
@@ -109,7 +121,8 @@ public sealed class MirrorAgentRunner
         ToolCapabilityProber? capabilityProber = null,
         JoinCodeStore? joinCodeStore = null,
         AgentRuntimeStateStore? runtimeStateStore = null,
-        AgentControlCommandStore? controlCommandStore = null)
+        AgentControlCommandStore? controlCommandStore = null,
+        IEnvironmentVariableProvider? envProvider = null)
     {
         ArgumentNullException.ThrowIfNull(connector);
         _connector = connector;
@@ -118,6 +131,7 @@ public sealed class MirrorAgentRunner
         _capabilityProber = capabilityProber ?? new ToolCapabilityProber();
         _runtimeStateStore = runtimeStateStore ?? new AgentRuntimeStateStore();
         _controlCommandStore = controlCommandStore ?? new AgentControlCommandStore();
+        _envProvider = envProvider ?? new SystemEnvironmentVariableProvider();
         _delayAsync = delayAsync ?? (static (delay, ct) => Task.Delay(delay, ct));
         _nextJitterSample = nextJitterSample ?? (static () => Random.Shared.NextDouble());
     }
@@ -169,6 +183,12 @@ public sealed class MirrorAgentRunner
         var runtimeStateStore = options.RuntimeStateStore ?? _runtimeStateStore;
         var controlCommandStore = options.ControlCommandStore ?? _controlCommandStore;
         var pid = options.ProcessIdOverride ?? Environment.ProcessId;
+        var processStartTimeUtc = NormalizeOptional(options.ProcessStartTimeUtcOverride) ?? TryGetCurrentProcessStartTimeUtc();
+        var instanceNonce = NormalizeOptional(options.InstanceNonceOverride)
+            ?? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        var hostingMode = ResolveHostingMode(
+            options.HostingModeOverride,
+            _envProvider.GetEnvironmentVariable(ControlPlaneSchema.HostingModeEnvVar));
         var startedAtIso = DateTimeOffset.UtcNow.ToString("O");
         var normalizedRelayUrl = options.RelayBaseUri.ToString().TrimEnd('/');
 
@@ -196,6 +216,9 @@ public sealed class MirrorAgentRunner
                 {
                     SchemaVersion = ControlPlaneSchema.CurrentVersion,
                     Pid = pid,
+                    ProcessStartTimeUtc = processStartTimeUtc,
+                    InstanceNonce = instanceNonce,
+                    HostingMode = hostingMode,
                     AgentId = options.AgentId,
                     AgentDeviceId = options.AgentDeviceId,
                     AgentFingerprint = options.AgentFingerprint,
@@ -1073,6 +1096,39 @@ public sealed class MirrorAgentRunner
             return (os, arch);
         }
     }
+
+    internal static string? TryGetCurrentProcessStartTimeUtc()
+    {
+        try
+        {
+            using var proc = Process.GetCurrentProcess();
+            var utcStart = DateTime.SpecifyKind(proc.StartTime.ToUniversalTime(), DateTimeKind.Utc);
+            return new DateTimeOffset(utcStart, TimeSpan.Zero).ToString("O", CultureInfo.InvariantCulture);
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException or PlatformNotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    internal static string ResolveHostingMode(string? explicitOverride, string? envValue)
+    {
+        var candidate = NormalizeOptional(explicitOverride) ?? NormalizeOptional(envValue);
+        if (candidate is null)
+        {
+            return ControlPlaneSchema.HostingModeForeground;
+        }
+
+        return candidate.ToLowerInvariant() switch
+        {
+            ControlPlaneSchema.HostingModeService => ControlPlaneSchema.HostingModeService,
+            ControlPlaneSchema.HostingModeDetached => ControlPlaneSchema.HostingModeDetached,
+            _ => ControlPlaneSchema.HostingModeForeground,
+        };
+    }
+
+    private static string? NormalizeOptional(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private enum SessionOutcome
     {

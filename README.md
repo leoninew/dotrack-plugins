@@ -1,6 +1,6 @@
 # Dotrack Plugins
 
-基于 [Dotrack](https://github.com/leoninew/dotrack)（`v0.0.3` / `HostApiVersion 0.2`，双 LTS 目标 `net8.0` 与 `net10.0`）构建的官方多插件仓库，首批承载**命令行镜像（CLI Mirror）**插件（NuGet 包名 **`dotrack-plugin-mirror`**，当前版本 **`0.2.3`**，顶层命令 `dotrack mirror`，短别名 `dotrack m`）：在被控机通过唯一入口 `dotrack mirror up`（默认用户级后台常驻并签发 15 分钟 `dmj1_...` 口令；调试/容器场景使用 `-f|--foreground`）主动出站连接中继，控制机通过 `dotrack mirror join <dmj1_...>` 一步完成 Ed25519 设备配对与公钥钉扎，并以本地别名跨中继一控多管理多台主机，内置防中继 MITM 的端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）、策略白名单、大文件/目录分片断点续传、后台异步任务、跨平台 `dm` 快捷垫片与 UI-Ready 控制面。
+基于 [Dotrack](https://github.com/leoninew/dotrack)（`v0.0.3` / `HostApiVersion 0.2`，双 LTS 目标 `net8.0` 与 `net10.0`）构建的官方多插件仓库，首批承载**命令行镜像（CLI Mirror）**插件（NuGet 包名 **`dotrack-plugin-mirror`**，当前版本 **`0.2.3`**，顶层命令 `dotrack mirror`，短别名 `dotrack m`）：在被控机通过唯一入口 `dotrack mirror up`（默认前台运行并签发 15 分钟 `dmj1_...` 口令，支持 `i`/`s`/`q` 热键与 `--events-json`；后台常驻传 `-b|--background`，Linux 无 `systemd`/D-Bus 自动降级为脱离终端的 `detached` 进程）主动出站连接中继，控制机通过 `dotrack mirror join <dmj1_...>` 一步完成 Ed25519 设备配对与公钥钉扎，并以本地别名跨中继一控多管理多台主机，内置防中继 MITM 的端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）、策略白名单、大文件/目录分片断点续传、后台异步任务、跨平台 `dm` 快捷垫片与 UI-Ready 控制面。
 
 本仓库采用多插件平级扩展结构，后续可在 `plugins/` 下继续承接其他 Dotrack 官方插件。
 
@@ -74,11 +74,11 @@ dotrack plugin install dotrack-plugin-mirror
 ## 三步极简上手（`up` → `join` → `exec` / `cp`）
 
 ```bash
-# 第 1 步（被控机 A）：唯一启动入口，默认后台常驻并签发 15 分钟自包含 dmj1_... 接入令牌，立即返回释放终端
+# 第 1 步（被控机 A）：唯一启动入口，默认前台连接并签发 15 分钟自包含 dmj1_... 接入令牌（支持 i/s/q 热键与 --events-json）
 #   - 再次运行 `up` 会智能复用运行中的隧道并签发新令牌（适合新增第二台控制机）
 #   - 断开重连且无需新口令时加 --no-join-code
 #   - 查看/清空有效接入码：--list-codes / --clear-codes
-#   - 调试/容器/无用户级服务管理器场景加 -f|--foreground（支持 i/s/q 热键与 --events-json）
+#   - 后台常驻加 -b|--background（优先用户级系统服务；Linux 无 systemd/D-Bus 自动降级为 detached 进程）
 dotrack mirror up -r https://relay.example.com
 
 # 第 2 步（控制机 B）：唯一配对入口，粘贴令牌并指定本地别名，一步完成 Ed25519 配对、指纹钉扎、默认 E2EE 与 PING
@@ -95,11 +95,11 @@ dm @win hostname           # 等价于 dotrack mirror exec -t win -- hostname
 dm cp -R -z ./dist win:/workspace/dist
 ```
 
-> 一控多多机路由、用户级后台服务（启动器内部执行 `dotrack --profile <profile> mirror up --foreground --no-join-code --skip-probe`）、`status`/`disconnect`/`--events-json` 控制面、策略 JSON、本地垫片导出、生产三模式与退出码表请见 [docs/guides/mirror-usage.md](docs/guides/mirror-usage.md)。
+> 一控多多机路由、用户级后台服务（启动器内部执行 `dotrack --profile <profile> mirror up --no-join-code --skip-probe`，并注入 `DOTRACK_MIRROR_HOSTING_MODE=service`）、`status`/`disconnect`/`--events-json` 控制面、策略 JSON、本地垫片导出、生产三模式与退出码表请见 [docs/guides/mirror-usage.md](docs/guides/mirror-usage.md)。
 
 ## 命令概览（`dotrack mirror` / `dotrack m`）
 
-- **核心上线与配对**：`mirror up [-f|--foreground] [--no-join-code] [--list-codes] [--clear-codes] [--events-json]`、`mirror join <dmj1_...|-> [--as <alias>]`
+- **核心上线与配对**：`mirror up [-b|--background] [--no-join-code] [--list-codes] [--clear-codes] [--events-json]`、`mirror join <dmj1_...|-> [--as <alias>]`
 - **一控多多机管理**：`mirror hosts`（别名 `ls`，支持 `--tag`、`--probe`）、`mirror hosts rename <selector> <newAlias>`、`mirror hosts remove <selector>`（别名 `rm`）、`mirror use <alias|agentId>`
 - **用户级后台服务（免管理员/免 `sudo`）**：`mirror service <install|uninstall|start|stop|status|logs>`（Windows 计划任务 `schtasks` / Linux `systemd --user` / macOS `launchd`）
 - **短别名与快捷垫片**：顶层别名 `dotrack m`、`exec` 短别名 `x`（如 `dotrack m x -- hostname`）、`mirror shortcut <install|uninstall|status>`（生成 `dm` / `dm.cmd`）
@@ -157,4 +157,5 @@ bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle
 2. **绿色便携包底座（`20261220-dotrack-portable-bundle`，已实现）**：`Dotrack` 底座新增 `BundledDefault` 默认配置层与 `bundled-plugins/` 扁平只读自动发现（用户 NuGet 安装版优先覆盖、卸载自动回退）；`scripts/build-bundle.sh` 产出零 `.NET SDK` / 零 `libicu` 解压即用便携包；`install.{sh,ps1}` 同版本/已就绪插件自动跳过重复下载。
 3. **极简配对、一控多多机与控制面（`20261220-mirror-multihost-and-join-token`，已实现）**：`dmj1_...` 自包含接入令牌（含可选指纹 `f` 钉扎防 MITM）、`up` 智能复用与 `i`/`s`/`q` 热键、`join --as`、`hosts [--probe]/rename/remove`/`use`/`cp <alias>:` 跨中继自动路由、`runtime-state.json`、`--events-json`、`status`/`disconnect` 与 UI-Ready 控制面接口。
 4. **用户级后台服务与 `dm` 快捷垫片（`20261220-mirror-service-and-shortcuts`，已实现）**：免管理员/免 `sudo` 三平台用户级 `mirror service` 托管、短别名 `m`/`x` 与跨平台 `dm`/`dm.cmd` 快捷垫片。
-5. **兼容层全量清理与极简收口（`20261220-mirror-compat-cleanup`，已实现）**：移除全部历史过渡命令、旧引导脚本与双轨鉴权/配对路径，统一收口为被控机 `mirror up`（默认后台常驻出码、`-f|--foreground`、`--no-join-code`、`--list-codes`/`--clear-codes`）+ 控制机 `mirror join <dmj1_...>` + 纯 Ed25519 设备鉴权（默认 E2EE）。
+5. **兼容层全量清理与极简收口（`20261220-mirror-compat-cleanup`，已实现）**：移除全部历史过渡命令、旧引导脚本与双轨鉴权/配对路径，统一收口为被控机 `mirror up` + 控制机 `mirror join <dmj1_...>` + 纯 Ed25519 设备鉴权（默认 E2EE）。
+6. **`mirror up` 默认前台、`--background` 降级与防 PID 复用（`20261221-mirror-up-foreground-default`，已实现）**：将 `mirror up` 切换为默认前台（移除 `-f|--foreground`，新增 `-b|--background`），Linux 无 `systemd`/D-Bus 自动降级为脱离终端的 `detached` 后台进程；`runtime-state.json` 增加 `processStartTimeUtc` / `instanceNonce` / `hostingMode` 防止 PID 复用误判。

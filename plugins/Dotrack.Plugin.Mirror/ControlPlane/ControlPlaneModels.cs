@@ -11,6 +11,21 @@ public static class ControlPlaneSchema
     /// <summary>Maximum age in seconds of <c>runtime-state.json.updatedAt</c> considered live.</summary>
     public const int LiveHeartbeatMaxAgeSeconds = 60;
 
+    /// <summary>Maximum allowed absolute difference in seconds between recorded and live process start times.</summary>
+    public const int ProcessStartTimeToleranceSeconds = 2;
+
+    /// <summary>Environment variable indicating how the current agent process is hosted.</summary>
+    public const string HostingModeEnvVar = "DOTRACK_MIRROR_HOSTING_MODE";
+
+    /// <summary>Hosting mode for foreground interactive or direct CLI execution.</summary>
+    public const string HostingModeForeground = "foreground";
+
+    /// <summary>Hosting mode for OS user-level background service management.</summary>
+    public const string HostingModeService = "service";
+
+    /// <summary>Hosting mode for detached terminal-independent background fallback execution.</summary>
+    public const string HostingModeDetached = "detached";
+
     /// <summary>Action identifier to abort a single active stream by <c>streamId</c>.</summary>
     public const string ActionDisconnectSession = "disconnect_session";
 
@@ -59,6 +74,15 @@ public sealed record AgentRuntimeState
 
     /// <summary>Operating system process identifier of the running agent.</summary>
     public int Pid { get; init; }
+
+    /// <summary>ISO-8601 UTC start timestamp of the operating system process, used to guard against PID reuse.</summary>
+    public string? ProcessStartTimeUtc { get; init; }
+
+    /// <summary>Random per-process instance nonce (16 bytes lowercase hex) distinguishing restarts that share a PID.</summary>
+    public string? InstanceNonce { get; init; }
+
+    /// <summary>Hosting mode of the running agent (<c>foreground</c>, <c>service</c>, or <c>detached</c>).</summary>
+    public string? HostingMode { get; init; }
 
     /// <summary>Agent identifier registered with the relay.</summary>
     public string AgentId { get; init; } = string.Empty;

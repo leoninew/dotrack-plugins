@@ -215,10 +215,10 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
             apiToken: apiToken,
             autoRegister: true);
 
-        // Start real A-side `dotrack mirror up --foreground` subprocess (unified Ed25519 identity + dmj1_ join token)
+        // Start real A-side `dotrack mirror up` subprocess (default foreground, unified Ed25519 identity + dmj1_ join token)
         await using var agentProc = fixture.StartDotrackBackground(
             agentHome,
-            ["mirror", "up", "--foreground", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+            ["mirror", "up", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
 
         var tokenLine = await agentProc.WaitForStderrMatchAsync(
             static line => line.Contains("dmj1_", StringComparison.Ordinal),
@@ -396,7 +396,7 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
             await using var agentProc = fixture.StartDotrackBackground(
                 agentHome,
                 [
-                    "mirror", "up", "--foreground", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir,
+                    "mirror", "up", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir,
                     "--allow-cleartext-fallback",
                 ]);
 
@@ -413,7 +413,7 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
             // 1. Impersonating an already-registered agentId with a different Ed25519 device key must fail fast with 255 & auth_failed
             var badAgent = await fixture.RunDotrackAsync(
                 callerHome,
-                ["mirror", "up", "--foreground", "--no-join-code", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
+                ["mirror", "up", "--no-join-code", "--relay", relay.BaseUrl, "--agent-id", agentId, "--workdir", workDir, "--allow-cleartext-fallback"]);
             Assert.Equal(MirrorProtocolConstants.ExitCodeTransportError, badAgent.ExitCode);
             Assert.Contains("auth_failed", badAgent.Stderr, StringComparison.Ordinal);
 

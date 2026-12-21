@@ -285,7 +285,6 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         {
             Relay = "http://127.0.0.1:18080",
             AgentId = "hotkey-box",
-            Foreground = true,
             SkipProbe = true,
             AllowCleartextFallback = true,
         };
@@ -319,7 +318,6 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         {
             Relay = "http://127.0.0.1:18080",
             AgentId = "eof-box",
-            Foreground = true,
             SkipProbe = true,
             AllowCleartextFallback = true,
         };
@@ -666,10 +664,19 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         var startedFrame = await WaitForFrameAsync(relaySide, f => f.Type == MirrorFrameType.ExecStarted && f.StreamId == 10, TimeSpan.FromSeconds(15));
         Assert.NotNull(startedFrame);
 
-        // 1. Verify runtime-state.json contains active session and ZERO secrets
+        // 1. Verify runtime-state.json contains active session, PID-reuse metadata, and ZERO secrets
         var runtimeRawJson = File.ReadAllText(AgentRuntimeStateStore.GetRuntimeStatePath(dataDir));
         Assert.DoesNotContain(agentKey.SeedBase64Url, runtimeRawJson, StringComparison.Ordinal);
         Assert.DoesNotContain(deviceToken, runtimeRawJson, StringComparison.Ordinal);
+        using (var rtDoc = JsonDocument.Parse(runtimeRawJson))
+        {
+            Assert.Equal(1, rtDoc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.False(string.IsNullOrWhiteSpace(rtDoc.RootElement.GetProperty("processStartTimeUtc").GetString()));
+            var nonce = rtDoc.RootElement.GetProperty("instanceNonce").GetString();
+            Assert.NotNull(nonce);
+            Assert.Matches("^[0-9a-f]{32}$", nonce);
+            Assert.Equal(ControlPlaneSchema.HostingModeForeground, rtDoc.RootElement.GetProperty("hostingMode").GetString());
+        }
 
         // 2. Verify dotrack mirror status --output json
         var statusCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
@@ -681,6 +688,7 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
             var agentEl = statusDoc.RootElement.GetProperty("agent");
             Assert.True(agentEl.GetProperty("isAlive").GetBoolean());
             Assert.Equal("connected", agentEl.GetProperty("state").GetString());
+            Assert.Equal(ControlPlaneSchema.HostingModeForeground, agentEl.GetProperty("hostingMode").GetString());
             Assert.Equal(3, agentEl.GetProperty("generation").GetInt64());
             var sessions = agentEl.GetProperty("activeSessions").EnumerateArray().ToArray();
             Assert.Contains(sessions, s => s.GetProperty("streamId").GetUInt32() == 10 && s.GetProperty("clientDeviceId").GetString() == clientDeviceId);
