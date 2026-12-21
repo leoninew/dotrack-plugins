@@ -18,6 +18,10 @@ PACKAGES_DIR=""
 DEFAULT_RELAY="https://relay.example.com"
 OUTPUT_DIR="${REPO_ROOT}/artifacts/bundle-dist"
 SKIP_TESTS="false"
+HOST_TFM="net10.0"
+KEEP_ALL_TFMS="false"
+KEEP_PDB="false"
+TRIM_DEPS="true"
 RIDS=()
 
 DEFAULT_RIDS=(
@@ -50,6 +54,9 @@ Options:
                             (default: https://relay.example.com; pass "" to skip writing defaults/config.json)
   --output <dir>            Output directory for bundle archives and checksums.txt (default: ./artifacts/bundle-dist)
   --skip-tests              Skip running plugin unit tests before packing
+  --keep-all-tfms           Keep all TFMs under bundled-plugins/<id>/dotrack/ (default: keep net10.0 only)
+  --keep-pdb                Keep *.pdb symbol files inside bundled plugins (default: strip *.pdb)
+  --no-trim-deps            Disable ILLink partial trimming of BouncyCastle.Cryptography.dll
   -h, --help                Show this help message
 EOF
 }
@@ -117,6 +124,18 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-tests)
       SKIP_TESTS="true"
+      shift
+      ;;
+    --keep-all-tfms)
+      KEEP_ALL_TFMS="true"
+      shift
+      ;;
+    --keep-pdb)
+      KEEP_PDB="true"
+      shift
+      ;;
+    --no-trim-deps)
+      TRIM_DEPS="false"
       shift
       ;;
     -h|--help)
@@ -510,9 +529,16 @@ else
   bash "${REPO_ROOT}/scripts/pack-plugins.sh" "${PACK_ARGS[@]}"
 fi
 
-# 2. Unpack .nupkg payload (dotrack-plugin.json + full dotrack/ directory) without NuGet metadata.
-echo "==> Step 2/4: Extracting bundled plugin payload(s)..."
-for pkg_id in "${SELECTED_PKG_IDS[@]}"; do
+# 2. Unpack .nupkg payload (dotrack-plugin.json + dotrack/) and apply Tier A slimming.
+echo "==> Step 2/4: Extracting and slimming bundled plugin payload(s)..."
+SLIM_PY="$(find_python)"
+if [[ -z "${SLIM_PY}" ]]; then
+  echo "Error: python3 or python is required to slim bundled plugin payload(s) and recompute filesHash." >&2
+  exit 1
+fi
+for i in "${!SELECTED_PKG_IDS[@]}"; do
+  pkg_id="${SELECTED_PKG_IDS[$i]}"
+  proj_path="${SELECTED_PROJS[$i]}"
   nupkg_path="${PKG_OUT_DIR}/${pkg_id}.${VERSION}.nupkg"
   if [[ ! -f "${nupkg_path}" ]]; then
     # Fallback case-insensitive lookup.
@@ -547,7 +573,24 @@ for pkg_id in "${SELECTED_PKG_IDS[@]}"; do
   mkdir -p "${dest_dir}"
   cp "${raw_dir}/dotrack-plugin.json" "${dest_dir}/dotrack-plugin.json"
   cp -R "${raw_dir}/dotrack" "${dest_dir}/dotrack"
-  echo "  -> staged bundled-plugins/${pkg_id}/ (dotrack-plugin.json + complete dotrack/)"
+
+  SLIM_ARGS=(
+    "$(to_native_path "${dest_dir}")"
+    "--target-tfm" "${HOST_TFM}"
+    "--plugin-csproj" "$(to_native_path "${proj_path}")"
+  )
+  if [[ "${KEEP_ALL_TFMS}" == "true" ]]; then
+    SLIM_ARGS+=("--keep-all-tfms")
+  fi
+  if [[ "${KEEP_PDB}" == "true" ]]; then
+    SLIM_ARGS+=("--keep-pdb")
+  fi
+  if [[ "${TRIM_DEPS}" != "true" ]]; then
+    SLIM_ARGS+=("--no-trim-deps")
+  fi
+
+  "${SLIM_PY}" "$(to_native_path "${SCRIPT_DIR}/slim-bundled-plugin.py")" "${SLIM_ARGS[@]}"
+  echo "  -> staged bundled-plugins/${pkg_id}/"
 done
 
 # 3. Publish self-contained single-file Dotrack host binaries (or reuse prebuilt --host-dist).

@@ -8,10 +8,10 @@
 
 #### 渠道 A：绿色便携包（开箱即用，推荐快速落地）
 
-通过 `scripts/build-bundle.sh` 构建的便携包（`.zip` / `.tar.gz`）内置自包含单文件 `dotrack`（Linux 构建开启 `-p:InvariantGlobalization=true`，无 `.NET SDK`、无 `libicu` 也可直接运行）、`defaults/config.json`（只读 `BundledDefault` 默认配置层，默认中继 `https://relay.example.com`）与 `bundled-plugins/dotrack-plugin-mirror/`（扁平单版本只读 `[bundled]` 插件，永不写入 `<DataDir>/plugins.json`）。
+通过 `scripts/build-bundle.sh` 构建的便携包（`.zip` / `.tar.gz`）内置自包含单文件 `dotrack`（Linux 构建开启 `-p:InvariantGlobalization=true`，无 `.NET SDK`、无 `libicu` 也可直接运行）、`defaults/config.json`（只读 `BundledDefault` 默认配置层，默认中继 `https://relay.example.com`）与 `bundled-plugins/dotrack-plugin-mirror/`（扁平单版本只读 `[bundled]` 插件，永不写入 `<DataDir>/plugins.json`）。便携包组装阶段默认通过 `scripts/slim-bundled-plugin.py` 保留单 TFM `net10.0`、去除 `*.pdb`、使用 ILLink 定向裁剪 `BouncyCastle.Cryptography.dll`（`~60.5 KiB`）并重算 `checksum.filesHash`（可用 `--keep-all-tfms` / `--keep-pdb` / `--no-trim-deps` 回退）；NuGet `.nupkg` 仍维持双 TFM 与未裁剪官方依赖。
 
 ```bash
-# 从源码打包便携包（支持 --plugin 可重复、--bundle-name、--default-relay、--rid、--output）
+# 从源码打包便携包（支持 --plugin 可重复、--bundle-name、--default-relay、--rid、--output；调试可选 --keep-all-tfms / --keep-pdb / --no-trim-deps）
 bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle-dist
 
 # 校验并解压后直接运行（无需运行 plugin install）
@@ -848,7 +848,7 @@ dotnet test Dotrack.Plugins.sln -c Release --no-build
 ```bash
 bash scripts/pack-plugins.sh --output ./artifacts/packages
 
-# 打包包含自包含 dotrack + defaults/config.json + bundled-plugins/ 的绿色便携包
+# 打包包含自包含 dotrack + defaults/config.json + bundled-plugins/（默认档位 A 瘦身）的绿色便携包
 bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle-dist
 ```
 

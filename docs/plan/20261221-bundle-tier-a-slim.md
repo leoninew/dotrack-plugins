@@ -1,6 +1,6 @@
 # Plan / 计划：20261221-bundle-tier-a-slim
 
-最后修改时间: 2026-12-21 17:02:00
+最后修改时间: 2026-12-21 17:14:00
 
 ## Review status / 审查状态
 
@@ -52,4 +52,4 @@ Accepted
   - `bash scripts/build-bundle.sh --plugin dotrack-plugin-mirror --rid win-x64,linux-x64 --skip-tests --output ./artifacts/verify-tier-a`（核对体积与 `checksums.txt`，验证后清理）
   - 裁剪版 `BouncyCastle.Cryptography.dll` 覆盖运行全量 `Dotrack.Plugin.Mirror.Tests (net10.0)`（142/142）
   - `win-x64` 本机与 Debian 12 容器（`teleport-agent-shell`）冒烟实测（`--version`/`plugin list`/`doctor`/`mirror device init`）
-- **当前状态**：`Accepted`，准备立即派发实施。
+- **当前状态**：`Accepted`，验收报告见 [docs/verification/20261221-bundle-tier-a-slim.md](../verification/20261221-bundle-tier-a-slim.md)。

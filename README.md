@@ -26,7 +26,8 @@ dotrack-plugins/
 │   └── Dotrack.Plugin.Mirror.E2E.Tests/    # Go 中继 + Dotrack.Host 真实跨进程 E2E 测试（含一控二双中继）
 ├── scripts/
 │   ├── agent.py                            # Agent 无关多端资产派生与分发校验引擎（配合根 agent.json）
-│   ├── build-bundle.sh                     # 通用绿色便携包打包脚本（单插件自动读取目标 .csproj <VersionPrefix>）
+│   ├── build-bundle.sh                     # 通用绿色便携包打包脚本（默认启用档位 A 瘦身；单插件自动读取目标 .csproj <VersionPrefix>）
+│   ├── slim-bundled-plugin.py              # 便携包内置插件瘦身器（单 TFM net10.0 + 去 .pdb + ILLink 定向裁剪 BouncyCastle + 重算 filesHash）
 │   ├── build-relay.sh                      # 5 平台中继二进制构建与 checksums.txt 生成
 │   └── pack-plugins.sh                     # 多插件双目标构建、测试与 .nupkg 打包（支持 --plugin 过滤）
 ├── agent.json                              # Agent 无关资产清单（单一事实源，供 scripts/agent.py 派生与校验）
@@ -44,12 +45,12 @@ dotrack-plugins/
 基于 `scripts/build-bundle.sh` 构建的平台发行包（`.zip` / `.tar.gz`）内置：
 - 自包含单文件 `dotrack`（Linux 构建开启 `-p:InvariantGlobalization=true`，无 `.NET SDK`、无 `libicu` 也可直接运行）；
 - `defaults/config.json`（只读 `BundledDefault` 默认配置层，优先级高于内置默认值、低于用户 `config.json`/Profile/环境变量/CLI）；
-- `bundled-plugins/dotrack-plugin-mirror/`（扁平只读 `[bundled]` 插件，不写入 `<DataDir>/plugins.json`）。
+- `bundled-plugins/dotrack-plugin-mirror/`（扁平只读 `[bundled]` 插件，不写入 `<DataDir>/plugins.json`；便携包默认经 `scripts/slim-bundled-plugin.py` 保留单 TFM `net10.0`、去除 `*.pdb`、ILLink 定向裁剪 `BouncyCastle.Cryptography.dll` 并重算 `checksum.filesHash`，标准包约 `~32.8 MiB`；NuGet `.nupkg` 仍维持双 TFM 与未裁剪官方依赖）。
 
 解压后即可直接运行 `dotrack mirror up` / `dotrack m`；后续若通过 `dotrack plugin install dotrack-plugin-mirror` 安装 NuGet 新版，用户版自动优先覆盖内置版，卸载后自动回退为内置版（仅内置时 `plugin uninstall` 会保护只读目录并拒绝删除）。
 
 ```bash
-# 从源码构建绿色便携包（默认 6 平台，支持 --rid / --plugin / --default-relay / --bundle-name；单插件自动读取 .csproj <VersionPrefix>）
+# 从源码构建绿色便携包（默认 6 平台，默认启用档位 A 瘦身；调试可用 --keep-all-tfms / --keep-pdb / --no-trim-deps）
 bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle-dist
 
 # 校验并解压 Linux 便携包后直接可用（无需运行 plugin install）
@@ -160,3 +161,4 @@ bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle
 5. **兼容层全量清理与极简收口（`20261220-mirror-compat-cleanup`，已实现）**：移除全部历史过渡命令、旧引导脚本与双轨鉴权/配对路径，统一收口为被控机 `mirror up` + 控制机 `mirror join <dmj1_...>` + 纯 Ed25519 设备鉴权（默认 E2EE）。
 6. **`mirror up` 默认前台、`--background` 降级与防 PID 复用（`20261221-mirror-up-foreground-default`，已实现）**：将 `mirror up` 切换为默认前台（移除 `-f|--foreground`，新增 `-b|--background`），Linux 无 `systemd`/D-Bus 自动降级为脱离终端的 `detached` 后台进程；`runtime-state.json` 增加 `processStartTimeUtc` / `instanceNonce` / `hostingMode` 防止 PID 复用误判。
 7. **控制端 / 被控端对等解除绑定（`20261221-mirror-symmetric-unbind`，已实现）**：新增 `GRANT_SELF_REVOKE (8)` / `GRANT_SELF_REVOKE_RESULT (9)` 控制帧与 `POST /v1/auth/revoke` 无状态盲透传端点；控制端执行 `hosts remove` / `disconnect --host` 在线时经 Ed25519 签名同步撤销远端 `grantId` 并即时中止在途流，远端离线/不可达/旧中继 `404` 时直接清理本地并返回 `0`（附简明提示）。
+8. **标准便携包档位 A 瘦身（`20261221-bundle-tier-a-slim`，已实现）**：零改动 `Dotrack` 宿主、保持 NuGet `.nupkg` 双 TFM 与原版官方依赖；`scripts/build-bundle.sh` 接入 `scripts/slim-bundled-plugin.py` 默认保留单 TFM `net10.0`、移除 `*.pdb`、ILLink 定向裁剪 `BouncyCastle.Cryptography.dll`（`~60.5 KiB`）并重算 `checksum.filesHash`（提供 `--keep-all-tfms` / `--keep-pdb` / `--no-trim-deps` 调试开关）。

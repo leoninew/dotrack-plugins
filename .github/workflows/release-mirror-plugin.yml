@@ -325,8 +325,26 @@ jobs:
           tar -xzf "./artifacts/bundle-linux-x64/${BUNDLE_DIR}.tar.gz" -C "${TMP_SMOKE}"
 
           BIN="${TMP_SMOKE}/${BUNDLE_DIR}/dotrack"
+          PLUGIN_DIR="${TMP_SMOKE}/${BUNDLE_DIR}/bundled-plugins/dotrack-plugin-mirror"
           HOME_DIR="${TMP_SMOKE}/home"
           mkdir -p "${HOME_DIR}"
+
+          # Tier A slimming assertions: single net10.0 TFM, no *.pdb, trimmed BouncyCastle (< 150 KiB).
+          test -d "${PLUGIN_DIR}/dotrack/net10.0"
+          test ! -d "${PLUGIN_DIR}/dotrack/net8.0"
+          if find "${PLUGIN_DIR}" -name '*.pdb' | grep -q .; then
+            echo "Error: unexpected *.pdb file(s) found inside bundled plugin." >&2
+            find "${PLUGIN_DIR}" -name '*.pdb' >&2
+            exit 1
+          fi
+          BC_DLL="${PLUGIN_DIR}/dotrack/net10.0/BouncyCastle.Cryptography.dll"
+          test -f "${BC_DLL}"
+          BC_SIZE="$(wc -c < "${BC_DLL}" | tr -d '[:space:]')"
+          echo "BouncyCastle.Cryptography.dll size: ${BC_SIZE} bytes"
+          if [[ "${BC_SIZE}" -le 0 || "${BC_SIZE}" -ge 153600 ]]; then
+            echo "Error: expected trimmed BouncyCastle.Cryptography.dll between 1 and 153599 bytes, got ${BC_SIZE}." >&2
+            exit 1
+          fi
 
           DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" --version
           PLUGIN_LIST="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" plugin list)"
@@ -338,6 +356,11 @@ jobs:
           DOCTOR_JSON="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" doctor --skip-network --output json)"
           echo "${DOCTOR_JSON}"
           grep -q '"healthy": true' <<< "${DOCTOR_JSON}"
+
+          DEVICE_INIT_JSON="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" mirror device init --allow-cleartext-fallback --output json)"
+          echo "${DEVICE_INIT_JSON}"
+          grep -q '"fingerprint"' <<< "${DEVICE_INIT_JSON}"
+          grep -q '"publicKey"' <<< "${DEVICE_INIT_JSON}"
 
       - name: Upload portable bundle archive (${{ matrix.rid }})
         uses: actions/upload-artifact@v4
