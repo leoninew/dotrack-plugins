@@ -1,0 +1,13 @@
+{
+  "name": "dotrack-plugins-local",
+  "description": "Local Agent skills for Dotrack CLI plugins (including dotrack-plugin-mirror).",
+  "owner": {
+    "name": "Dotrack Plugins contributors"
+  },
+  "plugins": [
+    {
+      "name": "dotrack-mirror",
+      "source": "./agent-plugins/dotrack-mirror"
+    }
+  ]
+}

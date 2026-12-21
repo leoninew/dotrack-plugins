@@ -47,3 +47,8 @@ relay-agents.json
 *.swp
 .DS_Store
 Thumbs.db
+
+# Python cache (scripts/agent.py & pytest)
+__pycache__/
+.pytest_cache/
+*.py[cod]

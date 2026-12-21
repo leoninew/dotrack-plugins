@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "marketplace": {
+    "name": "dotrack-plugins-local",
+    "displayName": "Dotrack Plugins",
+    "description": "Local Agent skills for Dotrack CLI plugins (including dotrack-plugin-mirror).",
+    "owner": "Dotrack Plugins contributors"
+  },
+  "plugins": [
+    {
+      "name": "dotrack-mirror",
+      "path": "./agent-plugins/dotrack-mirror",
+      "version": "0.2.3",
+      "description": "基于 dotrack-plugin-mirror 与 Go 中继实现跨网段发起控制（控制机）与被控端上线运维（被控机）的完整操作指南。",
+      "author": {
+        "name": "Dotrack Plugins contributors",
+        "url": "https://github.com/leoninew/dotrack-plugins"
+      },
+      "repository": "https://github.com/leoninew/dotrack-plugins",
+      "license": "MIT",
+      "keywords": [
+        "dotrack",
+        "mirror",
+        "relay",
+        "remote-exec",
+        "file-transfer",
+        "e2ee"
+      ],
+      "category": "Developer Tools",
+      "codexInterface": {
+        "displayName": "Dotrack Mirror",
+        "shortDescription": "跨网段发起控制与被控端上线运维"
+      }
+    }
+  ],
+  "skills": [],
+  "mcpServers": {}
+}
