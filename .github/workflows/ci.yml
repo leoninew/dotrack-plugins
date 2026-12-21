@@ -93,7 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           HOST_VER="$(sed -n 's/.*<PackageVersion Include="Dotrack\.Sdk" Version="\([^"]*\)".*/\1/p' Directory.Packages.props | head -n 1 | tr -d '\r\n ')"
-          HOST_VER="${HOST_VER:-0.0.2}"
+          HOST_VER="${HOST_VER:-0.0.3}"
           mkdir -p ./artifacts/dotrack-feed
           if [[ -n "${DOTRACK_SDK_FEED}" && -d "${DOTRACK_SDK_FEED}" ]]; then
             cp -f "${DOTRACK_SDK_FEED}"/Dotrack.Host.*.nupkg ./artifacts/dotrack-feed/ 2>/dev/null || true

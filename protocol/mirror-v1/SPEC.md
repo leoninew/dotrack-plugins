@@ -1,6 +1,6 @@
 # Mirror Protocol v1 Specification (`mirror-v1`)
 
-最后修改时间: 2026-12-20 16:35:00
+最后修改时间: 2026-12-21 15:52:00
 
 本规范是 `dotrack-plugins` 中 Go 中继（`relays/dotrack-plugin-mirror-relay`）与 .NET 插件（`plugins/Dotrack.Plugin.Mirror`，NuGet 包 `dotrack-plugin-mirror`）共同遵守的**跨语言权威线协议契约**。所有常量、帧头编码、载荷结构与边界样本同步固化在 [fixtures/frames.json](fixtures/frames.json)，双方测试套件必须同时读取同一夹具完成双向编解码核验。
 
@@ -151,7 +151,6 @@
 {
   "agentId": "build-linux-01",
   "requestId": "req_01",
-  "callerToken": "tok_example_caller",
   "clientDeviceId": "dev-9f8e7d6c5b4a3210",
   "deviceAuthToken": "mdt_example_bound_token",
   "argv": ["git", "status", "--short"],
@@ -165,7 +164,8 @@
 }
 ```
 
-- `callerToken`（可选，阶段 1 兼容）与 `clientDeviceId` / `deviceAuthToken`（可选，阶段 2 零信任设备鉴权）：中继**严禁**校验、记录日志或落盘 `callerToken` 与 `deviceAuthToken`，仅透传给目标 Agent A 本地验证。
+- `clientDeviceId` / `deviceAuthToken`（阶段 2 零信任设备鉴权）：中继**严禁**校验、记录日志或落盘 `deviceAuthToken`，仅透传给目标 Agent A 本地验证。
+- `callerToken`（**历史预留/已废弃，现行客户端不发送**）：阶段 1 兼容字段仅出于跨版本线格式兼容保留在 Go/.NET JSON 结构体与 `fixtures/frames.json` 历史样本中；现行 `dotrack-plugin-mirror` 已移除 `callerToken` 鉴权路径，中继仍**严禁**校验、记录日志或落盘该字段。
 - `argv`：必填非空字符串数组。`shell == false` 时 `argv[0]` 直接作为可执行文件、`argv[1..]` 作为参数列表（不经 shell 解释）；`shell == true` 时在 Windows 上通过 `cmd.exe /c`、在 Unix 上通过 `/bin/sh -c` 执行（当 `argv.length == 1` 时原样传入 `argv[0]`；当 `argv.length > 1` 时 Unix 传 `/bin/sh -c 'exec "$@"' _ <argv...>`，Windows 以标准空格安全拼接参数调用 `cmd.exe /c`）。
 - `cwd`（可选）、`env`（可选追加环境变量映射）、`timeoutSec`（`<= 0` 表示使用 Agent 默认最大超时）。
 - `hasStdin`：若为 `false`，Agent 启动子进程后立即关闭其标准输入，避免等待 stdin 挂起。
@@ -234,7 +234,7 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
 - **`agentId` 正则**：`^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`（2–64 字符，字母/数字开头，允许 `.`、`_`、`-`）。
 - **`clientDeviceId` 正则**：`^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$`（4–64 字符，默认生成 `dev-<16位小写hex>`）。
 - **标准错误码**：
-  - 阶段 1 基础码：`auth_failed`、`caller_auth_failed`、`agent_offline`、`invalid_agent_id`、`invalid_request`、`max_streams_reached`、`exec_start_failed`、`stream_overflow`、`tunnel_disconnected`、`unauthorized`、`internal_error`
+  - 阶段 1 基础码：`auth_failed`、`caller_auth_failed`（历史预留/已废弃，现行客户端统一使用 Ed25519 设备鉴权）、`agent_offline`、`invalid_agent_id`、`invalid_request`、`max_streams_reached`、`exec_start_failed`、`stream_overflow`、`tunnel_disconnected`、`unauthorized`、`internal_error`
   - 阶段 2 设备鉴权码：`device_not_trusted`、`device_revoked`、`invalid_device_auth`、`invalid_device_signature`、`challenge_expired`、`device_token_expired`、`pairing_expired`、`pairing_rejected`、`pairing_rate_limited`
   - 阶段 3 策略/加密/任务码：`policy_denied`、`e2ee_required`、`e2ee_handshake_failed`、`job_not_found`
   - 一次性接入码扩展：`join_code_invalid`
@@ -295,7 +295,7 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
 
 ### 7.2 控制帧载荷（`type = 10..17`, `streamId = 0`, `flags = FlagFin`）
 
-- `PAIR_REQUEST`（10）：`{ requestId, agentId, deviceLabel, confirmCode, expiresAt, clientDeviceId, clientKeyAlgorithm, clientPublicKey, clientFingerprint, clientProof, clientProofIssuedAt }`
+- `PAIR_REQUEST`（10）：`{ requestId, agentId, deviceLabel, confirmCode, expiresAt, clientDeviceId, clientKeyAlgorithm, clientPublicKey, clientFingerprint, clientProof, clientProofIssuedAt, joinProof? }`（其中 `confirmCode` 为历史预留/已废弃兼容字段，Go 中继仍会生成并保留在夹具中以维持线格式兼容，现行 `.NET` 客户端与 Agent 已移除 6 位确认码人工审批流程，统一使用 `joinProof` 校验，见第 11 节）
 - `PAIR_DECISION`（11）：`{ requestId, approved, grantId?, clientDeviceId?, agentDeviceId?, agentPublicKey?, agentFingerprint?, reason? }`
 - `GRANT_REVOKED`（12）：`{ grantId, clientDeviceId? }`
 - `GRANT_REVOKED_ACK`（13）：`{ grantId, closedStreams }`
@@ -306,8 +306,8 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
 
 ### 7.3 中继配对与设备鉴权 HTTP 端点
 
-- `POST /v1/pairings`：请求 `{ agentId, deviceLabel, clientDeviceId, clientKeyAlgorithm, clientPublicKey, clientProof, clientProofIssuedAt }`；中继执行 IP/单节点/全局限流（默认单 IP `10/min`、单节点待审 `5`、全局 `256`；超限返回 `429` + `Retry-After: 30`），生成 `pair_<32hex>`、6 位数字 `confirmCode` 与 32 字节 base64url `claimSecret`（默认 TTL `120s`，上限 `180s`），经隧道发送 `PAIR_REQUEST`，返回 `200 OK` `{ requestId, agentId, confirmCode, claimSecret, status: "pending", expiresAt }`。
-- `GET /v1/pairings/{requestId}`：须带请求头 `X-Mirror-Claim-Secret: <claimSecret>`（常量时间校验，缺失/错误或已过期返回 `404` `pairing_expired`）；返回 `200 OK` `{ requestId, agentId, confirmCode, status: "pending|approved|rejected|expired|offline", grantId?, expiresAt }`。
+- `POST /v1/pairings`：请求 `{ agentId, deviceLabel, clientDeviceId, clientKeyAlgorithm, clientPublicKey, clientProof, clientProofIssuedAt, joinProof? }`；中继执行 IP/单节点/全局限流（默认单 IP `10/min`、单节点待审 `5`、全局 `256`；超限返回 `429` + `Retry-After: 30`），生成 `pair_<32hex>`、兼容字段 `confirmCode`（历史预留/已废弃，现行 `dotrack-plugin-mirror` 不再用于人工审批）与 32 字节 base64url `claimSecret`（默认 TTL `120s`，上限 `180s`），经隧道发送 `PAIR_REQUEST`，返回 `200 OK` `{ requestId, agentId, confirmCode, claimSecret, status: "pending", expiresAt }`。现行客户端（`dotrack mirror join <dmj1_...>`）始终携带 `joinProof`，缺失或无效将被现行 Agent 拒绝（`join_code_invalid`）。
+- `GET /v1/pairings/{requestId}`：须带请求头 `X-Mirror-Claim-Secret: <claimSecret>`（常量时间校验，缺失/错误或已过期返回 `404` `pairing_expired`）；返回 `200 OK` `{ requestId, agentId, confirmCode, status: "pending|approved|rejected|expired|offline", grantId?, expiresAt }`（`confirmCode` 同样仅作历史兼容字段保留）。
 - `POST /v1/auth/challenge`：请求 `{ agentId, clientDeviceId }`；中继限流并经隧道 RPC `DEVICE_AUTH_CHALLENGE` 透传至目标在线 Agent A；成功返回 `200 OK` `{ challengeId, nonce, agentId, expiresAt }`，未信任/已撤销返回 `403`（`device_not_trusted` / `device_revoked`），离线返回 `503`（`agent_offline`）。
 - `POST /v1/auth/exchange`：请求 `{ agentId, challengeId, clientDeviceId, signature }`；中继限流并经隧道 RPC `DEVICE_AUTH_EXCHANGE` 透传至 Agent A；成功返回 `200 OK` `{ status: "authorized", agentId, grantId, deviceToken, expiresAt }`（中继严禁记录或落盘 `deviceToken`），验签失败返回 `401`（`invalid_device_signature` / `challenge_expired`），撤销返回 `403`（`device_revoked`）。
 
@@ -343,7 +343,7 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
     "supportsDetach": true
   }
   ```
-- 中继将 `tags` 与 `capabilities` 保存于在线会话快照，并在 `GET /v1/agents`（支持可选查询参数 `?tag=<tag>` 筛选）及新增的 `GET /v1/agents/{agentId}`（Bearer 鉴权；在线返 `200 { "agent": ... }`，离线返 `404 agent_offline`）中原样返回。
+- 中继将 `tags` 与 `capabilities` 保存于在线会话快照，并在 `GET /v1/agents`（支持可选查询参数 `?tag=<tag>` 筛选）及新增的 `GET /v1/agents/{agentId}`（Bearer 或设备 Ed25519 签名鉴权，见第 6 节与第 10.2 节；在线返 `200 { "agent": ... }`，离线返 `404 agent_offline`）中原样返回。
 
 ### 9.2 可选端到端载荷加密（X25519 + HKDF-SHA256 + AES-256-GCM）
 
@@ -366,10 +366,10 @@ Agent 必须将子进程全部 `STDOUT_DATA` 与 `STDERR_DATA` 发送完毕后�
 
 - `EXEC_OPEN` 新增可选字段 `detach?: bool`；`EXEC_STARTED` 新增可选字段 `jobId?: string`（格式 `job_<16hex>`）。`detach == true` 时 Agent A 执行完整鉴权与策略校验后在后台拉起任务并持久化至 `<DataDir>/mirror/jobs/<jobId>/`（`0600`），立即返回 `EXEC_STARTED`（含 `jobId`）与 `EXEC_EXIT(exitCode: 0)`。
 - 控制帧 `JOB_CONTROL`（`18`, `streamId = 0`, `Control` 优先）：
-  `{ requestId, agentId, action ("list"|"status"|"logs"|"cancel"), jobId?, tailBytes?, callerToken?, clientDeviceId?, deviceAuthToken? }`
+  `{ requestId, agentId, action ("list"|"status"|"logs"|"cancel"), jobId?, tailBytes?, clientDeviceId?, deviceAuthToken?, callerToken? }`（`callerToken` 为历史预留/已废弃字段，现行客户端不发送）
 - 控制帧 `JOB_CONTROL_RESULT`（`19`, `streamId = 0`, `Control` 优先）：
   `{ requestId, ok, errorCode?, message?, jobs?, job?, stdout?, stderr?, truncated? }`
-- 中继端点 `POST /v1/jobs`：接收 `{ agentId, action, jobId?, tailBytes?, callerToken?, clientDeviceId?, deviceAuthToken? }`，校验 `agentId` 与 `action`、执行 IP 速率限制并经隧道 RPC `JOB_CONTROL`/`JOB_CONTROL_RESULT` 透传至目标在线 Agent A（严禁记录日志或落盘 `callerToken`/`deviceAuthToken`）；`ok == true` 返回 `200 OK`，错误按语义映射 `400`/`401`/`403`/`404 (job_not_found)`/`429`/`503 (agent_offline)`。
+- 中继端点 `POST /v1/jobs`：接收 `{ agentId, action, jobId?, tailBytes?, clientDeviceId?, deviceAuthToken?, callerToken? }`，校验 `agentId` 与 `action`、执行 IP 速率限制并经隧道 RPC `JOB_CONTROL`/`JOB_CONTROL_RESULT` 透传至目标在线 Agent A（`callerToken` 仅作历史线格式兼容，现行客户端不发送；中继严禁记录日志或落盘 `callerToken`/`deviceAuthToken`）；`ok == true` 返回 `200 OK`，错误按语义映射 `400`/`401`/`403`/`404 (job_not_found)`/`429`/`503 (agent_offline)`。
 
 ## 10. 阶段 4 统一双端 Ed25519 设备身份与防中继 MITM（`mirror-unified-identity`）
 
@@ -413,7 +413,7 @@ dotrack-mirror-v1:relay-api
 
 ### 10.3 配对公钥钉扎与 E2EE 握手防中继 MITM
 
-- **配对钉扎**：`PAIR_DECISION`（`approved=true`）与 `GET /v1/pairings/{requestId}` 返回 `agentDeviceId`、`agentPublicKey`、`agentFingerprint`（中继侧核对须与当前已认证隧道会话的 `deviceId`/`publicKey` 一致，防止伪造）；客户端 `dotrack mirror pair` 校验指纹匹配后将其持久化钉扎到 `<DataDir>/mirror/paired-targets.json`。
+- **配对钉扎**：`PAIR_DECISION`（`approved=true`）与 `GET /v1/pairings/{requestId}` 返回 `agentDeviceId`、`agentPublicKey`、`agentFingerprint`（中继侧核对须与当前已认证隧道会话的 `deviceId`/`publicKey` 一致，防止伪造）；客户端 `dotrack mirror join <dmj1_...>`（历史命令 `dotrack mirror pair` 已移除）校验指纹匹配后将其持久化钉扎到 `<DataDir>/mirror/paired-targets.json`。
 - **E2EE 防 MITM 签名**：`EXEC_STARTED.e2ee` 强制携带 `agentDeviceId`、`agentPublicKey` 与 `signature`（不再接受无签名的 E2EE 握手响应）：
   ```text
   dotrack-mirror-v1:e2ee-handshake
@@ -427,7 +427,7 @@ dotrack-mirror-v1:relay-api
 
 ## 11. 一次性接入码免审批配对（`mirror-join-code`）
 
-跨语言确定性 HMAC-SHA256 向量、规范化样本与 `PAIR_REQUEST` 载荷样本固化于 [fixtures/join_code.json](fixtures/join_code.json)。本扩展在完全保留现有 6 位确认码人工审批流程的前提下，新增被控机签发短时效、一次性接入码（`--join-code`）的免人工审批通道，且**中继全程看不到明文接入码**。
+跨语言确定性 HMAC-SHA256 向量、规范化样本与 `PAIR_REQUEST` 载荷样本固化于 [fixtures/join_code.json](fixtures/join_code.json)。本扩展通过被控机签发短时效、一次性接入码实现免人工审批配对，且**中继全程看不到明文接入码**。自 `20261220-mirror-compat-cleanup` 起，现行 `dotrack-plugin-mirror` 已移除早期 6 位确认码人工审批流程（`trust pending|approve|reject`），本机制与第 13 节 `dmj1_` 令牌组合成为唯一受支持的配对通道（Go 中继与夹具仍保留 `confirmCode` 线格式字段以保持跨版本兼容）。
 
 ### 11.1 接入码格式与策略
 
@@ -455,7 +455,7 @@ dotrack-mirror-v1:relay-api
   2. 当 `PAIR_REQUEST.joinProof` 非空时，以常量时间比对本地活跃接入码的期望 `HMAC-SHA256`：
      - **匹配**：扣减可用次数（归零立即删除）、直接批准并写入 `trusted-devices.json`，立即经控制队列回发 `PAIR_DECISION(approved=true, grantId, agentDeviceId, agentPublicKey, agentFingerprint)`（客户端完成公钥钉扎，全程 0 次人工审批）；
      - **不匹配 / 无有效码 / 已过期**：累计失败计数（达 5 次立即销毁该码），立即回发 `PAIR_DECISION(approved=false, reason="join_code_invalid")`，客户端以 `[mirror:join_code_invalid]`（退出码 `255`）快速失败。
-  3. 当 `PAIR_REQUEST.joinProof` 为空时，沿用原有 6 位确认码与 `dotrack mirror trust approve` 流程。
+  3. 当 `PAIR_REQUEST.joinProof` 为空时，现行 `.NET` Agent 直接回发 `PAIR_DECISION(approved=false, reason="join_code_invalid")`（早期 6 位确认码与 `dotrack mirror trust approve` 人工审批流程已废弃移除，不再受支持）。
 - **新增错误码**：`join_code_invalid`。
 
 ## 12. 原生单文件分片传输与断点续传（`mirror-file-transfer`）
@@ -492,7 +492,6 @@ dotrack-mirror-v1:relay-api
     "resumeOffset": 0,
     "resumePrefixSha256": "",
     "mtimeUnixMs": 1766040000000,
-    "callerToken": "",
     "clientDeviceId": "dev-9f8e7d6c5b4a3210",
     "deviceAuthToken": "mdt_sample_file_transfer_token",
     "e2ee": {
@@ -503,7 +502,7 @@ dotrack-mirror-v1:relay-api
   ```
   - `direction` 仅允许 `"upload"` 或 `"download"`；`remotePath` 必填非空；
   - `upload` 时 `fileSize >= 0`；`download` 时客户端若本地存在 `.part` 且开启 `resume`，填写 `resumeOffset > 0` 与 `resumePrefixSha256`（已有 `.part` 内容的 64 位小写 hex SHA-256）。
-  - 中继**严禁**校验、记录日志或落盘 `callerToken`、`deviceAuthToken` 或任何文件内容。
+  - 中继**严禁**校验、记录日志或落盘 `deviceAuthToken` 或任何文件内容；`callerToken` 仅作为历史预留/已废弃可选字段保留在 Go/.NET 结构体中，现行客户端不发送（中继同样严禁记录日志或落盘）。
 
 - **`FILE_READY`（`31`, `flags = FlagNone`, Agent → Relay → Caller）**：
   ```json

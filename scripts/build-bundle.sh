@@ -8,8 +8,10 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 PLUGINS=()
 BUNDLE_NAME=""
-VERSION="0.2.3"
-HOST_VERSION="0.0.3"
+VERSION=""
+VERSION_EXPLICIT="false"
+HOST_VERSION=""
+HOST_VERSION_EXPLICIT="false"
 DOTRACK_REPO=""
 HOST_DIST=""
 PACKAGES_DIR=""
@@ -34,8 +36,8 @@ Usage: bash scripts/build-bundle.sh [options]
 Options:
   --plugin <name>           Plugin project name or PackageId to bundle (repeatable; default: dotrack-plugin-mirror)
   --bundle-name <name>      Archive/folder name prefix (default: <packageId>-bundle for single plugin, dotrack-bundle for multiple)
-  --version <semver>        Plugin & bundle version without leading 'v' (default: 0.2.3)
-  --host-version <semver>   Dotrack host version without leading 'v' (default: 0.0.3)
+  --version <semver>        Plugin & bundle version without leading 'v' (default: single plugin .csproj <VersionPrefix>; required for multiple plugins)
+  --host-version <semver>   Dotrack host version without leading 'v' (default: Dotrack.Sdk version in Directory.Packages.props)
   --dotrack-repo <dir>      Path to local dotrack repository (default: ../dotrack; unused when --host-dist is set)
   --host-dist <dir>         Directory containing prebuilt dotrack-<host-version>-<rid>.{zip,tar.gz} host archives
                             (skips building Dotrack host from --dotrack-repo; verifies checksums.txt if present)
@@ -67,11 +69,13 @@ while [[ $# -gt 0 ]]; do
     --version)
       [[ $# -ge 2 ]] || { echo "Error: --version requires a value." >&2; exit 2; }
       VERSION="$2"
+      VERSION_EXPLICIT="true"
       shift 2
       ;;
     --host-version)
       [[ $# -ge 2 ]] || { echo "Error: --host-version requires a value." >&2; exit 2; }
       HOST_VERSION="$2"
+      HOST_VERSION_EXPLICIT="true"
       shift 2
       ;;
     --dotrack-repo)
@@ -127,15 +131,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-VERSION="${VERSION#v}"
-HOST_VERSION="${HOST_VERSION#v}"
-if [[ -z "${VERSION}" ]]; then
-  echo "Error: --version must not be empty." >&2
-  exit 2
+if [[ "${VERSION_EXPLICIT}" == "true" ]]; then
+  VERSION="${VERSION#v}"
+  if [[ -z "${VERSION}" ]]; then
+    echo "Error: --version must not be empty." >&2
+    exit 2
+  fi
 fi
-if [[ -z "${HOST_VERSION}" ]]; then
-  echo "Error: --host-version must not be empty." >&2
-  exit 2
+if [[ "${HOST_VERSION_EXPLICIT}" == "true" ]]; then
+  HOST_VERSION="${HOST_VERSION#v}"
+  if [[ -z "${HOST_VERSION}" ]]; then
+    echo "Error: --host-version must not be empty." >&2
+    exit 2
+  fi
 fi
 
 if [[ "${#PLUGINS[@]}" -eq 0 ]]; then
@@ -228,6 +236,16 @@ extract_package_id() {
   else
     basename "${csproj}" .csproj
   fi
+}
+
+extract_version_prefix() {
+  local csproj="$1"
+  sed -n 's/.*<VersionPrefix>\([^<]*\)<\/VersionPrefix>.*/\1/p' "${csproj}" | head -n 1 | tr -d '\r\n '
+}
+
+extract_dotrack_sdk_version() {
+  local props_file="$1"
+  sed -n 's/.*<PackageVersion Include="Dotrack\.Sdk" Version="\([^"]*\)".*/\1/p' "${props_file}" | head -n 1 | tr -d '\r\n '
 }
 
 hash_file() {
@@ -385,14 +403,17 @@ if [[ "${#ALL_PLUGIN_PROJECTS[@]}" -eq 0 ]]; then
 fi
 
 SELECTED_PKG_IDS=()
+SELECTED_PROJS=()
 for req_plugin in "${PLUGINS[@]}"; do
   req_lower="$(to_lower "${req_plugin}")"
   matched_pkg=""
+  matched_proj=""
   for proj in "${ALL_PLUGIN_PROJECTS[@]}"; do
     proj_name="$(basename "${proj}" .csproj)"
     pkg_id="$(extract_package_id "${proj}")"
     if [[ "${req_lower}" == "$(to_lower "${proj_name}")" || "${req_lower}" == "$(to_lower "${pkg_id}")" ]]; then
       matched_pkg="${pkg_id}"
+      matched_proj="${proj}"
       break
     fi
   done
@@ -409,8 +430,37 @@ for req_plugin in "${PLUGINS[@]}"; do
   done
   if [[ "${already}" == "false" ]]; then
     SELECTED_PKG_IDS+=("${matched_pkg}")
+    SELECTED_PROJS+=("${matched_proj}")
   fi
 done
+
+if [[ -z "${VERSION}" ]]; then
+  if [[ "${#SELECTED_PROJS[@]}" -eq 1 ]]; then
+    VERSION="$(extract_version_prefix "${SELECTED_PROJS[0]}")"
+    VERSION="${VERSION#v}"
+    if [[ -z "${VERSION}" ]]; then
+      echo "Error: <VersionPrefix> not found in '${SELECTED_PROJS[0]}'. Pass --version explicitly." >&2
+      exit 1
+    fi
+  else
+    echo "Error: --version is required when bundling multiple plugins (${SELECTED_PKG_IDS[*]})." >&2
+    exit 2
+  fi
+fi
+
+if [[ -z "${HOST_VERSION}" ]]; then
+  PROPS_FILE="${REPO_ROOT}/Directory.Packages.props"
+  if [[ ! -f "${PROPS_FILE}" ]]; then
+    echo "Error: '${PROPS_FILE}' not found. Pass --host-version explicitly." >&2
+    exit 1
+  fi
+  HOST_VERSION="$(extract_dotrack_sdk_version "${PROPS_FILE}")"
+  HOST_VERSION="${HOST_VERSION#v}"
+  if [[ -z "${HOST_VERSION}" ]]; then
+    echo "Error: Dotrack.Sdk <PackageVersion> not found in '${PROPS_FILE}'. Pass --host-version explicitly." >&2
+    exit 1
+  fi
+fi
 
 if [[ -z "${BUNDLE_NAME}" ]]; then
   if [[ "${#SELECTED_PKG_IDS[@]}" -eq 1 ]]; then

@@ -1,6 +1,6 @@
 # Dotrack Plugins
 
-基于 [Dotrack](https://github.com/leoninew/dotrack)（`v0.0.2` / `HostApiVersion 0.2`，双 LTS 目标 `net8.0` 与 `net10.0`）构建的官方多插件仓库，首批承载**命令行镜像（CLI Mirror）**插件（NuGet 包名 **`dotrack-plugin-mirror`**，顶层命令 `dotrack mirror`，短别名 `dotrack m`）：在被控机通过唯一入口 `dotrack mirror up`（默认用户级后台常驻并签发 15 分钟 `dmj1_...` 口令；调试/容器场景使用 `-f|--foreground`）主动出站连接中继，控制机通过 `dotrack mirror join <dmj1_...>` 一步完成 Ed25519 设备配对与公钥钉扎，并以本地别名跨中继一控多管理多台主机，内置防中继 MITM 的端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）、策略白名单、大文件/目录分片断点续传、后台异步任务、跨平台 `dm` 快捷垫片与 UI-Ready 控制面。
+基于 [Dotrack](https://github.com/leoninew/dotrack)（`v0.0.3` / `HostApiVersion 0.2`，双 LTS 目标 `net8.0` 与 `net10.0`）构建的官方多插件仓库，首批承载**命令行镜像（CLI Mirror）**插件（NuGet 包名 **`dotrack-plugin-mirror`**，当前版本 **`0.2.3`**，顶层命令 `dotrack mirror`，短别名 `dotrack m`）：在被控机通过唯一入口 `dotrack mirror up`（默认用户级后台常驻并签发 15 分钟 `dmj1_...` 口令；调试/容器场景使用 `-f|--foreground`）主动出站连接中继，控制机通过 `dotrack mirror join <dmj1_...>` 一步完成 Ed25519 设备配对与公钥钉扎，并以本地别名跨中继一控多管理多台主机，内置防中继 MITM 的端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）、策略白名单、大文件/目录分片断点续传、后台异步任务、跨平台 `dm` 快捷垫片与 UI-Ready 控制面。
 
 本仓库采用多插件平级扩展结构，后续可在 `plugins/` 下继续承接其他 Dotrack 官方插件。
 
@@ -9,6 +9,9 @@
 ```text
 dotrack-plugins/
 ├── .github/workflows/                      # CI 与分渠道发布流水线（.nupkg 仅推 nuget.org，绿色便携包发布至 GitHub Releases）
+├── agent-plugins/                          # Agent 无关本地技能插件源码与各端派生清单（如 dotrack-mirror）
+├── .agents/                                # 派生自 agent.json 的 Codex/Antigravity 插件市场索引与项目技能
+├── .claude-plugin/                         # 派生自 agent.json 的 Claude Code 插件市场索引
 ├── docs/
 │   ├── guides/mirror-usage.md              # 完整使用、双渠道部署、一控多、后台服务、快捷垫片、安全与运维指南
 │   └── intent|plan|task|verification/      # 分阶段 SpecFlow 文档与验收记录
@@ -17,14 +20,16 @@ dotrack-plugins/
 ├── relays/
 │   └── dotrack-plugin-mirror-relay/        # 轻量 Go 多平台中继服务（仅依赖 github.com/coder/websocket）+ 多架构 Dockerfile
 ├── plugins/
-│   └── Dotrack.Plugin.Mirror/              # 命令行镜像插件（net8.0;net10.0，PackageId: dotrack-plugin-mirror，顶层命令 `mirror`/`m`）
+│   └── Dotrack.Plugin.Mirror/              # 命令行镜像插件（net8.0;net10.0，PackageId: dotrack-plugin-mirror，逐 .csproj 独立 <VersionPrefix>）
 ├── tests/
 │   ├── Dotrack.Plugin.Mirror.Tests/        # 协议夹具、Ed25519、X25519 E2EE、控制面、服务托管、快捷垫片与插件单元测试
 │   └── Dotrack.Plugin.Mirror.E2E.Tests/    # Go 中继 + Dotrack.Host 真实跨进程 E2E 测试（含一控二双中继）
 ├── scripts/
-│   ├── build-bundle.sh                     # 通用绿色便携包打包脚本（内置自包含 dotrack + defaults/ + bundled-plugins/）
+│   ├── agent.py                            # Agent 无关多端资产派生与分发校验引擎（配合根 agent.json）
+│   ├── build-bundle.sh                     # 通用绿色便携包打包脚本（单插件自动读取目标 .csproj <VersionPrefix>）
 │   ├── build-relay.sh                      # 5 平台中继二进制构建与 checksums.txt 生成
 │   └── pack-plugins.sh                     # 多插件双目标构建、测试与 .nupkg 打包（支持 --plugin 过滤）
+├── agent.json                              # Agent 无关资产清单（单一事实源，供 scripts/agent.py 派生与校验）
 ├── Dotrack.Plugins.sln
 ├── Directory.Build.props
 ├── Directory.Packages.props
@@ -44,13 +49,13 @@ dotrack-plugins/
 解压后即可直接运行 `dotrack mirror up` / `dotrack m`；后续若通过 `dotrack plugin install dotrack-plugin-mirror` 安装 NuGet 新版，用户版自动优先覆盖内置版，卸载后自动回退为内置版（仅内置时 `plugin uninstall` 会保护只读目录并拒绝删除）。
 
 ```bash
-# 从源码构建绿色便携包（默认 5 平台，支持 --rid / --plugin / --default-relay / --bundle-name）
+# 从源码构建绿色便携包（默认 6 平台，支持 --rid / --plugin / --default-relay / --bundle-name；单插件自动读取 .csproj <VersionPrefix>）
 bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle-dist
 
 # 校验并解压 Linux 便携包后直接可用（无需运行 plugin install）
 sha256sum -c ./artifacts/bundle-dist/checksums.txt
-tar -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-0.1.0-linux-x64.tar.gz
-./dotrack-plugin-mirror-bundle-0.1.0-linux-x64/dotrack plugin list
+tar -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-0.2.3-linux-x64.tar.gz
+./dotrack-plugin-mirror-bundle-0.2.3-linux-x64/dotrack plugin list
 ```
 
 ### 渠道 B：NuGet 插件生态（推荐多插件 / 开发者 / 进阶用户）
@@ -109,7 +114,7 @@ dm cp -R -z ./dist win:/workspace/dist
 (cd relays/dotrack-plugin-mirror-relay && go vet ./... && go test -race -count=1 ./...)
 bash scripts/build-relay.sh --version 0.1.0 --output ./artifacts/relay-dist
 
-# 若 Dotrack.Sdk 0.0.2 尚未发布至 NuGet.org，先从同级 ../dotrack 生成本地 feed
+# 若 Dotrack.Sdk 0.0.3 尚未发布至 NuGet.org，先从同级 ../dotrack 生成本地 feed
 bash ../dotrack/scripts/pack-release.sh --skip-tests --output ./artifacts/dotrack-feed
 
 # .NET 双目标（net8.0 + net10.0）构建、全量测试与插件/便携包打包

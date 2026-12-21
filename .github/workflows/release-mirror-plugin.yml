@@ -86,10 +86,10 @@ jobs:
             exit 1
           fi
 
-          EXPECTED_PREFIX="$(sed -n 's/.*<VersionPrefix>\([^<]*\)<\/VersionPrefix>.*/\1/p' Directory.Build.props | head -n 1 | tr -d '\r\n ')"
+          EXPECTED_PREFIX="$(sed -n 's/.*<VersionPrefix>\([^<]*\)<\/VersionPrefix>.*/\1/p' plugins/Dotrack.Plugin.Mirror/Dotrack.Plugin.Mirror.csproj | head -n 1 | tr -d '\r\n ')"
           BASE_VERSION="${VERSION%%-*}"
           if [[ "${BASE_VERSION}" != "${EXPECTED_PREFIX}" ]]; then
-            echo "Error: release version base '${BASE_VERSION}' does not match Directory.Build.props <VersionPrefix> '${EXPECTED_PREFIX}'." >&2
+            echo "Error: release version base '${BASE_VERSION}' does not match plugins/Dotrack.Plugin.Mirror/Dotrack.Plugin.Mirror.csproj <VersionPrefix> '${EXPECTED_PREFIX}'." >&2
             exit 1
           fi
 

@@ -16,7 +16,7 @@ Usage: bash scripts/pack-plugins.sh [options]
 
 Options:
   --plugin <name>           Filter plugins to pack by project name or PackageId (repeatable)
-  --version <semver>        Override NuGet package version (default: Directory.Build.props VersionPrefix)
+  --version <semver>        Override NuGet package version (default: each plugin .csproj <VersionPrefix>)
   --output <dir>            Output directory for packed .nupkg files (default: ./artifacts/packages)
   --dotrack-feed <dir>      Optional local Dotrack NuGet feed (default: ./artifacts/dotrack-feed if present)
   --skip-tests              Skip running plugin unit tests before packing
