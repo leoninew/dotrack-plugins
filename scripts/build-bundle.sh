@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build portable self-contained Dotrack + bundled plugin archives across target RIDs.
+# Build self-contained Dotrack + bundled plugin archives across target RIDs.
 # Compatible with Bash 3.2+ (macOS default Bash, Linux, Windows Git Bash).
 set -euo pipefail
 
@@ -7,14 +7,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 PLUGINS=()
-VARIANT="standard"
 BUNDLE_NAME=""
 VERSION=""
 VERSION_EXPLICIT="false"
 HOST_VERSION=""
 HOST_VERSION_EXPLICIT="false"
 DOTRACK_REPO=""
-HOST_DIST=""
 PACKAGES_DIR=""
 DEFAULT_RELAY="https://relay.example.com"
 OUTPUT_DIR="${REPO_ROOT}/artifacts/bundle-dist"
@@ -40,15 +38,10 @@ Usage: bash scripts/build-bundle.sh [options]
 
 Options:
   --plugin <name>           Plugin project name or PackageId to bundle (repeatable; default: dotrack-plugin-mirror)
-  --variant <standard|lite> Bundle variant (default: standard). 'lite' co-trims Dotrack.Host with bundled plugin(s)
-                            for smaller downloads (~10.1-10.4 MiB); cannot be combined with --host-dist.
-  --bundle-name <name>      Archive/folder name prefix (default: <packageId>-bundle / dotrack-bundle for standard,
-                            <packageId>-lite / dotrack-lite for lite)
-  --version <semver>        Plugin & bundle version without leading 'v' (default: single plugin .csproj <VersionPrefix>; required for multiple plugins)
+  --bundle-name <name>      Archive/folder name prefix (default: <packageId> for single plugin, 'dotrack' for multiple)
+  --version <semver>        Plugin & archive version without leading 'v' (default: single plugin .csproj <VersionPrefix>; required for multiple plugins)
   --host-version <semver>   Dotrack host version without leading 'v' (default: Dotrack.Sdk version in Directory.Packages.props)
-  --dotrack-repo <dir>      Path to local dotrack repository (default: ../dotrack; unused when --host-dist is set)
-  --host-dist <dir>         Directory containing prebuilt dotrack-<host-version>-<rid>.{zip,tar.gz} host archives
-                            (skips building Dotrack host from --dotrack-repo; verifies checksums.txt if present)
+  --dotrack-repo <dir>      Path to local dotrack repository (default: ../dotrack)
   --packages-dir <dir>      Directory containing pre-packed <packageId>.<version>.nupkg plugin package(s)
                             (skips running scripts/pack-plugins.sh)
   --rid <csv>               Target RID(s), repeatable or comma-separated
@@ -56,7 +49,7 @@ Options:
                             Default: win-x64,win-arm64,linux-x64,linux-arm64,osx-arm64,osx-x64
   --default-relay <url>     Default mirror relay URL for defaults/config.json
                             (default: https://relay.example.com; pass "" to skip writing defaults/config.json)
-  --output <dir>            Output directory for bundle archives and checksums.txt (default: ./artifacts/bundle-dist)
+  --output <dir>            Output directory for archives and checksums.txt (default: ./artifacts/bundle-dist)
   --skip-tests              Skip running plugin unit tests before packing
   --keep-all-tfms           Keep all TFMs under bundled-plugins/<id>/dotrack/ (default: keep net10.0 only)
   --keep-pdb                Keep *.pdb symbol files inside bundled plugins (default: strip *.pdb)
@@ -70,11 +63,6 @@ while [[ $# -gt 0 ]]; do
     --plugin)
       [[ $# -ge 2 ]] || { echo "Error: --plugin requires a value." >&2; exit 2; }
       PLUGINS+=("$2")
-      shift 2
-      ;;
-    --variant)
-      [[ $# -ge 2 ]] || { echo "Error: --variant requires a value (standard or lite)." >&2; exit 2; }
-      VARIANT="$2"
       shift 2
       ;;
     --bundle-name)
@@ -97,11 +85,6 @@ while [[ $# -gt 0 ]]; do
     --dotrack-repo)
       [[ $# -ge 2 ]] || { echo "Error: --dotrack-repo requires a value." >&2; exit 2; }
       DOTRACK_REPO="$2"
-      shift 2
-      ;;
-    --host-dist)
-      [[ $# -ge 2 ]] || { echo "Error: --host-dist requires a value." >&2; exit 2; }
-      HOST_DIST="$2"
       shift 2
       ;;
     --packages-dir)
@@ -182,52 +165,23 @@ if [[ "${#RIDS[@]}" -eq 0 ]]; then
   RIDS=("${DEFAULT_RIDS[@]}")
 fi
 
-case "${VARIANT}" in
-  standard|lite) ;;
-  *)
-    echo "Error: invalid --variant '${VARIANT}'. Expected 'standard' or 'lite'." >&2
-    exit 2
-    ;;
-esac
-
-if [[ "${VARIANT}" == "lite" && -n "${HOST_DIST}" ]]; then
-  echo "Error: --variant lite cannot be combined with --host-dist; it must co-trim Dotrack.Host from --dotrack-repo." >&2
-  exit 2
+if [[ -z "${DOTRACK_REPO}" ]]; then
+  DOTRACK_REPO="${REPO_ROOT}/../dotrack"
 fi
+if [[ ! -d "${DOTRACK_REPO}" ]]; then
+  echo "Error: dotrack repository directory not found: ${DOTRACK_REPO}" >&2
+  exit 1
+fi
+DOTRACK_REPO="$(cd "${DOTRACK_REPO}" && pwd)"
 
-HOST_PUBLISH_SCRIPT=""
 HOST_CSPROJ=""
-if [[ -n "${HOST_DIST}" ]]; then
-  if [[ ! -d "${HOST_DIST}" ]]; then
-    echo "Error: prebuilt host archive directory not found: ${HOST_DIST}" >&2
-    exit 1
-  fi
-  HOST_DIST="$(cd "${HOST_DIST}" && pwd)"
+if [[ -f "${DOTRACK_REPO}/src/Dotrack.Host/Dotrack.Host.csproj" ]]; then
+  HOST_CSPROJ="${DOTRACK_REPO}/src/Dotrack.Host/Dotrack.Host.csproj"
+elif [[ -f "${DOTRACK_REPO}/src/DotRack.Host/Dotrack.Host.csproj" ]]; then
+  HOST_CSPROJ="${DOTRACK_REPO}/src/DotRack.Host/Dotrack.Host.csproj"
 else
-  if [[ -z "${DOTRACK_REPO}" ]]; then
-    DOTRACK_REPO="${REPO_ROOT}/../dotrack"
-  fi
-  if [[ ! -d "${DOTRACK_REPO}" ]]; then
-    echo "Error: dotrack repository directory not found: ${DOTRACK_REPO}" >&2
-    exit 1
-  fi
-  DOTRACK_REPO="$(cd "${DOTRACK_REPO}" && pwd)"
-  if [[ "${VARIANT}" == "lite" ]]; then
-    if [[ -f "${DOTRACK_REPO}/src/Dotrack.Host/Dotrack.Host.csproj" ]]; then
-      HOST_CSPROJ="${DOTRACK_REPO}/src/Dotrack.Host/Dotrack.Host.csproj"
-    elif [[ -f "${DOTRACK_REPO}/src/DotRack.Host/Dotrack.Host.csproj" ]]; then
-      HOST_CSPROJ="${DOTRACK_REPO}/src/DotRack.Host/Dotrack.Host.csproj"
-    else
-      echo "Error: Dotrack.Host.csproj not found under ${DOTRACK_REPO}/src/Dotrack.Host or src/DotRack.Host." >&2
-      exit 1
-    fi
-  else
-    HOST_PUBLISH_SCRIPT="${DOTRACK_REPO}/scripts/publish-host-binaries.sh"
-    if [[ ! -f "${HOST_PUBLISH_SCRIPT}" ]]; then
-      echo "Error: host publish script not found: ${HOST_PUBLISH_SCRIPT}" >&2
-      exit 1
-    fi
-  fi
+  echo "Error: Dotrack.Host.csproj not found under ${DOTRACK_REPO}/src/Dotrack.Host or src/DotRack.Host." >&2
+  exit 1
 fi
 
 if [[ -n "${PACKAGES_DIR}" ]]; then
@@ -516,18 +470,10 @@ if [[ -z "${HOST_VERSION}" ]]; then
 fi
 
 if [[ -z "${BUNDLE_NAME}" ]]; then
-  if [[ "${VARIANT}" == "lite" ]]; then
-    if [[ "${#SELECTED_PKG_IDS[@]}" -eq 1 ]]; then
-      BUNDLE_NAME="${SELECTED_PKG_IDS[0]}-lite"
-    else
-      BUNDLE_NAME="dotrack-lite"
-    fi
+  if [[ "${#SELECTED_PKG_IDS[@]}" -eq 1 ]]; then
+    BUNDLE_NAME="${SELECTED_PKG_IDS[0]}"
   else
-    if [[ "${#SELECTED_PKG_IDS[@]}" -eq 1 ]]; then
-      BUNDLE_NAME="${SELECTED_PKG_IDS[0]}-bundle"
-    else
-      BUNDLE_NAME="dotrack-bundle"
-    fi
+    BUNDLE_NAME="dotrack"
   fi
 fi
 
@@ -538,11 +484,10 @@ TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/dotrack-bundle.XXXXXX")"
 trap 'rm -rf "${TMP_ROOT}"' EXIT
 
 PKG_OUT_DIR="${TMP_ROOT}/packages"
-HOST_OUT_DIR="${TMP_ROOT}/host-dist"
 PLUGINS_UNPACKED_DIR="${TMP_ROOT}/plugins-unpacked"
-mkdir -p "${PKG_OUT_DIR}" "${HOST_OUT_DIR}" "${PLUGINS_UNPACKED_DIR}"
+mkdir -p "${PKG_OUT_DIR}" "${PLUGINS_UNPACKED_DIR}"
 
-echo "==> Building portable bundle '${BUNDLE_NAME}' v${VERSION} (variant=${VARIANT}, host v${HOST_VERSION})"
+echo "==> Building self-contained archive '${BUNDLE_NAME}' v${VERSION} (host v${HOST_VERSION})"
 echo "    Plugins: ${SELECTED_PKG_IDS[*]}"
 echo "    RIDs:    ${VALID_RIDS[*]}"
 if [[ -n "${DEFAULT_RELAY}" ]]; then
@@ -635,141 +580,70 @@ for i in "${!SELECTED_PKG_IDS[@]}"; do
   echo "  -> staged bundled-plugins/${pkg_id}/"
 done
 
-# 3. Publish self-contained single-file Dotrack host binaries (or reuse prebuilt --host-dist).
-if [[ "${VARIANT}" == "lite" ]]; then
-  COTRIM_TARGETS="${TMP_ROOT}/cotrim.targets"
-  COTRIM_ARGS=(
-    "--emit-cotrim-targets" "$(to_native_path "${COTRIM_TARGETS}")"
-    "--target-tfm" "${HOST_TFM}"
-    "--exclude-from-single-file"
-  )
-  # Co-trim against the raw (un-trimmed) .nupkg assemblies so the lite host preserves
-  # BCL facades/types (e.g. System.Runtime.Intrinsics for official BouncyCastle.Cryptography)
-  # needed when users later install or upgrade the plugin from a standard .nupkg.
-  # Because --exclude-from-single-file is set, raw plugin DLLs are excluded from the single-file
-  # host while Step 4 still ships the Tier-A slimmed payload under bundled-plugins/.
-  for pkg_id in "${SELECTED_PKG_IDS[@]}"; do
-    COTRIM_ARGS+=("$(to_native_path "${TMP_ROOT}/nupkg-raw/${pkg_id}")")
-  done
-  echo "==> Step 3/4: Generating co-trim targets and publishing lite Dotrack host v${HOST_VERSION}..."
-  "${SLIM_PY}" "$(to_native_path "${SCRIPT_DIR}/slim-bundled-plugin.py")" "${COTRIM_ARGS[@]}"
+# 3. Publish co-trimmed self-contained single-file Dotrack host binaries.
+COTRIM_TARGETS="${TMP_ROOT}/cotrim.targets"
+COTRIM_ARGS=(
+  "--emit-cotrim-targets" "$(to_native_path "${COTRIM_TARGETS}")"
+  "--target-tfm" "${HOST_TFM}"
+  "--exclude-from-single-file"
+)
+# Co-trim against the raw (un-trimmed) .nupkg assemblies so the host preserves
+# BCL facades/types (e.g. System.Runtime.Intrinsics for official BouncyCastle.Cryptography)
+# needed when users later install or upgrade the plugin from a standard .nupkg.
+# Because --exclude-from-single-file is set, raw plugin DLLs are excluded from the single-file
+# host while Step 4 still ships the slimmed payload under bundled-plugins/.
+for pkg_id in "${SELECTED_PKG_IDS[@]}"; do
+  COTRIM_ARGS+=("$(to_native_path "${TMP_ROOT}/nupkg-raw/${pkg_id}")")
+done
+echo "==> Step 3/4: Generating co-trim targets and publishing Dotrack host v${HOST_VERSION}..."
+"${SLIM_PY}" "$(to_native_path "${SCRIPT_DIR}/slim-bundled-plugin.py")" "${COTRIM_ARGS[@]}"
 
-  HOST_CSPROJ_NATIVE="$(to_native_path "${HOST_CSPROJ}")"
-  COTRIM_TARGETS_NATIVE="$(to_native_path "${COTRIM_TARGETS}")"
-  for rid in "${VALID_RIDS[@]}"; do
-    pub_dir="${TMP_ROOT}/lite-pub-${rid}"
-    mkdir -p "${pub_dir}"
-    echo "  -> dotnet publish lite (${rid}, ${HOST_TFM}, PublishTrimmed=true, TrimMode=partial)..."
-    dotnet publish "${HOST_CSPROJ_NATIVE}" \
-      -c Release -f "${HOST_TFM}" -r "${rid}" --self-contained true \
-      -p:PublishSingleFile=true \
-      -p:IncludeNativeLibrariesForSelfExtract=true \
-      -p:EnableCompressionInSingleFile=true \
-      -p:PublishTrimmed=true \
-      -p:TrimMode=partial \
-      -p:JsonSerializerIsReflectionEnabledByDefault=true \
-      -p:TreatWarningsAsErrors=false \
-      -p:InvariantGlobalization=true \
-      -p:DebugType=none \
-      -p:DebugSymbols=false \
-      -p:Version="${HOST_VERSION}" \
-      -p:CustomAfterMicrosoftCommonTargets="${COTRIM_TARGETS_NATIVE}" \
-      -o "$(to_native_path "${pub_dir}")"
-  done
-elif [[ -n "${HOST_DIST}" ]]; then
-  HOST_OUT_DIR="${HOST_DIST}"
-  echo "==> Step 3/4: Verifying prebuilt Dotrack host v${HOST_VERSION} archives in ${HOST_OUT_DIR}..."
-  for rid in "${VALID_RIDS[@]}"; do
-    if [[ "${rid}" == win-* ]]; then
-      expected_archive="dotrack-${HOST_VERSION}-${rid}.zip"
-    else
-      expected_archive="dotrack-${HOST_VERSION}-${rid}.tar.gz"
-    fi
-    if [[ ! -f "${HOST_OUT_DIR}/${expected_archive}" ]]; then
-      echo "Error: missing prebuilt host archive '${expected_archive}' in ${HOST_OUT_DIR}." >&2
-      ls -la "${HOST_OUT_DIR}" >&2
-      exit 1
-    fi
-    if [[ -f "${HOST_OUT_DIR}/checksums.txt" ]]; then
-      expected_hash="$(awk -v target="${expected_archive}" '{
-        f = $2
-        sub(/^\*/, "", f)
-        if (f == target) {
-          print tolower($1)
-          exit
-        }
-      }' "${HOST_OUT_DIR}/checksums.txt")"
-      if [[ -z "${expected_hash}" ]]; then
-        echo "Error: checksum entry for '${expected_archive}' not found in ${HOST_OUT_DIR}/checksums.txt." >&2
-        exit 1
-      fi
-      actual_hash="$(cd "${HOST_OUT_DIR}" && hash_file "${expected_archive}" | awk '{print tolower($1)}')"
-      if [[ "${actual_hash}" != "${expected_hash}" ]]; then
-        echo "Error: SHA-256 mismatch for '${expected_archive}': expected ${expected_hash}, got ${actual_hash}." >&2
-        exit 1
-      fi
-    fi
-  done
-else
-  RID_CSV=""
-  for rid in "${VALID_RIDS[@]}"; do
-    if [[ -n "${RID_CSV}" ]]; then
-      RID_CSV="${RID_CSV},${rid}"
-    else
-      RID_CSV="${rid}"
-    fi
-  done
+HOST_CSPROJ_NATIVE="$(to_native_path "${HOST_CSPROJ}")"
+COTRIM_TARGETS_NATIVE="$(to_native_path "${COTRIM_TARGETS}")"
+for rid in "${VALID_RIDS[@]}"; do
+  pub_dir="${TMP_ROOT}/host-pub-${rid}"
+  mkdir -p "${pub_dir}"
+  echo "  -> dotnet publish (${rid}, ${HOST_TFM}, PublishTrimmed=true, TrimMode=partial)..."
+  dotnet publish "${HOST_CSPROJ_NATIVE}" \
+    -c Release -f "${HOST_TFM}" -r "${rid}" --self-contained true \
+    -p:PublishSingleFile=true \
+    -p:IncludeNativeLibrariesForSelfExtract=true \
+    -p:EnableCompressionInSingleFile=true \
+    -p:PublishTrimmed=true \
+    -p:TrimMode=partial \
+    -p:JsonSerializerIsReflectionEnabledByDefault=true \
+    -p:TreatWarningsAsErrors=false \
+    -p:InvariantGlobalization=true \
+    -p:DebugType=none \
+    -p:DebugSymbols=false \
+    -p:Version="${HOST_VERSION}" \
+    -p:CustomAfterMicrosoftCommonTargets="${COTRIM_TARGETS_NATIVE}" \
+    -o "$(to_native_path "${pub_dir}")"
+done
 
-  echo "==> Step 3/4: Publishing Dotrack host v${HOST_VERSION} for RID(s): ${RID_CSV}..."
-  bash "${HOST_PUBLISH_SCRIPT}" \
-    --version "${HOST_VERSION}" \
-    --output "${HOST_OUT_DIR}" \
-    --rid "${RID_CSV}"
-fi
-
-# 4. Assemble flat portable bundle archives per RID and generate checksums.txt.
-echo "==> Step 4/4: Assembling portable bundle archives..."
+# 4. Assemble flat self-contained archives per RID and generate checksums.txt.
+echo "==> Step 4/4: Assembling archives..."
 ARCHIVES=()
 for rid in "${VALID_RIDS[@]}"; do
   BUNDLE_DIR_NAME="${BUNDLE_NAME}-${VERSION}-${rid}"
   STAGE_PARENT="${TMP_ROOT}/stage-${rid}"
   BUNDLE_ROOT="${STAGE_PARENT}/${BUNDLE_DIR_NAME}"
-  HOST_BIN_DIR="${TMP_ROOT}/host-bin-${rid}"
-  mkdir -p "${BUNDLE_ROOT}/bundled-plugins" "${HOST_BIN_DIR}"
+  mkdir -p "${BUNDLE_ROOT}/bundled-plugins"
 
-  if [[ "${VARIANT}" == "lite" ]]; then
-    if [[ "${rid}" == win-* ]]; then
-      LITE_BIN="${TMP_ROOT}/lite-pub-${rid}/Dotrack.Host.exe"
-      if [[ ! -f "${LITE_BIN}" ]]; then
-        echo "Error: 'Dotrack.Host.exe' missing from lite publish output for ${rid}." >&2
-        exit 1
-      fi
-      cp "${LITE_BIN}" "${BUNDLE_ROOT}/dotrack.exe"
-    else
-      LITE_BIN="${TMP_ROOT}/lite-pub-${rid}/Dotrack.Host"
-      if [[ ! -f "${LITE_BIN}" ]]; then
-        echo "Error: 'Dotrack.Host' missing from lite publish output for ${rid}." >&2
-        exit 1
-      fi
-      cp "${LITE_BIN}" "${BUNDLE_ROOT}/dotrack"
-      chmod 0755 "${BUNDLE_ROOT}/dotrack"
-    fi
-  elif [[ "${rid}" == win-* ]]; then
-    HOST_ARCHIVE="${HOST_OUT_DIR}/dotrack-${HOST_VERSION}-${rid}.zip"
-    extract_zip "${HOST_ARCHIVE}" "${HOST_BIN_DIR}"
-    if [[ ! -f "${HOST_BIN_DIR}/dotrack.exe" ]]; then
-      echo "Error: 'dotrack.exe' missing from ${HOST_ARCHIVE}." >&2
+  if [[ "${rid}" == win-* ]]; then
+    HOST_BIN="${TMP_ROOT}/host-pub-${rid}/Dotrack.Host.exe"
+    if [[ ! -f "${HOST_BIN}" ]]; then
+      echo "Error: 'Dotrack.Host.exe' missing from publish output for ${rid}." >&2
       exit 1
     fi
-    cp "${HOST_BIN_DIR}/dotrack.exe" "${BUNDLE_ROOT}/dotrack.exe"
+    cp "${HOST_BIN}" "${BUNDLE_ROOT}/dotrack.exe"
   else
-    HOST_ARCHIVE="${HOST_OUT_DIR}/dotrack-${HOST_VERSION}-${rid}.tar.gz"
-    tar -xzf "${HOST_ARCHIVE}" -C "${HOST_BIN_DIR}"
-    if [[ ! -f "${HOST_BIN_DIR}/dotrack" ]]; then
-      echo "Error: 'dotrack' missing from ${HOST_ARCHIVE}." >&2
+    HOST_BIN="${TMP_ROOT}/host-pub-${rid}/Dotrack.Host"
+    if [[ ! -f "${HOST_BIN}" ]]; then
+      echo "Error: 'Dotrack.Host' missing from publish output for ${rid}." >&2
       exit 1
     fi
-    cp "${HOST_BIN_DIR}/dotrack" "${BUNDLE_ROOT}/dotrack"
+    cp "${HOST_BIN}" "${BUNDLE_ROOT}/dotrack"
     chmod 0755 "${BUNDLE_ROOT}/dotrack"
   fi
 
@@ -804,4 +678,4 @@ CHECKSUMS_PATH="${ABS_OUTPUT_DIR}/checksums.txt"
   verify_checksums
 )
 
-echo "==> Done: ${#ARCHIVES[@]} bundle archive(s) + checksums.txt in ${ABS_OUTPUT_DIR}"
+echo "==> Done: ${#ARCHIVES[@]} archive(s) + checksums.txt in ${ABS_OUTPUT_DIR}"

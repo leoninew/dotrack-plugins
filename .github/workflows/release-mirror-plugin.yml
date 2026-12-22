@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'SemVer plugin & portable bundle version (e.g. 0.2.1)'
+        description: 'SemVer plugin & archive version (e.g. 0.2.5)'
         required: true
         type: string
       host_version:
@@ -21,15 +21,16 @@ on:
         default: false
         type: boolean
       create_release:
-        description: 'Create or update GitHub Release with 6-platform portable bundles (never NuGet packages)'
+        description: 'Create or update GitHub Release with 6-platform archives, plugin .nupkg, and checksums.txt'
         required: false
         default: false
         type: boolean
 
 # Release channel contract:
-# - NuGet package (.nupkg) is archived as Actions artifact and optionally published only to nuget.org
-#   when NUGET_USER (OIDC) or NUGET_API_KEY is configured (never attached to GitHub Releases).
-# - GitHub Release dotrack-plugin-mirror-v<version> contains only 6-platform portable bundle archives + checksums.txt.
+# - NuGet package (dotrack-plugin-mirror.<version>.nupkg) is published to nuget.org when
+#   NUGET_USER (OIDC) or NUGET_API_KEY is configured, AND attached to GitHub Release dotrack-plugin-mirror-v<version>.
+# - GitHub Release dotrack-plugin-mirror-v<version> contains 6-platform self-contained archives
+#   (dotrack-plugin-mirror-<version>-<rid>.{zip,tar.gz}), dotrack-plugin-mirror.<version>.nupkg, and checksums.txt.
 permissions:
   contents: write
   id-token: write
@@ -207,7 +208,7 @@ jobs:
             cat SHA256SUMS.txt
           )
 
-      - name: Archive plugin NuGet artifact (Actions only, never GitHub Release)
+      - name: Archive plugin NuGet artifact
         uses: actions/upload-artifact@v4
         with:
           name: dotrack-plugin-mirror-nupkg-${{ steps.meta.outputs.version }}
@@ -240,7 +241,7 @@ jobs:
               echo "Configure either repository variable NUGET_USER (NuGet OIDC Trusted Publishing) or repository secret NUGET_API_KEY." >&2
               exit 1
             fi
-            echo "::notice::NuGet credentials (vars.NUGET_USER or secrets.NUGET_API_KEY) are not configured; skipping NuGet.org push. Plugin .nupkg is archived as Actions artifact only and never attached to GitHub Releases."
+            echo "::notice::NuGet credentials (vars.NUGET_USER or secrets.NUGET_API_KEY) are not configured; skipping NuGet.org push. Plugin .nupkg will still be attached to GitHub Releases when enabled."
             exit 0
           fi
 
@@ -252,7 +253,7 @@ jobs:
             --skip-duplicate
 
   build-portable-bundles:
-    name: Build Portable Bundle (${{ matrix.rid }})
+    name: Build Self-Contained Archive (${{ matrix.rid }})
     needs: release-plugin
     runs-on: ubuntu-latest
     strategy:
@@ -294,7 +295,7 @@ jobs:
           name: dotrack-plugin-mirror-nupkg-${{ needs.release-plugin.outputs.version }}
           path: ./artifacts/packages
 
-      - name: Build standard portable bundle (${{ matrix.rid }})
+      - name: Build self-contained archive (${{ matrix.rid }})
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.release-plugin.outputs.version }}
@@ -303,7 +304,6 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build-bundle.sh \
-            --variant standard \
             --plugin dotrack-plugin-mirror \
             --version "${RELEASE_VERSION}" \
             --host-version "${HOST_VERSION}" \
@@ -312,25 +312,7 @@ jobs:
             --rid "${TARGET_RID}" \
             --output "./artifacts/bundle-${TARGET_RID}"
 
-      - name: Build lite co-trimmed portable bundle (${{ matrix.rid }})
-        shell: bash
-        env:
-          RELEASE_VERSION: ${{ needs.release-plugin.outputs.version }}
-          HOST_VERSION: ${{ needs.release-plugin.outputs.host_version }}
-          TARGET_RID: ${{ matrix.rid }}
-        run: |
-          set -euo pipefail
-          bash scripts/build-bundle.sh \
-            --variant lite \
-            --plugin dotrack-plugin-mirror \
-            --version "${RELEASE_VERSION}" \
-            --host-version "${HOST_VERSION}" \
-            --packages-dir ./artifacts/packages \
-            --dotrack-repo ./dotrack-src \
-            --rid "${TARGET_RID}" \
-            --output "./artifacts/bundle-${TARGET_RID}"
-
-      - name: Smoke test linux-x64 standard and lite portable bundles without .NET SDK
+      - name: Smoke test linux-x64 archive without .NET SDK
         if: matrix.rid == 'linux-x64'
         shell: bash
         env:
@@ -340,57 +322,51 @@ jobs:
           TMP_SMOKE="$(mktemp -d)"
           trap 'rm -rf "${TMP_SMOKE}"' EXIT
 
-          for VARIANT_PREFIX in dotrack-plugin-mirror-bundle dotrack-plugin-mirror-lite; do
-            BUNDLE_DIR="${VARIANT_PREFIX}-${RELEASE_VERSION}-linux-x64"
-            tar -xzf "./artifacts/bundle-linux-x64/${BUNDLE_DIR}.tar.gz" -C "${TMP_SMOKE}"
+          BUNDLE_DIR="dotrack-plugin-mirror-${RELEASE_VERSION}-linux-x64"
+          tar -xzf "./artifacts/bundle-linux-x64/${BUNDLE_DIR}.tar.gz" -C "${TMP_SMOKE}"
 
-            BIN="${TMP_SMOKE}/${BUNDLE_DIR}/dotrack"
-            HOME_DIR="${TMP_SMOKE}/home-${VARIANT_PREFIX}"
-            mkdir -p "${HOME_DIR}"
+          BIN="${TMP_SMOKE}/${BUNDLE_DIR}/dotrack"
+          HOME_DIR="${TMP_SMOKE}/home-bundled"
+          mkdir -p "${HOME_DIR}"
 
-            DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" --version
-            PLUGIN_LIST="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" plugin list)"
-            echo "${PLUGIN_LIST}"
-            grep -q "dotrack-plugin-mirror" <<< "${PLUGIN_LIST}"
-            grep -q "\[bundled\]" <<< "${PLUGIN_LIST}"
+          DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" --version
+          PLUGIN_LIST="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" plugin list)"
+          echo "${PLUGIN_LIST}"
+          grep -q "dotrack-plugin-mirror" <<< "${PLUGIN_LIST}"
+          grep -q "\[bundled\]" <<< "${PLUGIN_LIST}"
 
-            DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" mirror --help >/dev/null
-            DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" mirror status --output json >/dev/null
-            DOCTOR_JSON="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" doctor --skip-network --output json)"
-            echo "${DOCTOR_JSON}"
-            grep -q '"healthy": true' <<< "${DOCTOR_JSON}"
+          DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" mirror --help >/dev/null
+          DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" mirror status --output json >/dev/null
+          DOCTOR_JSON="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" doctor --skip-network --output json)"
+          echo "${DOCTOR_JSON}"
+          grep -q '"healthy": true' <<< "${DOCTOR_JSON}"
 
-            DEVICE_INIT_JSON="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" mirror device init --allow-cleartext-fallback --output json)"
-            echo "${DEVICE_INIT_JSON}"
-            grep -q '"fingerprint"' <<< "${DEVICE_INIT_JSON}"
-            grep -q '"publicKey"' <<< "${DEVICE_INIT_JSON}"
+          DEVICE_INIT_JSON="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_DIR}" "${BIN}" mirror device init --allow-cleartext-fallback --output json)"
+          echo "${DEVICE_INIT_JSON}"
+          grep -q '"fingerprint"' <<< "${DEVICE_INIT_JSON}"
+          grep -q '"publicKey"' <<< "${DEVICE_INIT_JSON}"
 
-            if [[ "${VARIANT_PREFIX}" == "dotrack-plugin-mirror-lite" ]]; then
-              HOME_UPGRADE_DIR="${TMP_SMOKE}/home-${VARIANT_PREFIX}-nupkg"
-              mkdir -p "${HOME_UPGRADE_DIR}"
-              DOTNET_ROOT="" DOTRACK_HOME="${HOME_UPGRADE_DIR}" "${BIN}" plugin install "./artifacts/packages/dotrack-plugin-mirror.${RELEASE_VERSION}.nupkg" --output json >/dev/null
-              UPGRADE_LIST="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_UPGRADE_DIR}" "${BIN}" plugin list)"
-              echo "${UPGRADE_LIST}"
-              grep -q "\[enabled\]" <<< "${UPGRADE_LIST}"
-              UPGRADE_INIT_JSON="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_UPGRADE_DIR}" "${BIN}" mirror device init --allow-cleartext-fallback --output json)"
-              echo "${UPGRADE_INIT_JSON}"
-              grep -q '"fingerprint"' <<< "${UPGRADE_INIT_JSON}"
-            fi
-          done
+          HOME_UPGRADE_DIR="${TMP_SMOKE}/home-nupkg"
+          mkdir -p "${HOME_UPGRADE_DIR}"
+          DOTNET_ROOT="" DOTRACK_HOME="${HOME_UPGRADE_DIR}" "${BIN}" plugin install "./artifacts/packages/dotrack-plugin-mirror.${RELEASE_VERSION}.nupkg" --output json >/dev/null
+          UPGRADE_LIST="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_UPGRADE_DIR}" "${BIN}" plugin list)"
+          echo "${UPGRADE_LIST}"
+          grep -q "\[enabled\]" <<< "${UPGRADE_LIST}"
+          UPGRADE_INIT_JSON="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_UPGRADE_DIR}" "${BIN}" mirror device init --allow-cleartext-fallback --output json)"
+          echo "${UPGRADE_INIT_JSON}"
+          grep -q '"fingerprint"' <<< "${UPGRADE_INIT_JSON}"
 
-      - name: Upload portable bundle archives (${{ matrix.rid }})
+      - name: Upload archive (${{ matrix.rid }})
         uses: actions/upload-artifact@v4
         with:
           name: dotrack-plugin-mirror-bundle-part-${{ matrix.rid }}
           path: |
-            artifacts/bundle-${{ matrix.rid }}/dotrack-plugin-mirror-bundle-${{ needs.release-plugin.outputs.version }}-${{ matrix.rid }}.zip
-            artifacts/bundle-${{ matrix.rid }}/dotrack-plugin-mirror-bundle-${{ needs.release-plugin.outputs.version }}-${{ matrix.rid }}.tar.gz
-            artifacts/bundle-${{ matrix.rid }}/dotrack-plugin-mirror-lite-${{ needs.release-plugin.outputs.version }}-${{ matrix.rid }}.zip
-            artifacts/bundle-${{ matrix.rid }}/dotrack-plugin-mirror-lite-${{ needs.release-plugin.outputs.version }}-${{ matrix.rid }}.tar.gz
+            artifacts/bundle-${{ matrix.rid }}/dotrack-plugin-mirror-${{ needs.release-plugin.outputs.version }}-${{ matrix.rid }}.zip
+            artifacts/bundle-${{ matrix.rid }}/dotrack-plugin-mirror-${{ needs.release-plugin.outputs.version }}-${{ matrix.rid }}.tar.gz
           if-no-files-found: error
 
   github-release:
-    name: Assemble Bundle Checksums & Publish GitHub Release
+    name: Assemble Release Checksums & Publish GitHub Release
     needs: [release-plugin, build-portable-bundles]
     runs-on: ubuntu-latest
 
@@ -398,12 +374,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download all 6 portable bundle archives
+      - name: Download all 6 platform archives
         uses: actions/download-artifact@v4
         with:
           pattern: dotrack-plugin-mirror-bundle-part-*
           path: ./artifacts/bundle-dist
           merge-multiple: true
+
+      - name: Download plugin NuGet package
+        uses: actions/download-artifact@v4
+        with:
+          name: dotrack-plugin-mirror-nupkg-${{ needs.release-plugin.outputs.version }}
+          path: ./artifacts/packages
 
       - name: Generate and verify unified checksums.txt
         shell: bash
@@ -411,19 +393,16 @@ jobs:
           RELEASE_VERSION: ${{ needs.release-plugin.outputs.version }}
         run: |
           set -euo pipefail
+          cp -f "./artifacts/packages/dotrack-plugin-mirror.${RELEASE_VERSION}.nupkg" ./artifacts/bundle-dist/
+
           EXPECTED=(
-            "dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-win-x64.zip"
-            "dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-win-arm64.zip"
-            "dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-linux-x64.tar.gz"
-            "dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-linux-arm64.tar.gz"
-            "dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-osx-arm64.tar.gz"
-            "dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-osx-x64.tar.gz"
-            "dotrack-plugin-mirror-lite-${RELEASE_VERSION}-win-x64.zip"
-            "dotrack-plugin-mirror-lite-${RELEASE_VERSION}-win-arm64.zip"
-            "dotrack-plugin-mirror-lite-${RELEASE_VERSION}-linux-x64.tar.gz"
-            "dotrack-plugin-mirror-lite-${RELEASE_VERSION}-linux-arm64.tar.gz"
-            "dotrack-plugin-mirror-lite-${RELEASE_VERSION}-osx-arm64.tar.gz"
-            "dotrack-plugin-mirror-lite-${RELEASE_VERSION}-osx-x64.tar.gz"
+            "dotrack-plugin-mirror-${RELEASE_VERSION}-win-x64.zip"
+            "dotrack-plugin-mirror-${RELEASE_VERSION}-win-arm64.zip"
+            "dotrack-plugin-mirror-${RELEASE_VERSION}-linux-x64.tar.gz"
+            "dotrack-plugin-mirror-${RELEASE_VERSION}-linux-arm64.tar.gz"
+            "dotrack-plugin-mirror-${RELEASE_VERSION}-osx-arm64.tar.gz"
+            "dotrack-plugin-mirror-${RELEASE_VERSION}-osx-x64.tar.gz"
+            "dotrack-plugin-mirror.${RELEASE_VERSION}.nupkg"
           )
 
           (
@@ -431,7 +410,7 @@ jobs:
             : > checksums.txt
             for asset in "${EXPECTED[@]}"; do
               if [[ ! -f "${asset}" ]]; then
-                echo "Error: missing expected portable bundle archive '${asset}'." >&2
+                echo "Error: missing expected release asset '${asset}'." >&2
                 ls -la >&2
                 exit 1
               fi
@@ -441,14 +420,14 @@ jobs:
             sha256sum -c checksums.txt
           )
 
-      - name: Archive consolidated portable bundles and checksums.txt
+      - name: Archive consolidated release assets and checksums.txt
         uses: actions/upload-artifact@v4
         with:
-          name: dotrack-plugin-mirror-bundle-${{ needs.release-plugin.outputs.version }}
+          name: dotrack-plugin-mirror-release-${{ needs.release-plugin.outputs.version }}
           path: ./artifacts/bundle-dist/*
           if-no-files-found: error
 
-      - name: Publish GitHub Release (6 standard + 6 lite portable bundles + checksums.txt only)
+      - name: Publish GitHub Release (6 platform archives + plugin .nupkg + checksums.txt)
         if: needs.release-plugin.outputs.should_release == 'true'
         shell: bash
         env:
@@ -459,18 +438,13 @@ jobs:
         run: |
           set -euo pipefail
           ASSETS=(
-            "./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-win-x64.zip"
-            "./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-win-arm64.zip"
-            "./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-linux-x64.tar.gz"
-            "./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-linux-arm64.tar.gz"
-            "./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-osx-arm64.tar.gz"
-            "./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-${RELEASE_VERSION}-osx-x64.tar.gz"
-            "./artifacts/bundle-dist/dotrack-plugin-mirror-lite-${RELEASE_VERSION}-win-x64.zip"
-            "./artifacts/bundle-dist/dotrack-plugin-mirror-lite-${RELEASE_VERSION}-win-arm64.zip"
-            "./artifacts/bundle-dist/dotrack-plugin-mirror-lite-${RELEASE_VERSION}-linux-x64.tar.gz"
-            "./artifacts/bundle-dist/dotrack-plugin-mirror-lite-${RELEASE_VERSION}-linux-arm64.tar.gz"
-            "./artifacts/bundle-dist/dotrack-plugin-mirror-lite-${RELEASE_VERSION}-osx-arm64.tar.gz"
-            "./artifacts/bundle-dist/dotrack-plugin-mirror-lite-${RELEASE_VERSION}-osx-x64.tar.gz"
+            "./artifacts/bundle-dist/dotrack-plugin-mirror-${RELEASE_VERSION}-win-x64.zip"
+            "./artifacts/bundle-dist/dotrack-plugin-mirror-${RELEASE_VERSION}-win-arm64.zip"
+            "./artifacts/bundle-dist/dotrack-plugin-mirror-${RELEASE_VERSION}-linux-x64.tar.gz"
+            "./artifacts/bundle-dist/dotrack-plugin-mirror-${RELEASE_VERSION}-linux-arm64.tar.gz"
+            "./artifacts/bundle-dist/dotrack-plugin-mirror-${RELEASE_VERSION}-osx-arm64.tar.gz"
+            "./artifacts/bundle-dist/dotrack-plugin-mirror-${RELEASE_VERSION}-osx-x64.tar.gz"
+            "./artifacts/bundle-dist/dotrack-plugin-mirror.${RELEASE_VERSION}.nupkg"
             "./artifacts/bundle-dist/checksums.txt"
           )
 
@@ -480,7 +454,7 @@ jobs:
           fi
 
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
-            echo "==> GitHub Release ${TAG_NAME} already exists; uploading portable bundles with --clobber..."
+            echo "==> GitHub Release ${TAG_NAME} already exists; uploading release assets with --clobber..."
             gh release upload "${TAG_NAME}" "${ASSETS[@]}" --clobber
           else
             gh release create "${TAG_NAME}" "${ASSETS[@]}" \
