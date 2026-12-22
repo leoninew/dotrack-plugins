@@ -365,7 +365,11 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             }
             catch (RelayRequestException ex)
             {
-                context.Output.WriteError($"[mirror:{ex.ErrorCode}] {ex.Message}");
+                var relayHint = string.IsNullOrWhiteSpace(Relay) &&
+                    !string.Equals(normalizedRelayUrl, MirrorProtocolConstants.DefaultRelayUrl, StringComparison.OrdinalIgnoreCase)
+                    ? $" Hint: pass '-r {MirrorProtocolConstants.DefaultRelayUrl}' to switch away from cached relay '{normalizedRelayUrl}'."
+                    : string.Empty;
+                context.Output.WriteError($"[mirror:{ex.ErrorCode}] {ex.Message}{relayHint}");
                 return MirrorProtocolConstants.ExitCodeTransportError;
             }
         }

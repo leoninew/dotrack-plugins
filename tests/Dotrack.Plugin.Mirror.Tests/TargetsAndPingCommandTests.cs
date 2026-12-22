@@ -185,16 +185,22 @@ public sealed class TargetsAndPingCommandTests
     }
 
     [Fact]
-    public async Task MirrorPingCommand_InvalidTargetOrMissingRelay_ThrowsCommandUsageException()
+    public async Task MirrorPingCommand_InvalidTargetOrInvalidRelay_ThrowsCommandUsageException()
     {
         var connector = new FakeWebSocketConnector((_, _) => throw new InvalidOperationException("Should not connect."));
 
         var pingService = new MirrorPingService(connector);
         var trustStore = new TrustedDeviceStore();
 
-        var missingRelayCtx = new FakeCommandContext();
-        var missingRelayCmd = new MirrorPingCommand(pingService, trustStore) { TargetArgument = "build-linux-01" };
-        await Assert.ThrowsAsync<CommandUsageException>(() => missingRelayCmd.ExecuteAsync(missingRelayCtx));
+        Assert.Throws<CommandUsageException>(() => MirrorRelayEndpoint.ResolveBaseUri(null, new MirrorSettings(), "mirror ping"));
+
+        var invalidRelayCtx = new FakeCommandContext();
+        var invalidRelayCmd = new MirrorPingCommand(pingService, trustStore)
+        {
+            Relay = "not-a-valid-relay",
+            TargetArgument = "build-linux-01",
+        };
+        await Assert.ThrowsAsync<CommandUsageException>(() => invalidRelayCmd.ExecuteAsync(invalidRelayCtx));
 
         var invalidTargetCtx = new FakeCommandContext();
         var invalidTargetCmd = new MirrorPingCommand(pingService, trustStore)

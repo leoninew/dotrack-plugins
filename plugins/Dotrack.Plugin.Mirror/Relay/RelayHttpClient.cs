@@ -379,9 +379,12 @@ public sealed class RelayHttpClient : IRelayHttpClient
         }
         catch (HttpRequestException ex)
         {
+            var detail = ex.InnerException is not null && !string.IsNullOrWhiteSpace(ex.InnerException.Message)
+                ? $"{ex.Message} ({ex.InnerException.Message})"
+                : ex.Message;
             throw new RelayRequestException(
                 MirrorErrorCodes.RelayUnreachable,
-                $"Failed to connect to relay at '{request.RequestUri}': {ex.Message}",
+                $"Failed to connect to relay at '{request.RequestUri}': {detail}",
                 innerException: ex);
         }
         catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)

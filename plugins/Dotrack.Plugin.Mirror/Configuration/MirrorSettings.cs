@@ -140,7 +140,8 @@ public sealed record MirrorSettings
 
         var relayUrl = TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.RelayUrl)
             ?? NormalizeOptional(profileSettings?.RelayUrl)
-            ?? NormalizeOptional(configuration[MirrorConfigurationKeys.RelayUrl]);
+            ?? NormalizeOptional(configuration[MirrorConfigurationKeys.RelayUrl])
+            ?? MirrorProtocolConstants.DefaultRelayUrl;
         var defaultTarget = TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.DefaultTarget)
             ?? NormalizeOptional(profileSettings?.DefaultTarget)
             ?? NormalizeOptional(configuration[MirrorConfigurationKeys.DefaultTarget]);

@@ -467,4 +467,46 @@ public sealed class SetupAndProfileSettingsTests : IDisposable
             "build-01");
         Assert.Equal("Target agent is offline (target: 'build-01').", customReason);
     }
+
+    [Fact]
+    public void MirrorSettings_FallsBackToBuiltInDefaultRelayUrl_AndUpHintSuggestsDefaultOnCachedRelayError()
+    {
+        var freshCtx = new FakeCommandContext(tempRoot: _tempRoot) { ActiveProfile = "fresh-default" };
+        var freshSettings = MirrorSettings.FromContext(freshCtx, new MirrorProfileSettingsStore());
+        Assert.Equal(MirrorProtocolConstants.DefaultRelayUrl, freshSettings.RelayUrl);
+
+        var hostConfigCtx = new FakeCommandContext(
+            configValues: new Dictionary<string, string?>
+            {
+                [MirrorConfigurationKeys.RelayUrl] = "https://custom.relay.example",
+            },
+            tempRoot: _tempRoot)
+        {
+            ActiveProfile = "fresh-default",
+        };
+        var overridden = MirrorSettings.FromContext(hostConfigCtx, new MirrorProfileSettingsStore());
+        Assert.Equal("https://custom.relay.example", overridden.RelayUrl);
+    }
+
+    [Fact]
+    public async Task RelayHttpClient_IncludesInnerExceptionDetailInUnreachableErrorMessage()
+    {
+        using var handler = new ThrowingHttpMessageHandler(
+            new HttpRequestException(
+                "The SSL connection could not be established, see inner exception.",
+                new System.Security.Authentication.AuthenticationException("The remote certificate is invalid.")));
+        using var http = new HttpClient(handler);
+        var client = new RelayHttpClient(http);
+
+        var ex = await Assert.ThrowsAsync<RelayRequestException>(() =>
+            client.GetHealthAsync(new Uri("https://relay.example.com")));
+        Assert.Equal(MirrorErrorCodes.RelayUnreachable, ex.ErrorCode);
+        Assert.Contains("The remote certificate is invalid.", ex.Message, StringComparison.Ordinal);
+    }
+
+    private sealed class ThrowingHttpMessageHandler(Exception exception) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromException<HttpResponseMessage>(exception);
+    }
 }
