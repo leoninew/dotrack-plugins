@@ -29,13 +29,13 @@ bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle
 
 # 校验并解压后直接运行（无需运行 plugin install；--overwrite 覆盖已有文件）
 sha256sum -c ./artifacts/bundle-dist/checksums.txt
-tar --overwrite -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-0.2.5-linux-x64.tar.gz
-./dotrack-plugin-mirror-0.2.5-linux-x64/dotrack plugin list
+tar --overwrite -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-0.2.6-linux-x64.tar.gz
+./dotrack-plugin-mirror-0.2.6-linux-x64/dotrack plugin list
 # 输出中内置插件标记为 [bundled]（JSON 中为 "installKind": "bundled"）
 
 # 进阶：通过 NuGet 或本地 .nupkg 安装新版插件会自动覆盖内置版，卸载用户版后自动回退内置版
-./dotrack-plugin-mirror-0.2.5-linux-x64/dotrack plugin install dotrack-plugin-mirror
-./dotrack-plugin-mirror-0.2.5-linux-x64/dotrack plugin uninstall dotrack-plugin-mirror
+./dotrack-plugin-mirror-0.2.6-linux-x64/dotrack plugin install dotrack-plugin-mirror
+./dotrack-plugin-mirror-0.2.6-linux-x64/dotrack plugin uninstall dotrack-plugin-mirror
 # 注意：仅以内置形式存在时，plugin uninstall/enable/disable/unlink 会保护只读目录并拒绝执行（exit 1）
 ```
 

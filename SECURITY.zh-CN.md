@@ -8,7 +8,7 @@
 
 | 组件 | 版本 | 是否支持 |
 | --- | --- | --- |
-| `dotrack-plugin-mirror` | `0.2.5+`（最新） | 是 |
+| `dotrack-plugin-mirror` | `0.2.6+`（最新） | 是 |
 | `dotrack-plugin-mirror-relay` | `0.1.0+`（最新） | 是 |
 | 更早版本 | — | 否 |
 

@@ -8,7 +8,7 @@ Security fixes are provided for the latest releases on the `develop` branch:
 
 | Component | Version | Supported |
 | --- | --- | --- |
-| `dotrack-plugin-mirror` | `0.2.5+` (latest) | Yes |
+| `dotrack-plugin-mirror` | `0.2.6+` (latest) | Yes |
 | `dotrack-plugin-mirror-relay` | `0.1.0+` (latest) | Yes |
 | Earlier versions | — | No |
 
