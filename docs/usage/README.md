@@ -1,26 +1,28 @@
-# Dotrack 官方插件手册
+English | [简体中文](README.zh-CN.md)
 
-本目录收录 Dotrack 官方插件的使用手册。每个插件都可以单独安装和升级，按需选用，互不影响。
+# Dotrack Official Plugin Manuals
 
-## 插件目录
+This directory contains user manuals for official Dotrack plugins. Each plugin can be installed and upgraded independently on demand.
 
-| 插件 | 命令入口 | 用途 | 手册 |
+## Plugin Directory
+
+| Plugin | Command | Purpose | Manual |
 | --- | --- | --- | --- |
-| **Dotrack Mirror**（`dotrack-plugin-mirror`） | `dotrack mirror` / `dotrack m` | 跨网段远程执行命令、传输大文件与目录（无需公网 IP 与入站端口） | [查看 Mirror 使用手册](dotrack-plugin-mirror/README.md) |
+| **Dotrack Mirror** (`dotrack-plugin-mirror`) | `dotrack mirror` / `dotrack m` | Cross-network remote command execution and streaming file/directory transfer (no public IP or inbound ports required) | [Open Mirror User Manual](en/dotrack-plugin-mirror/README.md) |
 
-## 如何获取插件
+## Getting Plugins
 
-无论采用哪条路线，最终调用入口始终统一为 **`dotrack`**：
+Regardless of installation route, the CLI entry point is always **`dotrack`**:
 
-1. **先装 `dotrack` 宿主，再装插件（适合同时使用多个插件的用户）**
+1. **Download an All-in-One Plugin Archive (Ready Out of the Box)**
+   Selected plugins provide platform archives (`.zip` / `.tar.gz`) that bundle both `dotrack` and the plugin itself with no `.NET SDK` required. See each plugin's manual for details.
+
+2. **Install the `dotrack` Host First, Then Install Plugins (Best for Multi-Plugin Setups)**
    ```bash
-   # 在线从 NuGet 源安装
+   # Online from NuGet
    dotrack plugin install <plugin-id>
 
-   # 或从离线下载的 .nupkg 文件安装
-   dotrack plugin install ./<plugin-id>.<版本号>.nupkg
+   # Offline from a downloaded .nupkg
+   dotrack plugin install ./<plugin-id>.<version>.nupkg
    ```
-   关于 `dotrack` 宿主的安装（一键脚本、`dotnet tool`、独立压缩包）、多环境配置、私有源和插件管理，请参阅 [Dotrack 官方仓库](https://github.com/leoninew/dotrack) 中的使用手册（`docs/usage/`）。
-
-2. **直接下载插件压缩包（一步到位，开箱即用）**
-   部分插件提供已内置 `dotrack` 与插件本体的平台压缩包（`.zip` / `.tar.gz`），免 `.NET SDK` 解压即用，具体下载与安装步骤见对应插件手册。
+   For installing the `dotrack` host (installer script, `dotnet tool`, or standalone archive), managing profiles, configuring private sources, and administering plugins, see the [Dotrack User Manual](https://github.com/leoninew/dotrack/blob/develop/docs/usage/README.md).

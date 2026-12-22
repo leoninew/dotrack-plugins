@@ -1,53 +1,50 @@
-# Dotrack Mirror 深度参考手册
+English | [简体中文](reference.zh-CN.md)
 
-本文件作为 `dotrack-mirror` skill 的深度查阅资料，覆盖全平台压缩包与 `.nupkg` 下载通道、完整退出码与错误码、被控端策略 JSON、配置与凭据边界，以及自建 Go 中继运维。
+# Dotrack Mirror Deep Reference
 
-## 1. 全平台下载与安装通道
+Deep reference companion for the `dotrack-mirror` skill covering platform distribution channels, exit and error code contracts, agent policy JSON, configuration precedence, local state inventory, and self-hosted Go relay operations.
 
-控制机与被控机使用同一份内置 `dotrack` 的压缩包（约 `9.5–10.0 MiB`，含自包含 `dotrack` 宿主、`dotrack-plugin-mirror [bundled]` 及 `defaults/config.json`，免 `.NET SDK` 与 `libicu`）。`0.2.5` 起各平台归档统一命名为 `dotrack-plugin-mirror-<ver>-<rid>.{zip,tar.gz}`，GitHub Release 同页同步附带 `dotrack-plugin-mirror.<ver>.nupkg`（供已有 `dotrack` 宿主离线安装）与 `checksums.txt`。
+## 1. Distribution & Installation Channels
 
-- GitHub Releases：`https://github.com/leoninew/dotrack-plugins/releases`
-- NuGet.org：`https://www.nuget.org/packages/dotrack-plugin-mirror`
-- 公开镜像直链基址（当前已发布 `0.2.4`）：`https://downloads.example.com/releases/dotrack/bundles/0.2.4/`
+Both controller and agent hosts use the same self-contained archive (`~9.5–10.0 MiB`, bundling the `dotrack` host, `dotrack-plugin-mirror [bundled]`, and `defaults/config.json` with `allowCleartextSecretFallback: true`, requiring neither `.NET SDK` nor `libicu`). Archives are named `dotrack-plugin-mirror-<ver>-<rid>.{zip,tar.gz}`, published alongside `dotrack-plugin-mirror.<ver>.nupkg` (for offline installation into an existing `dotrack` host) and unified `checksums.txt`.
 
-### 当前已发布 `0.2.4` 全平台压缩包（`9.5–10.0 MiB`）
+- **GitHub Releases**: <https://github.com/leoninew/dotrack-plugins/releases>
+- **NuGet.org**: <https://www.nuget.org/packages/dotrack-plugin-mirror>
 
-| 平台 RID | 适用机器 | 文件名 | SHA-256 |
-| --- | --- | --- | --- |
-| `win-x64` | Windows 10/11、Server 2019+ x64 | `dotrack-plugin-mirror-lite-0.2.4-win-x64.zip` | `f040e640ba4d380ff090b8a708a717cd8ca03e553da558e08afdc57746a65940` |
-| `win-arm64` | Windows 11 ARM64 | `dotrack-plugin-mirror-lite-0.2.4-win-arm64.zip` | `55626f5c9ba4712ceeec4b6b86b5cb9dcc403c448a9179afdbf846d868ea47ff` |
-| `osx-arm64` | macOS Apple Silicon (`uname -m` = `arm64`) | `dotrack-plugin-mirror-lite-0.2.4-osx-arm64.tar.gz` | `c486c5c6c747c509b252782226cf0bbdb30dba233decc888565e27a723e20c34` |
-| `osx-x64` | macOS Intel (`uname -m` = `x86_64`) | `dotrack-plugin-mirror-lite-0.2.4-osx-x64.tar.gz` | `96431e247ca2ad2810b082d72816cca9691487d88569faad04c8d7ba0b550a68` |
-| `linux-x64` | Linux x86_64（免 `libicu`） | `dotrack-plugin-mirror-lite-0.2.4-linux-x64.tar.gz` | `8ebd4def5c397b8c98c7a2b7a09f11bdf2d2afe1fc057cf8e6522b382952c605` |
-| `linux-arm64` | Linux ARM64（免 `libicu`） | `dotrack-plugin-mirror-lite-0.2.4-linux-arm64.tar.gz` | `4dfcea3ad047ab5a591517aa45c4664bfa5f16121a18976ad9e338cd1aed8a48` |
-| `checksums.txt` | `0.2.4` 统一校验清单 | `checksums.txt` | `2c7d95bc9ddd0e2e72050698c00475ab061b77ccaa8e79e90fedc87cbd1723ab` |
+Supported platform RIDs (`6` targets):
+- `win-x64` (`dotrack-plugin-mirror-<ver>-win-x64.zip`)
+- `win-arm64` (`dotrack-plugin-mirror-<ver>-win-arm64.zip`)
+- `osx-arm64` (`dotrack-plugin-mirror-<ver>-osx-arm64.tar.gz`)
+- `osx-x64` (`dotrack-plugin-mirror-<ver>-osx-x64.tar.gz`)
+- `linux-x64` (`dotrack-plugin-mirror-<ver>-linux-x64.tar.gz`)
+- `linux-arm64` (`dotrack-plugin-mirror-<ver>-linux-arm64.tar.gz`)
 
-> 浏览器下载 macOS 压缩包如遇 Gatekeeper 拦截，在解压目录执行 `xattr -dr com.apple.quarantine .`。
-> 同 ID 旧版用户安装被更高版本 `[bundled]` 自动接管；若需清理用户安装版可执行 `dotrack plugin uninstall dotrack-plugin-mirror`。
+> - Clear macOS Gatekeeper quarantine after browser download: `xattr -dr com.apple.quarantine .`
+> - Configure your relay URL once on each agent host: `dotrack config set mirror:relayUrl https://<your-relay> --base` (or pass `-r https://<your-relay>` on first `mirror up`).
 
-## 2. 退出码与 `[mirror:<errorCode>]` 契约
+## 2. Exit Codes & `[mirror:<errorCode>]` Contract
 
-### 退出码
+### Exit Codes
 
-| 退出码 | 含义 | 说明 |
+| Exit Code | Meaning | Notes |
 | --- | --- | --- |
-| `0–255` | 远端进程退出码 | `exec` 收到 `EXEC_EXIT` 后原样透传（钳位 `0–255`） |
-| `2` | 本地用法/参数错误 | 缺少 `--target` 或 `--` 后命令、互斥选项冲突、非法 `--env`/`--timeout`/`--chunk-size`/`--window-size` |
-| `124` | 远端执行超时 | 超过 `min(--timeout, agent --max-timeout)`，A 端终止整棵子进程树，`timedOut: true` |
-| `127` | 远端命令未找到 | 远端可执行文件不存在 |
-| `130` | 本地 `Ctrl+C` 中断 | `exec` 发送 `EXEC_SIGNAL(SIGINT)`（3s 宽限）；`push`/`pull` 保留 `.part` 便于续传 |
-| `255` | 传输/鉴权/策略/加密/文件/任务错误 | `stderr` 输出 `[mirror:<errorCode>] <message>`，`--output json` 中 `transportOk: false` |
+| `0–255` | Remote process exit code | Passed through verbatim after `EXEC_EXIT` (clamped `0–255`) |
+| `2` | Local CLI usage/validation error | Missing relay URL, missing `--target` or command after `--`, conflicting options, invalid `--env`/`--timeout`/`--chunk-size`/`--window-size` |
+| `124` | Remote execution timeout | Exceeded `min(--timeout, agent --max-timeout)`; agent terminates process tree (`timedOut: true`) |
+| `127` | Remote command not found | Executable does not exist on agent |
+| `130` | Local `Ctrl+C` interruption | `exec` sends `EXEC_SIGNAL(SIGINT)` (3s grace); `push`/`pull` preserves `.part` for resume |
+| `255` | Transport/auth/policy/E2EE/transfer/job error | `stderr` prints `[mirror:<errorCode>] <message>`; `--output json` sets `transportOk: false` |
 
-### 常见错误码补充
+### Error Code Groups
 
-- 身份与配对：`join_code_invalid`、`pairing_expired`、`agent_identity_mismatch`、`device_not_trusted`、`device_revoked`（任一端已解除绑定，可 `hosts remove` 清理或用新 `dmj1_...` `--force-pair`）、`invalid_device_auth`、`auth_failed`（同名 `AgentId` 已被其他公钥占用，改 `-a <新ID>` 或中继侧 `agent rotate`）。
-- 加密与策略：`e2ee_required`（被控端启用 `--require-e2ee`）、`e2ee_handshake_failed`（签名或钉扎公钥不符）、`policy_denied`（详见被控端 `audit.jsonl` 的 `policyReason`）。
-- 文件与作业：`file_not_found`、`file_exists`、`is_directory`、`path_denied`、`file_too_large`、`insufficient_space`、`checksum_mismatch`、`transfer_aborted`、`transfer_timeout`、`job_not_found`。
-- 基础设施：`relay_unreachable`、`agent_offline`、`service_install_failed`、`service_start_failed`、`secret_store_error`。
+- **Identity & pairing**: `join_code_invalid`, `pairing_expired`, `agent_identity_mismatch`, `device_not_trusted`, `device_revoked`, `invalid_device_auth`, `auth_failed`.
+- **Encryption & policy**: `e2ee_required`, `e2ee_handshake_failed`, `policy_denied` (see `policyReason` in agent `audit.jsonl`).
+- **Transfer & jobs**: `file_not_found`, `file_exists`, `is_directory`, `path_denied`, `file_too_large`, `insufficient_space`, `checksum_mismatch`, `transfer_aborted`, `transfer_timeout`, `job_not_found`.
+- **Infrastructure**: `relay_unreachable`, `agent_offline`, `service_install_failed`, `service_start_failed`, `secret_store_error`.
 
-## 3. 被控端策略文件与安全规则
+## 3. Agent Policy JSON & Security Rules
 
-通过 `dotrack mirror up --policy-file <path>` 加载 JSON 策略（CLI 选项 `--allow`/`--deny`/`--allow-cwd`/`--no-shell`/`--allow-env`/`--expose`/`--require-e2ee` 会合并覆盖策略文件）：
+Load via `dotrack mirror up --policy-file <path>` (CLI flags `--allow`/`--deny`/`--allow-cwd`/`--no-shell`/`--allow-env`/`--expose`/`--require-e2ee` merge/override policy file fields):
 
 ```json
 {
@@ -74,58 +71,57 @@
 }
 ```
 
-- `allowlist` 模式下未显式配置 `allowShell` 时默认 `false`；同时自动拦截高危注入环境变量（`PATH`、`PATHEXT`、`LD_PRELOAD`、`LD_LIBRARY_PATH`、`LD_AUDIT`、`DYLD_INSERT_LIBRARIES`、`DYLD_LIBRARY_PATH`、`DYLD_FRAMEWORK_PATH`、`NODE_OPTIONS`、`PYTHONSTARTUP`、`PYTHONPATH`、`PYTHONHOME`、`DOTNET_STARTUP_HOOKS`、`COMPLUS_StartupHooks`、`CORECLR_PROFILER`、`CORECLR_PROFILER_PATH`、`BASH_ENV`、`ENV`、`IFS`、`GIT_SSH_COMMAND`、`GIT_EXEC_PATH`、`PERL5OPT`、`RUBYOPT`、`JAVA_TOOL_OPTIONS`），除非显式列入 `allowedEnvKeys`。
-- `allowedTransferRoots` 未配置时回退至 `allowedCwds`，并逐级解析符号链接防止 `..` 或 symlink 逃逸。
+- In `allowlist` mode, `allowShell` defaults to `false` and dangerous injection env vars (`PATH`, `PATHEXT`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `DYLD_FRAMEWORK_PATH`, `NODE_OPTIONS`, `PYTHONSTARTUP`, `PYTHONPATH`, `PYTHONHOME`, `DOTNET_STARTUP_HOOKS`, `COMPLUS_StartupHooks`, `CORECLR_PROFILER`, `CORECLR_PROFILER_PATH`, `BASH_ENV`, `ENV`, `IFS`, `GIT_SSH_COMMAND`, `GIT_EXEC_PATH`, `PERL5OPT`, `RUBYOPT`, `JAVA_TOOL_OPTIONS`) are blocked unless explicitly listed in `allowedEnvKeys`.
+- `allowedTransferRoots` defaults to `allowedCwds` and resolves symlinks component-by-component to prevent `..` or symlink escape.
 
-## 4. 配置优先级、凭据与本地文件清册
+## 4. Configuration Precedence, Secrets & Local Files
 
-### 非机密配置优先级（高 → 低）
+### Non-Secret Precedence (Highest → Lowest)
 
-1. CLI 选项（`-r`、`-t`、`--workdir` 等）
-2. 环境变量（`DOTRACK_MIRROR__RELAYURL`、`DOTRACK_MIRROR__DEFAULTTARGET`、`DOTRACK_MIRROR__AGENTID`、`DOTRACK_MIRROR__ALLOWCLEARTEXTSECRETFALLBACK`）
-3. 已配对目标清册（`<DataDir>/mirror/paired-targets.json`，逐主机独立 `relayUrl` 与钉扎公钥）
-4. 插件 Profile（`<DataDir>/mirror/profiles/<profile>.json`）
-5. 宿主 `IConfiguration`（用户 `config.json` > 便携包 `<AppDir>/defaults/config.json`）
-6. 代码默认值
+1. CLI options (`-r`, `-t`, `--workdir`, etc.)
+2. Environment variables (`DOTRACK_MIRROR__RELAYURL`, `DOTRACK_MIRROR__DEFAULTTARGET`, `DOTRACK_MIRROR__AGENTID`, `DOTRACK_MIRROR__ALLOWCLEARTEXTSECRETFALLBACK`)
+3. Paired host inventory (`<DataDir>/mirror/paired-targets.json`, per-host `relayUrl` and pinned public key)
+4. Plugin profile (`<DataDir>/mirror/profiles/<profile>.json`)
+5. Host `IConfiguration` (user `config.json` > archive `<AppDir>/defaults/config.json`)
+6. Code defaults (no built-in hardcoded relay URL)
 
-### 凭据托管（`ISecretStore`，scope `dotrack.mirror`）
+### Secret Store (`ISecretStore`, scope `dotrack.mirror`)
 
-- `device-private-key`：仅存 `ISecretStore`（Windows DPAPI / macOS Keychain 按 `DOTRACK_HOME` 哈希隔离 / Linux 无头 `0600` 文件）。
-- `device-grant-token:<agentId>`：10 分钟短期 `mdt_` 令牌缓存，自动静默续期，撤销或移除主机时自动清理。
-- `relay-api-token`（环境变量 `DOTRACK_MIRROR_RELAY_API_TOKEN`）：仅用于 `targets`/`capabilities` 的可选中继管理令牌，管理命令为 `dotrack mirror auth <set|show|clear>`（未配置且本机已注册为活跃 Agent 时自动改用 Ed25519 请求头自签名）。
+- `device-private-key`: stored exclusively in `ISecretStore` (Windows DPAPI / macOS Keychain isolated by `DOTRACK_HOME` hash / Linux headless `0600` file).
+- `device-grant-token:<agentId>`: 10-minute short-lived `mdt_` token cache, auto-renewed and cleaned on unbind/revocation.
+- `relay-api-token` (env `DOTRACK_MIRROR_RELAY_API_TOKEN`): optional relay management Bearer token managed via `dotrack mirror auth <set|show|clear>`.
 
-### 默认数据与配置目录（可用 `DOTRACK_HOME` 统一重定向）
+### Default Paths (Override All via `DOTRACK_HOME`)
 
-| 平台 | `<DataDir>` | `<ConfigDir>` |
+| Platform | `<DataDir>` | `<ConfigDir>` |
 | --- | --- | --- |
-| Windows | `%LOCALAPPDATA%/dotrack/data` | `%APPDATA%/dotrack` |
+| Windows | `%LOCALAPPDATA%/dotrack/data` | `%LOCALAPPDATA%/dotrack/config` |
 | Linux | `~/.local/share/dotrack` | `~/.config/dotrack` |
-| macOS | `~/Library/Application Support/dotrack` | `~/Library/Application Support/dotrack` |
+| macOS | `~/Library/Application Support/dotrack/data` | `~/Library/Application Support/dotrack/config` |
 
-`<DataDir>/mirror/` 下核心文件：`device.json`（公开身份）、`profiles/<profile>.json`、`paired-targets.json`（控制机多机清册）、`aliases.json`、`trusted-devices.json`（被控机信任表）、`join-codes.json`（`0600` 待用接入码）、`runtime-state.json`（实时状态、`processStartTimeUtc`/`instanceNonce`/`hostingMode` 与活跃流）、`control-commands.json`（控制面指令队列）、`audit.jsonl`（`0600` 审计日志，零机密）、`logs/agent-<profile>.log`。
+Key files under `<DataDir>/mirror/`: `device.json`, `profiles/<profile>.json`, `paired-targets.json`, `aliases.json`, `trusted-devices.json`, `join-codes.json` (`0600`), `runtime-state.json`, `control-commands.json`, `audit.jsonl` (`0600`), `logs/agent-<profile>.log`.
 
-### 标识符约束
+### Identifier Constraints
 
-- `deviceId`：`^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$`（默认 `<hostname-slug>-<6hex>`，如 `leon-mbp-a3f9c2`；纯非 ASCII 主机名回退 `host-<6hex>`）
-- `agentId`：`^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`（未显式指定 `-a|--agent-id` 时默认复用本机 `deviceId`）
-- `alias`：`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`
+- `deviceId`: `^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$` (default `<hostname-slug>-<6hex>`, fallback `host-<6hex>`)
+- `agentId`: `^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$` (defaults to local `deviceId` when `-a` is omitted)
+- `alias`: `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`
 
-## 5. 自建 Go 中继运维速查（`dotrack-plugin-mirror-relay`）
+## 5. Self-Hosted Go Relay Operations (`dotrack-plugin-mirror-relay`)
 
-`dotrack-plugin-mirror-relay serve` 强制互斥三选一部署模式（未选或多选拒绝启动）：
+`dotrack-plugin-mirror-relay serve` requires exactly one mutually exclusive deployment mode:
 
-| 模式 | 适用场景 | 必需参数 |
+| Mode | Use Case | Required Flags |
 | --- | --- | --- |
-| `direct_tls` | 公网直连终止 TLS | `--tls-cert <pem> --tls-key <pem>` |
-| `trusted_proxy` | Nginx / Caddy / Traefik 反代终止 TLS（推荐） | `--trusted-proxy --public-origin https://...`（推荐配 `--trusted-proxy-cidrs`） |
-| `http` | 仅本机/局域网测试 | `--allow-insecure-http` |
+| `direct_tls` | Direct public TLS termination | `--tls-cert <pem> --tls-key <pem>` |
+| `trusted_proxy` | Behind Nginx / Caddy / Traefik TLS proxy (recommended) | `--trusted-proxy --public-origin https://...` (plus `--trusted-proxy-cidrs`) |
+| `http` | Local / isolated LAN testing only | `--allow-insecure-http` |
 
 ```bash
-# 本地明文快速起中继（自动按需下载并 SHA-256 校验，离线可加 --binary）
-dotrack mirror relay start --listen 127.0.0.1:8080 --allow-insecure-http
-dotrack mirror relay status -r http://127.0.0.1:8080
+# Local plaintext test relay
+dotrack-plugin-mirror-relay serve --listen 127.0.0.1:8080 --allow-insecure-http --agents-file ./agents.json
 
-# 生产反代模式示例（关闭 TOFU 自动注册并启用严格白名单）
+# Production behind reverse proxy (strict pre-registration mode)
 dotrack-plugin-mirror-relay serve \
   --listen 127.0.0.1:8443 \
   --trusted-proxy \
@@ -134,11 +130,11 @@ dotrack-plugin-mirror-relay serve \
   --agents-file /var/lib/dotrack-plugin-mirror-relay/agents.json \
   --auto-register=false
 
-# agents.json Schema v2 节点公钥运维（仅存 Ed25519 公钥与指纹）
+# agents.json Schema v2 management (Ed25519 public keys & fingerprints only)
 dotrack-plugin-mirror-relay agent list --agents-file ./agents.json --json
 dotrack-plugin-mirror-relay agent add --agents-file ./agents.json --id <agentId> --device-id <devId> --public-key <pubKey>
 dotrack-plugin-mirror-relay agent rotate --agents-file ./agents.json --id <agentId> --device-id <devId> --public-key <newPubKey>
 dotrack-plugin-mirror-relay agent revoke --agents-file ./agents.json --id <agentId>
 ```
 
-> 反向代理必须透传 WebSocket 升级头（`Upgrade`/`Connection`）、设置 `X-Forwarded-Proto: https`、关闭响应缓冲（Nginx `proxy_buffering off` / Caddy `flush_interval -1`）并调大读写超时。
+> Reverse proxies must forward WebSocket headers (`Upgrade`/`Connection`), set `X-Forwarded-Proto: https`, disable response buffering (Nginx `proxy_buffering off` / Caddy `flush_interval -1`), and set read/write timeouts above the heartbeat interval.

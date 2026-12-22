@@ -1,7 +1,7 @@
 {
   "name": "dotrack-mirror",
-  "version": "0.2.4",
-  "description": "基于 dotrack-plugin-mirror 与 Go 中继实现跨网段发起控制（控制机）与被控端上线运维（被控机）的完整操作指南。",
+  "version": "0.2.5",
+  "description": "Cross-network remote CLI execution, file/directory streaming, and self-hosted Go relay operations using dotrack-plugin-mirror.",
   "author": {
     "name": "Dotrack Plugins contributors",
     "url": "https://github.com/leoninew/dotrack-plugins"
@@ -19,6 +19,6 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Dotrack Mirror",
-    "shortDescription": "跨网段发起控制与被控端上线运维"
+    "shortDescription": "Cross-network CLI mirroring and file transfer"
   }
 }
