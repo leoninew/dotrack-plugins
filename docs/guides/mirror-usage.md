@@ -1,36 +1,32 @@
 # Dotrack Mirror 使用与运维指南
 
-本指南涵盖 **`dotrack-plugin-mirror`**（工程 `Dotrack.Plugin.Mirror`，顶层命令 `dotrack mirror`，短别名 `dotrack m`）与轻量 Go 中继 `dotrack-plugin-mirror-relay` 的双渠道安装（绿色便携包与 NuGet）、三步极简配对（`up`/`join`）、一控多多机管理（`hosts`/`use`/`cp <alias>:`）、用户级后台常驻托管（`service`）、`dm` 快捷垫片（`shortcut`）、UI-Ready 控制面观测与双向断开（`status`/`disconnect`/`--events-json`/`runtime-state.json`）、统一双端 Ed25519 设备身份、零信任设备配对与撤销、策略白名单与能力发现、防中继 MITM 的端到端加密（E2EE）、后台异步任务、生产部署以及构建测试流程。
+本指南涵盖 **`dotrack-plugin-mirror`**（工程 `Dotrack.Plugin.Mirror`，顶层命令 `dotrack mirror`，短别名 `dotrack m`）与轻量 Go 中继 `dotrack-plugin-mirror-relay` 的双路线安装（内置 `dotrack` 压缩包与已有 `dotrack` 插件安装）、三步极简配对（`up`/`join`）、一控多多机管理（`hosts`/`use`/`cp <alias>:`）、用户级后台常驻托管（`service`）、`dm` 快捷垫片（`shortcut`）、UI-Ready 控制面观测与双向断开（`status`/`disconnect`/`--events-json`/`runtime-state.json`）、统一双端 Ed25519 设备身份、零信任设备配对与撤销、策略白名单与能力发现、防中继 MITM 的端到端加密（E2EE）、后台异步任务、生产部署以及构建测试流程。
 
-## 1. 双渠道安装与极简三步上手
+## 1. 双路线安装与极简三步上手
 
-### 1.1 双渠道安装
+### 1.1 双路线安装
 
-#### 渠道 A：绿色便携包（开箱即用，推荐快速落地）
+#### 路线 A：下载内置 `dotrack` 的 Mirror 压缩包（一步到位）
 
-通过 `scripts/build-bundle.sh` 构建的便携包（`.zip` / `.tar.gz`）内置自包含单文件 `dotrack`（Linux 构建开启 `-p:InvariantGlobalization=true`，无 `.NET SDK`、无 `libicu` 也可直接运行）、`defaults/config.json`（只读 `BundledDefault` 默认配置层，默认中继 `https://relay.example.com`）与 `bundled-plugins/dotrack-plugin-mirror/`（扁平单版本只读 `[bundled]` 插件，永不写入 `<DataDir>/plugins.json`）。便携包提供两种变体，NuGet `.nupkg` 仍维持双 TFM 与未裁剪官方依赖：
-
-- **标准版（`--variant standard`，`dotrack-plugin-mirror-bundle-<ver>-<rid>.{zip,tar.gz}`，约 `~32.8 MiB`）**：完整 BCL，100% 兼容任意第三方插件；内置插件默认经 `scripts/slim-bundled-plugin.py` 保留单 TFM `net10.0`、去除 `*.pdb`、ILLink 定向裁剪 `BouncyCastle.Cryptography.dll`（`~60.5 KiB`）并重算 `checksum.filesHash`（可用 `--keep-all-tfms` / `--keep-pdb` / `--no-trim-deps` 回退）。
-- **Mirror 轻量专版（`--variant lite`，`dotrack-plugin-mirror-lite-<ver>-<rid>.{zip,tar.gz}`，约 `~10.1–10.4 MiB`）**：零改动 `Dotrack` 宿主，通过 MSBuild `CustomAfterMicrosoftCommonTargets` 联合 `TrimMode=partial` 裁剪，专供 Mirror 快速下载与临时容器上线（**仅保证内置 `dotrack-plugin-mirror` 及其升级，不保证安装任意未知第三方插件**）。
+通过 `scripts/build-bundle.sh` 构建的 6 平台压缩包（`dotrack-plugin-mirror-<ver>-<rid>.{zip,tar.gz}`，约 `~9.8–10.0 MiB`）内置自包含单文件 `dotrack`（Linux 构建开启 `-p:InvariantGlobalization=true`，无 `.NET SDK`、无 `libicu` 也可直接运行）、`defaults/config.json`（只读 `BundledDefault` 默认配置层，默认中继 `https://relay.example.com`）与 `bundled-plugins/dotrack-plugin-mirror/`（经 `scripts/slim-bundled-plugin.py` 精简为单 TFM `net10.0`、去除 `*.pdb` 并裁剪 `BouncyCastle.Cryptography.dll` 至 `~60.5 KiB` 的只读 `[bundled]` 插件）。构建时以未裁剪 `.nupkg` 程序集联合裁剪宿主，因此后续通过 `dotrack plugin install/upgrade` 升级 `dotrack-plugin-mirror` 同样无缝兼容；NuGet `.nupkg` 仍维持双 TFM 与未裁剪官方依赖，并同步发布至 NuGet.org 与 GitHub Releases。
 
 ```bash
-# 从源码打包标准版与 lite 轻量专版（--variant lite 须配合 --dotrack-repo，不可与 --host-dist 同用）
+# 从源码打包 6 平台压缩包（或用 --rid 筛选目标平台）
 bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle-dist
-bash scripts/build-bundle.sh --variant lite --rid win-x64,linux-x64 --output ./artifacts/lite-dist
 
 # 校验并解压后直接运行（无需运行 plugin install；--overwrite 覆盖已有文件）
 sha256sum -c ./artifacts/bundle-dist/checksums.txt
-tar --overwrite -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-bundle-0.2.4-linux-x64.tar.gz
-./dotrack-plugin-mirror-bundle-0.2.4-linux-x64/dotrack plugin list
+tar --overwrite -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-0.2.5-linux-x64.tar.gz
+./dotrack-plugin-mirror-0.2.5-linux-x64/dotrack plugin list
 # 输出中内置插件标记为 [bundled]（JSON 中为 "installKind": "bundled"）
 
-# 进阶：通过 NuGet 安装新版插件会自动覆盖内置版，卸载用户版后自动回退内置版
-./dotrack-plugin-mirror-bundle-0.2.4-linux-x64/dotrack plugin install dotrack-plugin-mirror
-./dotrack-plugin-mirror-bundle-0.2.4-linux-x64/dotrack plugin uninstall dotrack-plugin-mirror
+# 进阶：通过 NuGet 或本地 .nupkg 安装新版插件会自动覆盖内置版，卸载用户版后自动回退内置版
+./dotrack-plugin-mirror-0.2.5-linux-x64/dotrack plugin install dotrack-plugin-mirror
+./dotrack-plugin-mirror-0.2.5-linux-x64/dotrack plugin uninstall dotrack-plugin-mirror
 # 注意：仅以内置形式存在时，plugin uninstall/enable/disable/unlink 会保护只读目录并拒绝执行（exit 1）
 ```
 
-> Windows 可解压 `dotrack-plugin-mirror-bundle-<ver>-win-x64.zip` 后直接调用 `./dotrack.exe`（路径支持正斜线）。
+> Windows 可解压 `dotrack-plugin-mirror-<ver>-win-x64.zip` 后直接调用 `./dotrack.exe`（路径支持正斜线）。
 
 #### 渠道 B：NuGet 插件生态（推荐多插件 / 开发者 / 进阶用户）
 
@@ -127,7 +123,7 @@ dotrack mirror cp -R -z ./dist win-prod:/workspace/dist
 2. 环境变量（`DOTRACK_MIRROR__*`，如 `DOTRACK_MIRROR__RELAYURL`）
 3. 已配对目标主机记录（`<DataDir>/mirror/paired-targets.json`，`-t <alias>` 或默认目标的 `relayUrl` 自动生效）
 4. 插件级 Profile 设置（`<DataDir>/mirror/profiles/<profile>.json`）
-5. 宿主 `IConfiguration`（含绿色便携包 `defaults/config.json` 的 `BundledDefault` 层与用户 `config.json`）
+5. 宿主 `IConfiguration`（含内置 `defaults/config.json` 的 `BundledDefault` 层与用户 `config.json`）
 6. 内置默认值
 
 ### 1.4 用户级后台服务托管（`mirror service`，免管理员/免 `sudo`）
@@ -850,9 +846,8 @@ dotnet test Dotrack.Plugins.sln -c Release --no-build
 ```bash
 bash scripts/pack-plugins.sh --output ./artifacts/packages
 
-# 打包标准版与 lite 轻量专版便携包（默认开启档位 A 瘦身；lite 另行联合裁剪 Dotrack.Host）
+# 打包 6 平台自包含压缩包（dotrack-plugin-mirror-<ver>-<rid>.{zip,tar.gz}）
 bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle-dist
-bash scripts/build-bundle.sh --variant lite --rid win-x64,linux-x64 --output ./artifacts/lite-dist
 ```
 
 使用 `--skip-tests` 可跳过测试直接打包，使用 `--plugin <name>` 可按项目名或 PackageId 过滤，使用 `--version <semver>` 可覆盖包版本号。

@@ -2,17 +2,17 @@
 
 ## 仓库定位与可扩展布局
 
-`dotrack-plugins` 是基于 `Dotrack` 平台底座（`v0.0.3` / `HostApiVersion 0.2`，双 LTS：`net8.0` 与 `net10.0`）的官方多插件仓库，首批承载「命令行镜像（`mirror`）」插件（NuGet 包标识 `dotrack-plugin-mirror`，当前版本 `0.2.4`）及其配套的轻量 Go 多平台中继服务（`dotrack-plugin-mirror-relay`），并保持平级可扩展与**逐 `.csproj` 独立版本化**结构，支持在同一仓库持续新增与独立发版更多 Dotrack 官方插件。
+`dotrack-plugins` 是基于 `Dotrack` 平台底座（`v0.0.3` / `HostApiVersion 0.2`，双 LTS：`net8.0` 与 `net10.0`）的官方多插件仓库，首批承载「命令行镜像（`mirror`）」插件（NuGet 包标识 `dotrack-plugin-mirror`，当前版本 `0.2.5`）及其配套的轻量 Go 多平台中继服务（`dotrack-plugin-mirror-relay`），并保持平级可扩展与**逐 `.csproj` 独立版本化**结构，支持在同一仓库持续新增与独立发版更多 Dotrack 官方插件。
 
 目录结构（保持原目录不移动）：
-- `.github/workflows/`：CI 与分渠道发布工作流（插件 `.nupkg` 仅推 `nuget.org`，6 平台绿色便携包发 GitHub Releases `dotrack-plugin-mirror-v*`；不制作中继二进制与容器镜像发布流水线）
+- `.github/workflows/`：CI 与发布工作流（插件 `.nupkg` 推送至 `nuget.org` 并同步附加到 GitHub Releases `dotrack-plugin-mirror-v*`，同时发布 6 平台内置 `dotrack` 压缩包；不制作中继二进制与容器镜像发布流水线）
 - `agent.json`、`agent-plugins/`、`.agents/`、`.claude-plugin/`：Agent 无关本地技能插件清单（`agent.json` 为单一事实源）、插件源码（`agent-plugins/dotrack-mirror`）与各端派生市场索引；变更后须通过 `python scripts/agent.py check` 校验
 - `docs/`：分阶段 SpecFlow 文档（`intent/`、`plan/`、`task/`、`verification/`）与使用运维指南
 - `protocol/mirror-v1/`：跨语言二进制帧协议规范与 JSON/二进制契约测试夹具（Go 中继与 .NET 插件共用）
 - `relays/dotrack-plugin-mirror-relay/`：独立 Go module 中继服务（`github.com/leoninew/dotrack-plugins/relays/dotrack-plugin-mirror-relay`，多平台单二进制 + 多架构 Dockerfile，借鉴 `conflua/gate` 复用隧道架构）
 - `plugins/`：Dotrack 插件工程集合（首个插件 `plugins/Dotrack.Plugin.Mirror/`，NuGet `PackageId=dotrack-plugin-mirror`，各插件自身 `.csproj` 独立声明 `<VersionPrefix>`，根 `Directory.Build.props` 不定义 `<VersionPrefix>`）
 - `tests/`：.NET 单元测试与 Go 中继 + .NET 插件真实跨进程 E2E 集成测试
-- `scripts/`：Agent 资产派生与校验引擎（`agent.py`）、多平台中继构建与 SHA-256 生成（`build-relay.sh`）、多插件打包（`pack-plugins.sh`，支持 `--plugin`）、便携包内置插件瘦身器（`slim-bundled-plugin.py`：单 TFM `net10.0` + 去 `.pdb` + ILLink 定向裁剪 `BouncyCastle.Cryptography.dll` + 重算 `filesHash` + `lite` 联合裁剪 `cotrim.targets` 生成）及通用绿色便携包构建（`build-bundle.sh`，支持 `--variant standard|lite`，默认启用档位 A 瘦身，提供 `--keep-all-tfms` / `--keep-pdb` / `--no-trim-deps`；单插件默认读取目标 `.csproj` `<VersionPrefix>`，默认读取 `Directory.Packages.props` 的 `Dotrack.Sdk` 版本）
+- `scripts/`：Agent 资产派生与校验引擎（`agent.py`）、多平台中继构建与 SHA-256 生成（`build-relay.sh`）、多插件打包（`pack-plugins.sh`，支持 `--plugin`）、内置插件瘦身与联合裁剪目标生成器（`slim-bundled-plugin.py`：单 TFM `net10.0` + 去 `.pdb` + ILLink 定向裁剪 `BouncyCastle.Cryptography.dll` + 重算 `filesHash` + 联合裁剪 `cotrim.targets` 生成）及 6 平台自包含压缩包构建（`build-bundle.sh`，默认联合裁剪并产出 `dotrack-plugin-mirror-<ver>-<rid>.{zip,tar.gz}`，提供 `--keep-all-tfms` / `--keep-pdb` / `--no-trim-deps`；单插件默认读取目标 `.csproj` `<VersionPrefix>`，默认读取 `Directory.Packages.props` 的 `Dotrack.Sdk` 版本）
 - `Dotrack.Plugins.sln`：多插件根解决方案
 
 ## 架构硬约束
@@ -28,10 +28,10 @@
   - 最小第三方依赖（仅需 `github.com/coder/websocket`）；
   - 控制帧（`streamId == 0`：心跳、鉴权、取消、配对、撤销、任务控制）严格抢占数据帧，带单流滑动窗口背压防 OOM，单调 `generation` 替换旧连接；
   - 中继 `agents.json` Schema v2 仅存 Ed25519 公钥与指纹（不做 v1/对称 `agentSecret` 兼容），公网模式强制 TLS 或 `trusted-proxy`，仅局域网/本地测试允许显式 `--allow-insecure-http`。
-- **分渠道发布契约**：
+- **发布契约**：
   - 推送标签 `dotrack-plugin-mirror-v*` 触发 `release-mirror-plugin.yml`；
-  - `.nupkg` 插件包仅归档为 Actions Artifact 并在配置凭据时发布至 `nuget.org`，严禁附加到 GitHub Releases；
-  - 6 平台绿色便携包（标准版 `dotrack-plugin-mirror-bundle-<ver>-<rid>.{zip,tar.gz}` 与轻量专版 `dotrack-plugin-mirror-lite-<ver>-<rid>.{zip,tar.gz}` 共 12 个归档 + `checksums.txt`）发布至 GitHub Releases `dotrack-plugin-mirror-v*`；
+  - `dotrack-plugin-mirror.<ver>.nupkg` 在配置凭据时发布至 `nuget.org`，并同步附加到 GitHub Releases `dotrack-plugin-mirror-v*`（纳入 `checksums.txt` 统一校验）；
+  - 6 平台内置 `dotrack` 压缩包（`dotrack-plugin-mirror-<ver>-<rid>.{zip,tar.gz}` 共 6 个归档）与 `dotrack-plugin-mirror.<ver>.nupkg`、`checksums.txt` 一并发布至 GitHub Releases `dotrack-plugin-mirror-v*`；
   - GitHub Actions 流水线不制作 Go 中继二进制与容器镜像资产。
 - **分阶段推进**：每阶段使用独立 SpecFlow 文档推进并在验收后由用户授权提交/发布。
 

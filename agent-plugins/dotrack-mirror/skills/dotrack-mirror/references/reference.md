@@ -1,15 +1,16 @@
 # Dotrack Mirror 深度参考手册
 
-本文件作为 `dotrack-mirror` skill 的深度查阅资料，覆盖 `0.2.4` 全平台标准版与 Lite 专版下载直链、完整退出码与错误码、被控端策略 JSON、配置与凭据边界，以及自建 Go 中继运维。
+本文件作为 `dotrack-mirror` skill 的深度查阅资料，覆盖全平台压缩包与 `.nupkg` 下载通道、完整退出码与错误码、被控端策略 JSON、配置与凭据边界，以及自建 Go 中继运维。
 
-## 1. `0.2.4` 全平台便携包下载与安装通道
+## 1. 全平台下载与安装通道
 
-控制机与被控机使用同一份绿色便携包（内置 `Dotrack 0.0.3` 单文件宿主、`dotrack-plugin-mirror 0.2.4 [bundled]` 及 `defaults/config.json`，免 `.NET SDK` 与 `libicu`）。
+控制机与被控机使用同一份内置 `dotrack` 的压缩包（约 `9.5–10.0 MiB`，含自包含 `dotrack` 宿主、`dotrack-plugin-mirror [bundled]` 及 `defaults/config.json`，免 `.NET SDK` 与 `libicu`）。`0.2.5` 起各平台归档统一命名为 `dotrack-plugin-mirror-<ver>-<rid>.{zip,tar.gz}`，GitHub Release 同页同步附带 `dotrack-plugin-mirror.<ver>.nupkg`（供已有 `dotrack` 宿主离线安装）与 `checksums.txt`。
 
-- 公开直链基址（Cloudflare R2，永久有效）：`https://downloads.example.com/releases/dotrack/bundles/0.2.4/`
-- GitHub Release 镜像：`https://github.com/leoninew/dotrack-plugins/releases/tag/dotrack-plugin-mirror-v0.2.4`
+- GitHub Releases：`https://github.com/leoninew/dotrack-plugins/releases`
+- NuGet.org：`https://www.nuget.org/packages/dotrack-plugin-mirror`
+- 公开镜像直链基址（当前已发布 `0.2.4`）：`https://downloads.example.com/releases/dotrack/bundles/0.2.4/`
 
-### 轻量专版（`lite`，`9.5–10.0 MiB`，仅保证内置 Mirror 插件）
+### 当前已发布 `0.2.4` 全平台压缩包（`9.5–10.0 MiB`）
 
 | 平台 RID | 适用机器 | 文件名 | SHA-256 |
 | --- | --- | --- | --- |
@@ -19,18 +20,7 @@
 | `osx-x64` | macOS Intel (`uname -m` = `x86_64`) | `dotrack-plugin-mirror-lite-0.2.4-osx-x64.tar.gz` | `96431e247ca2ad2810b082d72816cca9691487d88569faad04c8d7ba0b550a68` |
 | `linux-x64` | Linux x86_64（免 `libicu`） | `dotrack-plugin-mirror-lite-0.2.4-linux-x64.tar.gz` | `8ebd4def5c397b8c98c7a2b7a09f11bdf2d2afe1fc057cf8e6522b382952c605` |
 | `linux-arm64` | Linux ARM64（免 `libicu`） | `dotrack-plugin-mirror-lite-0.2.4-linux-arm64.tar.gz` | `4dfcea3ad047ab5a591517aa45c4664bfa5f16121a18976ad9e338cd1aed8a48` |
-
-### 标准通用版（`bundle`，`30.8–32.8 MiB`，完整 BCL 兼容任意第三方插件）
-
-| 平台 RID | 适用机器 | 文件名 | SHA-256 |
-| --- | --- | --- | --- |
-| `win-x64` | Windows 10/11、Server 2019+ x64 | `dotrack-plugin-mirror-bundle-0.2.4-win-x64.zip` | `8b2cb624f0d2a4200715941e8f631425b41b26d5b7aafa8b9178bffa021f2ad9` |
-| `win-arm64` | Windows 11 ARM64 | `dotrack-plugin-mirror-bundle-0.2.4-win-arm64.zip` | `6aa56d77ba4ffab06a840cd4576bed5dae388e87252137c746e007ba8b1477b0` |
-| `osx-arm64` | macOS Apple Silicon (`uname -m` = `arm64`) | `dotrack-plugin-mirror-bundle-0.2.4-osx-arm64.tar.gz` | `fb7fff421a1ac059e799ea2885b197a55d663294f7aa3f2776a6f487a5d6e832` |
-| `osx-x64` | macOS Intel (`uname -m` = `x86_64`) | `dotrack-plugin-mirror-bundle-0.2.4-osx-x64.tar.gz` | `82d1fcdbe0a3cbdf5d8478c6b131f4dbfed2a781cec62eb43c6a2b26cf484bba` |
-| `linux-x64` | Linux x86_64（免 `libicu`） | `dotrack-plugin-mirror-bundle-0.2.4-linux-x64.tar.gz` | `d453ee5f4624c903868c9b94a05bf8c317af9c72f87484ea0f6d02ed5946bb5a` |
-| `linux-arm64` | Linux ARM64（免 `libicu`） | `dotrack-plugin-mirror-bundle-0.2.4-linux-arm64.tar.gz` | `073f61f0d942f10bb4993aaa428f9a836e4d1f1781294bfbf609e4bc2d07f631` |
-| `checksums.txt` | 全 12 归档统一校验清单 | `checksums.txt` | `2c7d95bc9ddd0e2e72050698c00475ab061b77ccaa8e79e90fedc87cbd1723ab` |
+| `checksums.txt` | `0.2.4` 统一校验清单 | `checksums.txt` | `2c7d95bc9ddd0e2e72050698c00475ab061b77ccaa8e79e90fedc87cbd1723ab` |
 
 > 浏览器下载 macOS 压缩包如遇 Gatekeeper 拦截，在解压目录执行 `xattr -dr com.apple.quarantine .`。
 > 同 ID 旧版用户安装被更高版本 `[bundled]` 自动接管；若需清理用户安装版可执行 `dotrack plugin uninstall dotrack-plugin-mirror`。

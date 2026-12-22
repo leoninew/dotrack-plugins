@@ -10,13 +10,17 @@
 
 ## 如何获取插件
 
-通常有两种方式：
+无论采用哪条路线，最终调用入口始终统一为 **`dotrack`**：
 
-1. **在已安装的 Dotrack 中安装（适合同时使用多个插件的用户）**
+1. **先装 `dotrack` 宿主，再装插件（适合同时使用多个插件的用户）**
    ```bash
+   # 在线从 NuGet 源安装
    dotrack plugin install <plugin-id>
-   ```
-   关于 `dotrack` 本身的安装、多环境配置、私有源和插件管理，请参阅 [Dotrack 官方仓库](https://github.com/leoninew/dotrack) 中的使用手册（`docs/usage/`）。
 
-2. **使用插件便携包（适合开箱即用）**
-   部分插件提供内置 `dotrack` 与插件本体的单包下载，解压即可直接使用，具体下载与使用方式见对应插件手册。
+   # 或从离线下载的 .nupkg 文件安装
+   dotrack plugin install ./<plugin-id>.<版本号>.nupkg
+   ```
+   关于 `dotrack` 宿主的安装（一键脚本、`dotnet tool`、独立压缩包）、多环境配置、私有源和插件管理，请参阅 [Dotrack 官方仓库](https://github.com/leoninew/dotrack) 中的使用手册（`docs/usage/`）。
+
+2. **直接下载插件压缩包（一步到位，开箱即用）**
+   部分插件提供已内置 `dotrack` 与插件本体的平台压缩包（`.zip` / `.tar.gz`），免 `.NET SDK` 解压即用，具体下载与安装步骤见对应插件手册。

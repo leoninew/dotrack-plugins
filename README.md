@@ -6,29 +6,29 @@
 
 | 插件包 | 当前版本 | 命令 | 说明 |
 | --- | --- | --- | --- |
-| [`dotrack-plugin-mirror`](plugins/Dotrack.Plugin.Mirror/README.md) | `0.2.4` | `dotrack mirror` / `dotrack m` | 跨网段命令行镜像与大文件/目录流式传输（无需公网 IP 与入站端口，默认 E2EE） |
+| [`dotrack-plugin-mirror`](plugins/Dotrack.Plugin.Mirror/README.md) | `0.2.5` | `dotrack mirror` / `dotrack m` | 跨网段命令行镜像与大文件/目录流式传输（无需公网 IP 与入站端口，默认 E2EE） |
 
 配套轻量 Go 中继服务位于 `relays/dotrack-plugin-mirror-relay/`（仅依赖 `github.com/coder/websocket`），跨语言二进制帧协议规范位于 `protocol/mirror-v1/SPEC.md`。
 
 ## 安装
 
-### 方式一：绿色便携包（推荐，解压即用）
+无论哪种安装方式，主入口命令始终为 **`dotrack`**（完整路线见 [使用手册](docs/usage/dotrack-plugin-mirror/安装与升级.md)）。
 
-免装 `.NET SDK` 与 `libicu`，控制机与被控机下载同一份压缩包即可。提供两种形态：
+### 路线 1：下载 Mirror 压缩包（一步到位，解压即用）
 
-- **Lite 轻量专版（`dotrack-plugin-mirror-lite-*`，约 `9.5–10.0 MiB`）**：专供 Mirror 极速下载与容器上线（仅保证内置 Mirror 插件及其升级）；
-- **标准通用版（`dotrack-plugin-mirror-bundle-*`，约 `30.8–32.8 MiB`）**：完整 .NET 10 运行库，兼容通过 `dotrack plugin install` 安装任意其他第三方插件。
+内置 `dotrack` 与 `dotrack-plugin-mirror`（约 `9.5–10.0 MiB`，免 `.NET SDK` 与 `libicu`），控制机与被控机下载同一份对应系统压缩包解压即用：
 
-下载地址：
-- GitHub Releases：[dotrack-plugin-mirror-v0.2.4](https://github.com/leoninew/dotrack-plugins/releases/tag/dotrack-plugin-mirror-v0.2.4)
-- 公开镜像直链与统一 `checksums.txt`：`https://downloads.example.com/releases/dotrack/bundles/0.2.4/`
+- GitHub Releases：[dotrack-plugin-mirror Releases](https://github.com/leoninew/dotrack-plugins/releases)（提供 6 平台 `.zip`/`.tar.gz`、`dotrack-plugin-mirror.<ver>.nupkg` 及统一 `checksums.txt`）
+- 公开镜像直链（当前已发布 `0.2.4`）：`https://downloads.example.com/releases/dotrack/bundles/0.2.4/`
 
-### 方式二：NuGet 插件通道
+### 路线 2：在已有 `dotrack` 中安装插件
 
-已有 `dotrack` 宿主时直接安装插件：
+支持从 NuGet.org 在线安装，或从 GitHub Releases / NuGet.org 下载 `.nupkg` 离线安装：
 
 ```bash
 dotrack plugin install dotrack-plugin-mirror
+# 或离线安装本地 .nupkg
+dotrack plugin install ./dotrack-plugin-mirror.<ver>.nupkg
 ```
 
 ## 快速上手（`dotrack-plugin-mirror`）
@@ -81,9 +81,9 @@ dm @<host> whoami
 dotnet build Dotrack.Plugins.sln -c Release
 dotnet test Dotrack.Plugins.sln -c Release --no-build
 
-# 打包 NuGet 插件与绿色便携包（--variant standard|lite）
+# 打包 NuGet 插件与 6 平台自包含压缩包（dotrack-plugin-mirror-<ver>-<rid>.{zip,tar.gz}）
 bash scripts/pack-plugins.sh --output ./artifacts/packages
-bash scripts/build-bundle.sh --variant lite --rid win-x64,linux-x64 --output ./artifacts/bundle-dist
+bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle-dist
 ```
 
 ## 更多文档

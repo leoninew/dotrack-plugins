@@ -25,12 +25,11 @@ dotrack --version
 dotrack plugin list
 ```
 
-预期 `plugin list` 出现 `dotrack-plugin-mirror 0.2.4 [bundled]`（或已启用的用户安装版）。若未安装，**优先下载 0.2.4 绿色便携包**（免 `.NET SDK` 与 `libicu`，已预置默认中继 `https://relay.example.com` 与 Linux 无头 `0600` 密钥兜底，控制机与被控机用同一份包）：
+预期 `plugin list` 出现 `dotrack-plugin-mirror <版本> [bundled]`（或已启用的用户安装版）。若未安装，按本机情况二选一（入口命令始终为 `dotrack`）：
 
-- 全 6 平台 R2 永久公开直链与 SHA-256 清单见 [references/reference.md](references/reference.md#1-024-全平台便携包下载与安装通道)（基址 `https://downloads.example.com/releases/dotrack/bundles/0.2.4/`）。
-- 便携包分标准版（`dotrack-plugin-mirror-bundle-*`，约 `30.8–32.8 MiB`，完整 BCL 兼容任意第三方插件）与 Mirror 轻量专版（`dotrack-plugin-mirror-lite-*`，约 `9.5–10.0 MiB`，仅保证内置 `dotrack-plugin-mirror`，适合容器救急与低带宽快速下载）。
-- 已有 `dotrack` 宿主的 NuGet 生态用户也可执行 `dotrack plugin install dotrack-plugin-mirror`。
-- 若机器残留旧包名 `dotrack-mirror-plugin` 导致冲突或降级，执行 `dotrack plugin uninstall dotrack-mirror-plugin` 清理后即可由 `0.2.4 [bundled]` 接管。
+- **一步到位（无 `dotrack` / 免 `.NET SDK`）**：下载对应平台已内置 `dotrack` 与 `dotrack-plugin-mirror` 的压缩包（约 `9.5–10.0 MiB`，已预置默认中继 `https://relay.example.com` 与 Linux 无头 `0600` 密钥兜底，控制机与被控机用同一份包）。全 6 平台下载直链与 SHA-256 清单见 [references/reference.md](references/reference.md#1-全平台下载与安装通道)（`0.2.5` 起统一命名为 `dotrack-plugin-mirror-<ver>-<rid>.{zip,tar.gz}`，GitHub Release 同页附带 `.nupkg`）。
+- **已有 `dotrack` 宿主**：在线运行 `dotrack plugin install dotrack-plugin-mirror`，或从 GitHub Releases / NuGet.org 下载 `.nupkg` 离线运行 `dotrack plugin install ./dotrack-plugin-mirror.<ver>.nupkg`。
+- 若机器残留旧包名 `dotrack-mirror-plugin` 导致冲突或降级，执行 `dotrack plugin uninstall dotrack-mirror-plugin` 清理后即可由当前版本接管。
 
 ---
 
