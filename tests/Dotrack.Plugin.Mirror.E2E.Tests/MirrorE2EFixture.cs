@@ -63,6 +63,20 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
             }
 
             PortableBinaryPath = resolved;
+            var portableNupkgEnv = Environment.GetEnvironmentVariable("DOTRACK_E2E_PORTABLE_NUPKG");
+            if (!string.IsNullOrWhiteSpace(portableNupkgEnv))
+            {
+                var resolvedNupkg = Path.GetFullPath(portableNupkgEnv.Trim());
+                if (!File.Exists(resolvedNupkg))
+                {
+                    throw new FileNotFoundException(
+                        $"DOTRACK_E2E_PORTABLE_NUPKG points to a non-existent file: '{resolvedNupkg}'.",
+                        resolvedNupkg);
+                }
+
+                PluginNupkgPath = resolvedNupkg;
+            }
+
             RelayBinaryPath = await BuildGoRelayBinaryAsync(RepoRoot, _workspaceRoot).ConfigureAwait(false);
             return;
         }
@@ -94,7 +108,7 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
         var home = Path.Combine(_workspaceRoot, $"home-{Guid.NewGuid():N}");
         Directory.CreateDirectory(home);
 
-        if (IsPortableMode)
+        if (IsPortableMode && string.IsNullOrEmpty(PluginNupkgPath))
         {
             // Portable bundles auto-discover bundled-plugins/ next to the executable.
             return home;

@@ -643,8 +643,13 @@ if [[ "${VARIANT}" == "lite" ]]; then
     "--target-tfm" "${HOST_TFM}"
     "--exclude-from-single-file"
   )
+  # Co-trim against the raw (un-trimmed) .nupkg assemblies so the lite host preserves
+  # BCL facades/types (e.g. System.Runtime.Intrinsics for official BouncyCastle.Cryptography)
+  # needed when users later install or upgrade the plugin from a standard .nupkg.
+  # Because --exclude-from-single-file is set, raw plugin DLLs are excluded from the single-file
+  # host while Step 4 still ships the Tier-A slimmed payload under bundled-plugins/.
   for pkg_id in "${SELECTED_PKG_IDS[@]}"; do
-    COTRIM_ARGS+=("$(to_native_path "${PLUGINS_UNPACKED_DIR}/${pkg_id}")")
+    COTRIM_ARGS+=("$(to_native_path "${TMP_ROOT}/nupkg-raw/${pkg_id}")")
   done
   echo "==> Step 3/4: Generating co-trim targets and publishing lite Dotrack host v${HOST_VERSION}..."
   "${SLIM_PY}" "$(to_native_path "${SCRIPT_DIR}/slim-bundled-plugin.py")" "${COTRIM_ARGS[@]}"

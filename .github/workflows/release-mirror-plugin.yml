@@ -364,6 +364,18 @@ jobs:
             echo "${DEVICE_INIT_JSON}"
             grep -q '"fingerprint"' <<< "${DEVICE_INIT_JSON}"
             grep -q '"publicKey"' <<< "${DEVICE_INIT_JSON}"
+
+            if [[ "${VARIANT_PREFIX}" == "dotrack-plugin-mirror-lite" ]]; then
+              HOME_UPGRADE_DIR="${TMP_SMOKE}/home-${VARIANT_PREFIX}-nupkg"
+              mkdir -p "${HOME_UPGRADE_DIR}"
+              DOTNET_ROOT="" DOTRACK_HOME="${HOME_UPGRADE_DIR}" "${BIN}" plugin install "./artifacts/packages/dotrack-plugin-mirror.${RELEASE_VERSION}.nupkg" --output json >/dev/null
+              UPGRADE_LIST="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_UPGRADE_DIR}" "${BIN}" plugin list)"
+              echo "${UPGRADE_LIST}"
+              grep -q "\[enabled\]" <<< "${UPGRADE_LIST}"
+              UPGRADE_INIT_JSON="$(DOTNET_ROOT="" DOTRACK_HOME="${HOME_UPGRADE_DIR}" "${BIN}" mirror device init --allow-cleartext-fallback --output json)"
+              echo "${UPGRADE_INIT_JSON}"
+              grep -q '"fingerprint"' <<< "${UPGRADE_INIT_JSON}"
+            fi
           done
 
       - name: Upload portable bundle archives (${{ matrix.rid }})
