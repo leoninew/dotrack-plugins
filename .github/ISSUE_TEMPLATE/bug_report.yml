@@ -1,0 +1,47 @@
+name: Bug Report
+description: Report a bug in a Dotrack official plugin or mirror relay
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - dotrack-plugin-mirror (.NET plugin)
+        - dotrack-plugin-mirror-relay (Go relay)
+        - Self-contained bundle / packaging scripts
+        - Documentation / Agent skill
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Description
+      description: Clearly describe what happened and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Exact commands and minimal steps to reproduce the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Host OS, architecture, `dotrack version`, and `dotrack plugin list` (redact any private relay URLs or tokens).
+      placeholder: |
+        - Controller OS:
+        - Agent OS:
+        - dotrack / plugin / relay version:
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Output
+      description: Relevant `stderr` / `mirror service logs` output (redact tokens and private domains).
+      render: shell
