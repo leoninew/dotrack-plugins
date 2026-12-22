@@ -118,12 +118,12 @@ jobs:
           echo "==> Resolved plugin version: ${VERSION} (tag=${TAG_NAME}, host=${HOST_VERSION}, prerelease=${IS_PRERELEASE}, publish_nuget=${SHOULD_PUBLISH}, require_nuget=${REQUIRE_NUGET}, gh_release=${SHOULD_RELEASE})"
 
       - name: Setup .NET 8 LTS SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
 
       - name: Setup .NET 10 LTS SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
 
@@ -280,7 +280,7 @@ jobs:
           ssh-key: ${{ secrets.DOTRACK_DEPLOY_KEY }}
 
       - name: Setup .NET 10 LTS SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
 
