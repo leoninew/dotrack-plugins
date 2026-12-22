@@ -24,7 +24,7 @@ public static class MirrorRelayEndpoint
         if (string.IsNullOrWhiteSpace(raw))
         {
             throw new CommandUsageException(
-                $"Relay URL is required. Pass --relay <URL> or configure '{MirrorConfigurationKeys.RelayUrl}'.",
+                $"Relay URL is required. Pass --relay <URL>, configure '{MirrorConfigurationKeys.RelayUrl}' (e.g. `dotrack config set {MirrorConfigurationKeys.RelayUrl} <URL> --base`), or set {MirrorSettings.GetEnvironmentVariableName(MirrorConfigurationKeys.RelayUrl)}.",
                 commandName,
                 "--relay");
         }

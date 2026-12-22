@@ -469,11 +469,16 @@ public sealed class SetupAndProfileSettingsTests : IDisposable
     }
 
     [Fact]
-    public void MirrorSettings_FallsBackToBuiltInDefaultRelayUrl_AndUpHintSuggestsDefaultOnCachedRelayError()
+    public void MirrorSettings_ReturnsNullRelayUrlWhenUnconfigured_AndRespectsHostConfigOverride()
     {
         var freshCtx = new FakeCommandContext(tempRoot: _tempRoot) { ActiveProfile = "fresh-default" };
         var freshSettings = MirrorSettings.FromContext(freshCtx, new MirrorProfileSettingsStore());
-        Assert.Equal(MirrorProtocolConstants.DefaultRelayUrl, freshSettings.RelayUrl);
+        Assert.Null(freshSettings.RelayUrl);
+
+        var usageEx = Assert.Throws<CommandUsageException>(() =>
+            MirrorRelayEndpoint.ResolveBaseUri(null, freshSettings, "mirror up"));
+        Assert.Contains("dotrack config set mirror:relayUrl", usageEx.Message, StringComparison.Ordinal);
+        Assert.Contains("DOTRACK_MIRROR__RELAYURL", usageEx.Message, StringComparison.Ordinal);
 
         var hostConfigCtx = new FakeCommandContext(
             configValues: new Dictionary<string, string?>

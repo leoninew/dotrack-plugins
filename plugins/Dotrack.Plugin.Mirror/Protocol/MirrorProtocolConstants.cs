@@ -222,9 +222,6 @@ public static class MirrorProtocolConstants
     /// <summary>HKDF info string for agent-to-client (<c>STDOUT_DATA</c>/<c>STDERR_DATA</c>) key and base IV derivation.</summary>
     public const string E2eeInfoA2C = "dotrack-mirror-v1:e2ee:a2c";
 
-    /// <summary>Default public relay base URL used when no explicit relay is configured.</summary>
-    public const string DefaultRelayUrl = "https://relay.example.com";
-
     /// <summary>Default GitHub repository hosting <c>mirror-relay</c> releases.</summary>
     public const string DefaultRelayRepo = "leoninew/dotrack-plugins";
 

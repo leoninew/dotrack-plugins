@@ -365,9 +365,8 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             }
             catch (RelayRequestException ex)
             {
-                var relayHint = string.IsNullOrWhiteSpace(Relay) &&
-                    !string.Equals(normalizedRelayUrl, MirrorProtocolConstants.DefaultRelayUrl, StringComparison.OrdinalIgnoreCase)
-                    ? $" Hint: pass '-r {MirrorProtocolConstants.DefaultRelayUrl}' to switch away from cached relay '{normalizedRelayUrl}'."
+                var relayHint = string.IsNullOrWhiteSpace(Relay)
+                    ? $" Hint: pass '-r <relay-url>' or run 'dotrack config set {MirrorConfigurationKeys.RelayUrl} <relay-url> --base' if cached relay '{normalizedRelayUrl}' is unreachable or outdated."
                     : string.Empty;
                 context.Output.WriteError($"[mirror:{ex.ErrorCode}] {ex.Message}{relayHint}");
                 return MirrorProtocolConstants.ExitCodeTransportError;

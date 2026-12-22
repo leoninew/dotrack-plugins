@@ -14,7 +14,7 @@ HOST_VERSION=""
 HOST_VERSION_EXPLICIT="false"
 DOTRACK_REPO=""
 PACKAGES_DIR=""
-DEFAULT_RELAY="https://relay.example.com"
+DEFAULT_RELAY=""
 OUTPUT_DIR="${REPO_ROOT}/artifacts/bundle-dist"
 SKIP_TESTS="false"
 HOST_TFM="net10.0"
@@ -47,8 +47,8 @@ Options:
   --rid <csv>               Target RID(s), repeatable or comma-separated
                             Supported: win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64, osx-x64
                             Default: win-x64,win-arm64,linux-x64,linux-arm64,osx-arm64,osx-x64
-  --default-relay <url>     Default mirror relay URL for defaults/config.json
-                            (default: https://relay.example.com; pass "" to skip writing defaults/config.json)
+  --default-relay <url>     Optional default mirror relay URL to bake into defaults/config.json
+                            (default: none; allowCleartextSecretFallback=true is always written)
   --output <dir>            Output directory for archives and checksums.txt (default: ./artifacts/bundle-dist)
   --skip-tests              Skip running plugin unit tests before packing
   --keep-all-tfms           Keep all TFMs under bundled-plugins/<id>/dotrack/ (default: keep net10.0 only)
@@ -388,14 +388,21 @@ write_defaults_config() {
     "${py}" - "${relay_url}" "$(to_native_path "${dest_file}")" <<'PY'
 import json, sys
 url, dest = sys.argv[1], sys.argv[2]
+mirror_cfg = {"allowCleartextSecretFallback": True}
+if url:
+    mirror_cfg["relayUrl"] = url
 with open(dest, "w", encoding="utf-8", newline="\n") as f:
-    json.dump({"mirror": {"relayUrl": url, "allowCleartextSecretFallback": True}}, f, indent=2)
+    json.dump({"mirror": mirror_cfg}, f, indent=2)
     f.write("\n")
 PY
   else
-    local escaped
-    escaped="$(printf '%s' "${relay_url}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-    printf '{\n  "mirror": {\n    "relayUrl": "%s",\n    "allowCleartextSecretFallback": true\n  }\n}\n' "${escaped}" > "${dest_file}"
+    if [[ -n "${relay_url}" ]]; then
+      local escaped
+      escaped="$(printf '%s' "${relay_url}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+      printf '{\n  "mirror": {\n    "allowCleartextSecretFallback": true,\n    "relayUrl": "%s"\n  }\n}\n' "${escaped}" > "${dest_file}"
+    else
+      printf '{\n  "mirror": {\n    "allowCleartextSecretFallback": true\n  }\n}\n' > "${dest_file}"
+    fi
   fi
 }
 
@@ -647,9 +654,7 @@ for rid in "${VALID_RIDS[@]}"; do
     chmod 0755 "${BUNDLE_ROOT}/dotrack"
   fi
 
-  if [[ -n "${DEFAULT_RELAY}" ]]; then
-    write_defaults_config "${DEFAULT_RELAY}" "${BUNDLE_ROOT}/defaults/config.json"
-  fi
+  write_defaults_config "${DEFAULT_RELAY}" "${BUNDLE_ROOT}/defaults/config.json"
 
   for pkg_id in "${SELECTED_PKG_IDS[@]}"; do
     cp -R "${PLUGINS_UNPACKED_DIR}/${pkg_id}" "${BUNDLE_ROOT}/bundled-plugins/${pkg_id}"
