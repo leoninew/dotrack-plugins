@@ -460,9 +460,10 @@ public sealed class MirrorFileTransferRunner
         {
             return new TransferAttemptOutcome(EmitCancelled(context, jsonMode, options, requestId, localFullPath, options.RemotePath, 0, 0, 0, startedTs), false, false);
         }
-        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or IOException)
+        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or (IOException and not FileNotFoundException and not FileLoadException))
         {
-            var code = EmitFailure(context, jsonMode, options, requestId, localFullPath, options.RemotePath, MirrorErrorCodes.RelayUnreachable, $"Failed to connect to relay '{options.RelayBaseUri}': {ex.Message}", startedTs);
+            var detail = MirrorErrorCodes.FormatExceptionDetail(ex);
+            var code = EmitFailure(context, jsonMode, options, requestId, localFullPath, options.RemotePath, MirrorErrorCodes.RelayUnreachable, $"Failed to connect to relay '{options.RelayBaseUri}': {detail}", startedTs);
             return new TransferAttemptOutcome(code, false, false);
         }
 
@@ -524,9 +525,10 @@ public sealed class MirrorFileTransferRunner
                 var code = EmitFailure(context, jsonMode, options, requestId, localFullPath, options.RemotePath, MirrorErrorCodes.TransferTimeout, $"Timed out awaiting FILE_READY after {idleTimeout.TotalSeconds:0}s.", startedTs);
                 return new TransferAttemptOutcome(code, false, false);
             }
-            catch (Exception ex) when (ex is WebSocketException or MirrorProtocolException or IOException)
+            catch (Exception ex) when (ex is WebSocketException or MirrorProtocolException or (IOException and not FileNotFoundException and not FileLoadException))
             {
-                var code = EmitFailure(context, jsonMode, options, requestId, localFullPath, options.RemotePath, MirrorErrorCodes.TunnelDisconnected, $"Connection closed before FILE_READY: {ex.Message}", startedTs);
+                var detail = MirrorErrorCodes.FormatExceptionDetail(ex);
+                var code = EmitFailure(context, jsonMode, options, requestId, localFullPath, options.RemotePath, MirrorErrorCodes.TunnelDisconnected, $"Connection closed before FILE_READY: {detail}", startedTs);
                 return new TransferAttemptOutcome(code, false, false);
             }
 

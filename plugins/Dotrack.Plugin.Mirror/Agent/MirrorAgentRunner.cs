@@ -289,9 +289,10 @@ public sealed class MirrorAgentRunner
                     stopReason = "cancelled";
                     return ExitCodes.Cancelled;
                 }
-                catch (Exception ex) when (ex is WebSocketException or MirrorProtocolException or IOException or OperationCanceledException)
+                catch (Exception ex) when (ex is FileNotFoundException or FileLoadException)
                 {
-                    stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Tunnel connection error: {ex.Message}");
+                    var detail = MirrorErrorCodes.FormatExceptionDetail(ex);
+                    stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.InternalError}] Fatal runtime load error (will not reconnect): {detail}");
                     stderrWriter.Flush();
                     eventSink.Emit(new MirrorLifecycleEvent
                     {
@@ -299,7 +300,23 @@ public sealed class MirrorAgentRunner
                         AgentId = options.AgentId,
                         Generation = lastGeneration,
                         RelayUrl = normalizedRelayUrl,
-                        Reason = ex.Message,
+                        Reason = detail,
+                    });
+                    stopReason = "fatal_load_error";
+                    return ExitCodes.RuntimeError;
+                }
+                catch (Exception ex) when (IsTransientTunnelException(ex))
+                {
+                    var detail = MirrorErrorCodes.FormatExceptionDetail(ex);
+                    stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Tunnel connection error: {detail}");
+                    stderrWriter.Flush();
+                    eventSink.Emit(new MirrorLifecycleEvent
+                    {
+                        Event = "tunnel_disconnected",
+                        AgentId = options.AgentId,
+                        Generation = lastGeneration,
+                        RelayUrl = normalizedRelayUrl,
+                        Reason = detail,
                     });
                     outcome = SessionOutcome.Disconnected;
                 }
@@ -675,9 +692,10 @@ public sealed class MirrorAgentRunner
             await channel.CloseGracefullyAsync(WebSocketCloseStatus.NormalClosure, "agent stopping", CancellationToken.None).ConfigureAwait(false);
             return SessionOutcome.Cancelled;
         }
-        catch (Exception ex) when (ex is WebSocketException or MirrorProtocolException or IOException or OperationCanceledException)
+        catch (Exception ex) when (IsTransientTunnelException(ex))
         {
-            stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Session interrupted: {ex.Message}");
+            var detail = MirrorErrorCodes.FormatExceptionDetail(ex);
+            stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Session interrupted: {detail}");
             stderrWriter.Flush();
         }
         finally
@@ -1173,6 +1191,12 @@ public sealed class MirrorAgentRunner
             _ => ControlPlaneSchema.HostingModeForeground,
         };
     }
+
+    internal static bool IsTransientTunnelException(Exception exception) =>
+        exception is WebSocketException
+            or MirrorProtocolException
+            or OperationCanceledException
+            or (IOException and not FileNotFoundException and not FileLoadException);
 
     private static string? NormalizeOptional(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();

@@ -279,6 +279,110 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
     }
 
     [Fact]
+    public async Task MirrorAgentRunner_FileNotFoundAndFileLoadExceptions_FailFastWithoutReconnectingAndReportMissingFile()
+    {
+        var agentKp = Ed25519DeviceCrypto.GenerateKeyPair();
+        foreach (var (exceptionFactory, expectedType, expectedFile) in new (Func<Exception>, string, string)[]
+        {
+            (() => new FileNotFoundException(string.Empty, "System.Runtime.Intrinsics, Version=6.0.0.0"), "System.IO.FileNotFoundException", "System.Runtime.Intrinsics, Version=6.0.0.0"),
+            (() => new FileLoadException(string.Empty, "Missing.Runtime.Dependency"), "System.IO.FileLoadException", "Missing.Runtime.Dependency"),
+        })
+        {
+            var attempts = 0;
+            var connector = new FakeWebSocketConnector((_, _) =>
+            {
+                attempts++;
+                return Task.FromException<MirrorWebSocketFrameChannel>(exceptionFactory());
+            });
+
+            using var stderr = new StringWriter();
+            var runner = new MirrorAgentRunner(connector, (_, _) => Task.CompletedTask);
+            var exitCode = await runner.RunAsync(
+                new AgentRunnerOptions
+                {
+                    RelayBaseUri = new Uri("https://relay.example.com"),
+                    AgentId = "load-fail-agent",
+                    AgentDeviceId = "dev-loadfail0001",
+                    AgentPublicKey = agentKp.PublicKeyBase64Url,
+                    AgentFingerprint = agentKp.Fingerprint,
+                    AgentPrivateKeySeed = agentKp.SeedBase64Url,
+                    WorkDir = _tempRoot,
+                    DataDirectory = _tempRoot,
+                },
+                stderr);
+
+            Assert.Equal(ExitCodes.RuntimeError, exitCode);
+            Assert.Equal(1, attempts);
+            var errText = stderr.ToString();
+            Assert.Contains("[mirror:internal_error]", errText, StringComparison.Ordinal);
+            Assert.Contains(expectedType, errText, StringComparison.Ordinal);
+            Assert.Contains(expectedFile, errText, StringComparison.Ordinal);
+            Assert.DoesNotContain("[mirror:reconnect]", errText, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task MirrorAgentRunner_TransientErrorWithEmptyMessage_FallsBackToExceptionTypeName()
+    {
+        var agentKp = Ed25519DeviceCrypto.GenerateKeyPair();
+        using var cts = new CancellationTokenSource();
+        var attempts = 0;
+
+        var connector = new FakeWebSocketConnector((_, _) =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                return Task.FromException<MirrorWebSocketFrameChannel>(new System.Net.WebSockets.WebSocketException(string.Empty));
+            }
+
+            cts.Cancel();
+            return Task.FromException<MirrorWebSocketFrameChannel>(new OperationCanceledException(cts.Token));
+        });
+
+        using var stderr = new StringWriter();
+        var runner = new MirrorAgentRunner(connector, (_, _) => Task.CompletedTask);
+        var exitCode = await runner.RunAsync(
+            new AgentRunnerOptions
+            {
+                RelayBaseUri = new Uri("https://relay.example.com"),
+                AgentId = "empty-msg-agent",
+                AgentDeviceId = "dev-emptymsg0001",
+                AgentPublicKey = agentKp.PublicKeyBase64Url,
+                AgentFingerprint = agentKp.Fingerprint,
+                AgentPrivateKeySeed = agentKp.SeedBase64Url,
+                WorkDir = _tempRoot,
+                DataDirectory = _tempRoot,
+            },
+            stderr,
+            cts.Token);
+
+        Assert.Equal(ExitCodes.Cancelled, exitCode);
+        Assert.Equal(2, attempts);
+        Assert.Contains(
+            "[mirror:tunnel_disconnected] Tunnel connection error: System.Net.WebSockets.WebSocketException",
+            stderr.ToString(),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MirrorErrorCodes_FormatExceptionDetail_CoversBlankMessageFileNameAndInnerException()
+    {
+        var fnf = new FileNotFoundException(string.Empty, "System.Runtime.Intrinsics, Version=6.0.0.0");
+        var fnfDetail = MirrorErrorCodes.FormatExceptionDetail(fnf);
+        Assert.Contains("System.IO.FileNotFoundException", fnfDetail, StringComparison.Ordinal);
+        Assert.Contains("file='System.Runtime.Intrinsics, Version=6.0.0.0'", fnfDetail, StringComparison.Ordinal);
+
+        var nested = new IOException("Socket reset", new InvalidOperationException("TLS handshake failed"));
+        var nestedDetail = MirrorErrorCodes.FormatExceptionDetail(nested);
+        Assert.Equal("Socket reset; inner=TLS handshake failed", nestedDetail);
+
+        Assert.False(MirrorAgentRunner.IsTransientTunnelException(fnf));
+        Assert.False(MirrorAgentRunner.IsTransientTunnelException(new FileLoadException(string.Empty, "foo")));
+        Assert.True(MirrorAgentRunner.IsTransientTunnelException(new IOException("broken pipe")));
+    }
+
+    [Fact]
     public async Task MirrorPairingService_PersistsPinnedAgentPublicKeyAndRejectsFingerprintMismatch()
     {
         var agentKp = Ed25519DeviceCrypto.GenerateKeyPair();

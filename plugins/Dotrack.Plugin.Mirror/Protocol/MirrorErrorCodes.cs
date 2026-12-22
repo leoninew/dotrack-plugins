@@ -209,4 +209,45 @@ public static class MirrorErrorCodes
 
         return $"{trimmedMessage.TrimEnd('.')} (target: '{trimmedAgent}').";
     }
+
+    /// <summary>
+    /// Formats a non-empty diagnostic description for <paramref name="exception"/>, falling back to its type name
+    /// when <see cref="Exception.Message"/> is blank (for example under trimmed <c>UseSystemResourceKeys=true</c>
+    /// single-file builds) and appending missing assembly/file metadata or inner exception details when present.
+    /// </summary>
+    public static string FormatExceptionDetail(Exception exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+
+        var parts = new List<string>(capacity: 3);
+        var message = string.IsNullOrWhiteSpace(exception.Message)
+            ? exception.GetType().FullName ?? exception.GetType().Name
+            : exception.Message.Trim();
+        parts.Add(message);
+
+        var missingFile = exception switch
+        {
+            FileNotFoundException fnf => fnf.FileName,
+            FileLoadException fl => fl.FileName,
+            _ => null,
+        };
+        if (!string.IsNullOrWhiteSpace(missingFile) &&
+            !message.Contains(missingFile, StringComparison.Ordinal))
+        {
+            parts.Add($"file='{missingFile}'");
+        }
+
+        if (exception.InnerException is { } inner)
+        {
+            var innerDetail = string.IsNullOrWhiteSpace(inner.Message)
+                ? inner.GetType().FullName ?? inner.GetType().Name
+                : inner.Message.Trim();
+            if (!message.Contains(innerDetail, StringComparison.Ordinal))
+            {
+                parts.Add($"inner={innerDetail}");
+            }
+        }
+
+        return string.Join("; ", parts);
+    }
 }
