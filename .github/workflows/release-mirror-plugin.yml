@@ -290,7 +290,7 @@ jobs:
           python-version: '3.12'
 
       - name: Download packed plugin NuGet artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: dotrack-plugin-mirror-nupkg-${{ needs.release-plugin.outputs.version }}
           path: ./artifacts/packages
@@ -375,14 +375,14 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Download all 6 platform archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: dotrack-plugin-mirror-bundle-part-*
           path: ./artifacts/bundle-dist
           merge-multiple: true
 
       - name: Download plugin NuGet package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: dotrack-plugin-mirror-nupkg-${{ needs.release-plugin.outputs.version }}
           path: ./artifacts/packages
