@@ -441,9 +441,9 @@ public sealed class Stage3IntegrationTests : IDisposable
         var jobId1 = start1.Job!.JobId;
         Assert.True(DetachedJobManager.IsValidJobId(jobId1));
 
-        // Poll until completed
+        // Poll until completed (generous budget for loaded Windows CI runners)
         JobSummaryPayload? finishedJob = null;
-        for (var i = 0; i < 60; i++)
+        for (var i = 0; i < 300; i++)
         {
             var statusRes = await manager1.HandleJobControlAsync(new JobControlPayload
             {

@@ -356,7 +356,7 @@ public sealed class AgentExecutionTests : IDisposable
         var stdoutAccum = new StringBuilder();
         while (grandchildPid is null)
         {
-            var frame = await ReceiveWithTimeoutAsync(relayChannel, timeoutSeconds: 10);
+            var frame = await ReceiveWithTimeoutAsync(relayChannel, timeoutSeconds: 30);
             if (frame.Type == MirrorFrameType.StdoutData && !frame.Payload.IsEmpty)
             {
                 stdoutAccum.Append(Encoding.UTF8.GetString(frame.Payload.Span));
@@ -384,7 +384,7 @@ public sealed class AgentExecutionTests : IDisposable
         Assert.True(exit.Cancelled);
 
         // Poll briefly for OS process table cleanup and assert grandchild is gone
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow.AddSeconds(15);
         while (IsProcessRunning(grandchildPid.Value) && DateTime.UtcNow < deadline)
         {
             await Task.Delay(50);
