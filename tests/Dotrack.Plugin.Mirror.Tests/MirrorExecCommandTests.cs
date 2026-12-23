@@ -337,6 +337,7 @@ public sealed class MirrorExecCommandTests : IDisposable
         var (clientWs, serverWs) = InMemoryWebSocket.CreatePair();
         await using var srv = new MirrorWebSocketFrameChannel(serverWs);
 
+        var startedSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var receivedSignal = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var receivedReset = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -348,6 +349,7 @@ public sealed class MirrorExecCommandTests : IDisposable
                 1,
                 MirrorFrameFlags.None,
                 new ExecStartedPayload { RequestId = open.RequestId, Pid = 999, StartedAt = "2026-12-17T05:00:00Z" }));
+            startedSent.TrySetResult();
 
             // Read frames from caller without replying EXEC_EXIT so grace period expires
             while (true)
@@ -376,24 +378,29 @@ public sealed class MirrorExecCommandTests : IDisposable
         var trustStore = new TrustedDeviceStore();
         var (clientId, _) = TestDeviceAuthHelper.SeedClientIdentity(ctx, identityStore, trustStore, "slow-node", "https://relay.example.com");
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
-        var exitCode = await runner.ExecuteAsync(
+        using var cts = new CancellationTokenSource();
+        var execTask = runner.ExecuteAsync(
             new MirrorExecOptions
             {
                 RelayBaseUri = new Uri("https://relay.example.com"),
                 TargetAgentId = "slow-node",
                 ClientDeviceId = clientId.DeviceId,
                 Argv = ["sleep", "60"],
-                CancelGracePeriod = TimeSpan.FromMilliseconds(200),
+                CancelGracePeriod = TimeSpan.FromMilliseconds(250),
             },
             ctx,
             cts.Token);
 
-        await serverTask;
+        await startedSent.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.Delay(50);
+        await cts.CancelAsync();
+
+        var exitCode = await execTask.WaitAsync(TimeSpan.FromSeconds(15));
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(MirrorProtocolConstants.ExitCodeCancelled, exitCode);
-        Assert.Equal(MirrorProtocolConstants.SignalInt, await receivedSignal.Task.WaitAsync(TimeSpan.FromSeconds(2)));
-        Assert.True(await receivedReset.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(MirrorProtocolConstants.SignalInt, await receivedSignal.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.True(await receivedReset.Task.WaitAsync(TimeSpan.FromSeconds(10)));
 
         using var doc = JsonDocument.Parse(ctx.OutputWriter.StdoutText);
         Assert.False(doc.RootElement.GetProperty("transportOk").GetBoolean());

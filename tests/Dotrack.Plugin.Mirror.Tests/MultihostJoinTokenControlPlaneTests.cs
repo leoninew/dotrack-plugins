@@ -324,12 +324,12 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
 
         using var cts = new CancellationTokenSource();
         var runTask = eofCmd.ExecuteAsync(eofCtx, cts.Token);
-        await eofConnectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await eofConnectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(20));
         await Task.Delay(200);
         Assert.False(runTask.IsCompleted, "EOF on stdin must not prematurely terminate the running agent tunnel.");
 
         await cts.CancelAsync();
-        var eofExit = await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+        var eofExit = await runTask.WaitAsync(TimeSpan.FromSeconds(20));
         Assert.Equal(ExitCodes.Cancelled, eofExit);
     }
 

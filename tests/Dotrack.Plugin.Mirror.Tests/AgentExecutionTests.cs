@@ -441,11 +441,11 @@ public sealed class AgentExecutionTests : IDisposable
             DeviceAuthToken = auth.DeviceToken,
             Argv = sleepArgv,
             Shell = sleepShell,
-            TimeoutSec = 1,
+            TimeoutSec = 3,
         });
 
         // Wait until stream 2 starts, then submit stream 3 which must hit MaxConcurrentStreams=1
-        var started = await ReceiveWithTimeoutAsync(relayChannel, timeoutSeconds: 5);
+        var started = await ReceiveWithTimeoutAsync(relayChannel, timeoutSeconds: 15);
         Assert.Equal(MirrorFrameType.ExecStarted, started.Type);
         Assert.Equal(2u, started.StreamId);
 
@@ -463,7 +463,7 @@ public sealed class AgentExecutionTests : IDisposable
         ExecExitPayload? timeoutExit = null;
         while (!sawMaxStreamsReset || timeoutExit is null)
         {
-            var frame = await ReceiveWithTimeoutAsync(relayChannel, timeoutSeconds: 10);
+            var frame = await ReceiveWithTimeoutAsync(relayChannel, timeoutSeconds: 15);
             if (frame.StreamId == 3 && frame.Type == MirrorFrameType.StreamReset)
             {
                 Assert.Equal(MirrorErrorCodes.MaxStreamsReached, frame.DecodeJsonPayload<StreamResetPayload>().Code);

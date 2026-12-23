@@ -10,6 +10,10 @@ updates:
     schedule:
       interval: "weekly"
     target-branch: "develop"
+    ignore:
+      # coder/websocket >= 1.8.17 bumps go.mod to go 1.26; defer until relay Dockerfiles move off golang:1.25-alpine.
+      - dependency-name: "github.com/coder/websocket"
+        versions: [">= 1.8.17"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
