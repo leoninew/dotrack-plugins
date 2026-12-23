@@ -30,6 +30,9 @@ public sealed class ClientWebSocketConnector : IMirrorWebSocketConnector
 
         var socket = new ClientWebSocket();
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(MirrorProtocolConstants.HeartbeatIntervalSeconds);
+#if NET9_0_OR_GREATER
+        socket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(MirrorProtocolConstants.HeartbeatTimeoutSeconds);
+#endif
 
         try
         {

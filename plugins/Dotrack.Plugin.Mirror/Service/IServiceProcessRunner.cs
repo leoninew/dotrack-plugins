@@ -69,6 +69,13 @@ public interface IServicePlatformProvider
     /// non-admin user-scoped <c>LogonTrigger</c> Task Scheduler XML registration.
     /// </summary>
     string? WindowsUserId => null;
+
+    /// <summary>
+    /// Optional allowlisted non-secret runtime environment variables captured from the installing shell
+    /// (such as <c>DOTNET_ROOT</c>, <c>DOTNET_ROOT_ARM64</c>, <c>DOTNET_ROOT_X64</c>, and Unix <c>PATH</c>)
+    /// to propagate into user-level background service definitions.
+    /// </summary>
+    IReadOnlyDictionary<string, string>? ServiceEnvironmentVariables => null;
 }
 
 /// <summary>
@@ -277,6 +284,48 @@ public sealed class SystemServicePlatformProvider : IServicePlatformProvider
 
     /// <inheritdoc />
     public string? WindowsUserId => ResolveWindowsUserId();
+
+    /// <inheritdoc />
+    public IReadOnlyDictionary<string, string>? ServiceEnvironmentVariables => ResolveServiceEnvironmentVariables();
+
+    private IReadOnlyDictionary<string, string>? ResolveServiceEnvironmentVariables()
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        TryCaptureAllowed(result, "DOTNET_ROOT");
+        TryCaptureAllowed(result, "DOTNET_ROOT_ARM64");
+        TryCaptureAllowed(result, "DOTNET_ROOT_X64");
+
+        if (Platform == ServicePlatformKind.Windows)
+        {
+            TryCaptureAllowed(result, "DOTNET_ROOT(x86)");
+        }
+        else
+        {
+            TryCaptureAllowed(result, "PATH");
+        }
+
+        return result.Count > 0 ? result : null;
+    }
+
+    private void TryCaptureAllowed(Dictionary<string, string> target, string key)
+    {
+        var value = NormalizeSingleLine(_envProvider.GetEnvironmentVariable(key));
+        if (!string.IsNullOrEmpty(value))
+        {
+            target[key] = value;
+        }
+    }
+
+    private static string? NormalizeSingleLine(string? value)
+    {
+        var normalized = NormalizeOptional(value);
+        if (string.IsNullOrEmpty(normalized))
+        {
+            return null;
+        }
+
+        return normalized.IndexOfAny(['\r', '\n', '\0']) >= 0 ? null : normalized;
+    }
 
     private static string? ResolveWindowsUserId()
     {

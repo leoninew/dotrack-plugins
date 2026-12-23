@@ -101,6 +101,7 @@ public sealed class MirrorServiceInstallCommand : CommandBase<MirrorServiceComma
                 RelayUrl = normalizedRelay,
                 AgentId = validatedAgentId,
                 WorkDir = resolvedWorkDir,
+                AllowCleartextFallback = settings.AllowCleartextSecretFallback,
                 StartImmediately = !NoStart,
             },
             cancellationToken).ConfigureAwait(false);

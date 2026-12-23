@@ -53,10 +53,28 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         var controlPlane = new AgentControlPlane(runtimeStore, controlStore, new TrustedDeviceStore(), new JoinCodeStore());
         var profileStore = new MirrorProfileSettingsStore();
 
+        var ctx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot) { ActiveProfile = "office" };
+        var dataDir = ctx.Paths.DataDirectory;
+
         var calls = new List<(string FileName, IReadOnlyList<string> Args)>();
         var runner = new FakeServiceProcessRunner((file, args) =>
         {
             calls.Add((file, args.ToArray()));
+            if (file == "schtasks" && args.Contains("/Run"))
+            {
+                runtimeStore.Write(dataDir, new AgentRuntimeState
+                {
+                    Pid = 9001,
+                    InstanceNonce = "win-nonce-0001",
+                    HostingMode = ControlPlaneSchema.HostingModeService,
+                    AgentId = "win-office",
+                    RelayUrl = "https://relay.example.com",
+                    State = "connected",
+                    Generation = 4,
+                    StartedAt = DateTimeOffset.UtcNow.ToString("O"),
+                });
+            }
+
             if (file == "schtasks" && args.Contains("/Query"))
             {
                 return new ServiceProcessResult(0, "TaskName: \\DotrackMirrorAgent-office\r\nStatus: Running\r\n", string.Empty);
@@ -76,8 +94,6 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         };
 
         var manager = new AgentServiceManager(runner, platform, controlPlane);
-        var ctx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot) { ActiveProfile = "office" };
-        var dataDir = ctx.Paths.DataDirectory;
 
         // 1. Install
         var installCmd = new MirrorServiceInstallCommand(manager, profileStore)
@@ -243,12 +259,28 @@ public sealed class ServiceAndShortcutsTests : IDisposable
     [Fact]
     public async Task AgentServiceManager_LinuxSystemdUser_GeneratesPureLfUnitAndInvokesSystemctlUser()
     {
-        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => false);
+        var dataDir = Path.Combine(_tempRoot, "linux-data");
+        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static pid => pid == 6101);
         var controlPlane = new AgentControlPlane(runtimeStore, new AgentControlCommandStore(), new TrustedDeviceStore(), new JoinCodeStore());
         var calls = new List<(string FileName, IReadOnlyList<string> Args)>();
         var runner = new FakeServiceProcessRunner((file, args) =>
         {
             calls.Add((file, args.ToArray()));
+            if (file == "systemctl" && args.Contains("--now"))
+            {
+                runtimeStore.Write(dataDir, new AgentRuntimeState
+                {
+                    Pid = 6101,
+                    InstanceNonce = "linux-nonce-0001",
+                    HostingMode = ControlPlaneSchema.HostingModeService,
+                    AgentId = "linux-node-01",
+                    RelayUrl = "https://relay.example.com",
+                    State = "connecting",
+                    Generation = 0,
+                    StartedAt = DateTimeOffset.UtcNow.ToString("O"),
+                });
+            }
+
             if (file == "systemctl" && args.Contains("is-active"))
             {
                 return new ServiceProcessResult(0, "active\n", string.Empty);
@@ -268,7 +300,6 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         };
 
         var manager = new AgentServiceManager(runner, platform, controlPlane);
-        var dataDir = Path.Combine(_tempRoot, "linux-data");
 
         var installRes = await manager.InstallAsync(new AgentServiceInstallOptions
         {
@@ -316,12 +347,27 @@ public sealed class ServiceAndShortcutsTests : IDisposable
     [Fact]
     public async Task AgentServiceManager_MacOsLaunchd_GeneratesValidPlistAndInvokesLaunchctl()
     {
-        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => false);
+        var dataDir = Path.Combine(_tempRoot, "mac-data");
+        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static pid => pid == 4567);
         var controlPlane = new AgentControlPlane(runtimeStore, new AgentControlCommandStore(), new TrustedDeviceStore(), new JoinCodeStore());
         var calls = new List<(string FileName, IReadOnlyList<string> Args)>();
         var runner = new FakeServiceProcessRunner((file, args) =>
         {
             calls.Add((file, args.ToArray()));
+            if (file == "launchctl" && args[0] == "load")
+            {
+                runtimeStore.Write(dataDir, new AgentRuntimeState
+                {
+                    Pid = 4567,
+                    InstanceNonce = "mac-nonce-0001",
+                    HostingMode = ControlPlaneSchema.HostingModeService,
+                    AgentId = "mac-studio",
+                    State = "connected",
+                    Generation = 1,
+                    StartedAt = DateTimeOffset.UtcNow.ToString("O"),
+                });
+            }
+
             if (file == "launchctl" && args[0] == "list")
             {
                 return new ServiceProcessResult(0, "{\n  \"PID\" = 4567;\n};\n", string.Empty);
@@ -339,7 +385,6 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         };
 
         var manager = new AgentServiceManager(runner, platform, controlPlane);
-        var dataDir = Path.Combine(_tempRoot, "mac-data");
 
         var installRes = await manager.InstallAsync(new AgentServiceInstallOptions
         {
@@ -416,13 +461,18 @@ public sealed class ServiceAndShortcutsTests : IDisposable
     [Fact]
     public async Task MirrorUpCommand_ExplicitBackgroundMode_InstallsServiceIssues15MinJoinTokenAndExitsImmediately_AndShowsForegroundTipOnFailure()
     {
-        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => false);
+        var servicePidAlive = false;
+        var launchCounter = 0;
+        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: pid => servicePidAlive && pid == 4242);
         var controlStore = new AgentControlCommandStore();
         var trustStore = new TrustedDeviceStore();
         var joinCodeStore = new JoinCodeStore();
         var identityStore = new DeviceIdentityStore();
         var profileStore = new MirrorProfileSettingsStore();
         var controlPlane = new AgentControlPlane(runtimeStore, controlStore, trustStore, joinCodeStore);
+
+        var ctx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot) { ActiveProfile = "bg-prof" };
+        var dataDir = ctx.Paths.DataDirectory;
 
         var failServiceInstall = false;
         var serviceCalls = new List<(string FileName, IReadOnlyList<string> Args)>();
@@ -432,6 +482,23 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             if (failServiceInstall)
             {
                 return new ServiceProcessResult(1, string.Empty, "Permission denied creating unit symlink");
+            }
+
+            if (file == "systemctl" && args.Contains("--now"))
+            {
+                servicePidAlive = true;
+                var launchNo = Interlocked.Increment(ref launchCounter);
+                runtimeStore.Write(dataDir, new AgentRuntimeState
+                {
+                    Pid = 4242,
+                    InstanceNonce = $"bg-nonce-{launchNo:d4}",
+                    HostingMode = ControlPlaneSchema.HostingModeService,
+                    AgentId = "bg-agent-01",
+                    RelayUrl = "https://relay.example.com",
+                    State = "connected",
+                    Generation = launchNo,
+                    StartedAt = DateTimeOffset.UtcNow.ToString("O"),
+                });
             }
 
             return new ServiceProcessResult(0, "OK", string.Empty);
@@ -458,7 +525,6 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             controlCommandStore: controlStore);
 
         using var httpClient = new HttpClient();
-        var ctx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot) { ActiveProfile = "bg-prof" };
         var cmd = new MirrorUpCommand(
             new RelayHttpClient(httpClient),
             identityStore,
@@ -498,6 +564,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         }
 
         // Verify --no-join-code skips token issuance while still installing/starting background service
+        servicePidAlive = false;
         var noCodeCtx = new FakeCommandContext(OutputFormat.Json, secretStore: ctx.SecretStore, tempRoot: _tempRoot) { ActiveProfile = "bg-prof" };
         var noCodeCmd = new MirrorUpCommand(
             new RelayHttpClient(httpClient),
@@ -526,6 +593,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         }
 
         // Verify background service failure returns RuntimeError with actionable foreground default tip
+        servicePidAlive = false;
         failServiceInstall = true;
         var failCtx = new FakeCommandContext(OutputFormat.Text, secretStore: ctx.SecretStore, tempRoot: _tempRoot) { ActiveProfile = "bg-prof" };
         var failCmd = new MirrorUpCommand(
@@ -961,6 +1029,285 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         Assert.Contains("Hosting Mode : detached", statusCtx.OutputWriter.StdoutText, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task AgentServiceManager_PropagatesAllowlistedRuntimeEnvAndExcludesSecretsAcrossAllPlatforms()
+    {
+        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => false);
+        var controlPlane = new AgentControlPlane(runtimeStore, new AgentControlCommandStore(), new TrustedDeviceStore(), new JoinCodeStore());
+        var noopRunner = new FakeServiceProcessRunner((_, _) => new ServiceProcessResult(0, string.Empty, string.Empty));
+
+        // 1. Verify SystemServicePlatformProvider allowlists only non-secret runtime env vars and filters multiline values
+        var fakeEnv = new DictionaryEnvProvider(new Dictionary<string, string?>
+        {
+            ["DOTRACK_HOME"] = "/srv/custom-home",
+            ["DOTNET_ROOT"] = "/Users/dev/.vfox/sdks/dotnet",
+            ["DOTNET_ROOT_ARM64"] = "/Users/dev/.vfox/sdks/dotnet-arm64",
+            ["DOTNET_ROOT_X64"] = "/Users/dev/.vfox/sdks/dotnet-x64",
+            ["DOTNET_ROOT(x86)"] = @"C:\dotnet\x86",
+            ["PATH"] = "/Users/dev/.local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+            ["DOTRACK_MIRROR_JOIN_TOKEN"] = "dmj1_super_secret_token",
+            ["GITHUB_TOKEN"] = "ghp_super_secret",
+            ["AWS_SECRET_ACCESS_KEY"] = "aws_secret",
+        });
+        var sysPlatform = new SystemServicePlatformProvider(fakeEnv);
+        var capturedSysEnv = sysPlatform.ServiceEnvironmentVariables;
+        Assert.NotNull(capturedSysEnv);
+        Assert.Equal("/Users/dev/.vfox/sdks/dotnet", capturedSysEnv["DOTNET_ROOT"]);
+        Assert.Equal("/Users/dev/.vfox/sdks/dotnet-arm64", capturedSysEnv["DOTNET_ROOT_ARM64"]);
+        Assert.Equal("/Users/dev/.vfox/sdks/dotnet-x64", capturedSysEnv["DOTNET_ROOT_X64"]);
+        Assert.False(capturedSysEnv.ContainsKey("DOTRACK_MIRROR_JOIN_TOKEN"));
+        Assert.False(capturedSysEnv.ContainsKey("GITHUB_TOKEN"));
+        Assert.False(capturedSysEnv.ContainsKey("AWS_SECRET_ACCESS_KEY"));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(@"C:\dotnet\x86", capturedSysEnv["DOTNET_ROOT(x86)"]);
+            Assert.False(capturedSysEnv.ContainsKey("PATH"));
+        }
+        else
+        {
+            Assert.Equal("/Users/dev/.local/bin:/opt/homebrew/bin:/usr/bin:/bin", capturedSysEnv["PATH"]);
+        }
+
+        // Multiline env value must be rejected to prevent service definition injection
+        var multilinePlatform = new SystemServicePlatformProvider(new DictionaryEnvProvider(new Dictionary<string, string?>
+        {
+            ["DOTNET_ROOT"] = "/valid/path\nExecStart=/evil",
+        }));
+        Assert.Null(multilinePlatform.ServiceEnvironmentVariables);
+
+        // 2. macOS plist: includes DOTNET_ROOT*, PATH, XML-escapes special chars, excludes secrets & forbids overriding HOSTING_MODE/DOTRACK_HOME
+        var macPlatform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.MacOS,
+            UserHomeDirectory = Path.Combine(_tempRoot, "env-mac-home"),
+            CurrentProcessPath = "/Users/dev/.dotnet/tools/dotrack",
+            DotrackHomeOverride = "/Users/dev/dotrack-home",
+            ServiceEnvironmentVariables = new Dictionary<string, string>
+            {
+                ["DOTNET_ROOT"] = "/Users/dev/.vfox/sdks/dotnet",
+                ["DOTNET_ROOT_ARM64"] = "/Users/dev/.vfox/sdks/dotnet & tools",
+                ["PATH"] = "/Users/dev/.local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+                ["DOTRACK_MIRROR_HOSTING_MODE"] = "tampered",
+                ["DOTRACK_HOME"] = "/tampered",
+                ["DOTRACK_MIRROR_JOIN_TOKEN"] = "dmj1_secret_must_never_write",
+                ["GITHUB_TOKEN"] = "ghp_must_never_write",
+            },
+        };
+        var macManager = new AgentServiceManager(noopRunner, macPlatform, controlPlane);
+        var macSpec = macManager.ResolveSpec(Path.Combine(_tempRoot, "env-mac-data"), "default");
+        var plist = macManager.RenderDefinition(macSpec, new AgentServiceInstallOptions { DataDirectory = Path.Combine(_tempRoot, "env-mac-data") });
+        var plistDoc = XDocument.Parse(plist);
+        Assert.Equal("plist", plistDoc.Root?.Name.LocalName);
+        Assert.Contains("<key>DOTRACK_MIRROR_HOSTING_MODE</key>\n    <string>service</string>", plist, StringComparison.Ordinal);
+        Assert.Contains("<key>DOTRACK_HOME</key>\n    <string>/Users/dev/dotrack-home</string>", plist, StringComparison.Ordinal);
+        Assert.Contains("<key>DOTNET_ROOT</key>\n    <string>/Users/dev/.vfox/sdks/dotnet</string>", plist, StringComparison.Ordinal);
+        Assert.Contains("<key>DOTNET_ROOT_ARM64</key>\n    <string>/Users/dev/.vfox/sdks/dotnet &amp; tools</string>", plist, StringComparison.Ordinal);
+        Assert.Contains("<key>PATH</key>\n    <string>/Users/dev/.local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>", plist, StringComparison.Ordinal);
+        Assert.DoesNotContain("tampered", plist, StringComparison.Ordinal);
+        Assert.DoesNotContain("dmj1_secret_must_never_write", plist, StringComparison.Ordinal);
+        Assert.DoesNotContain("GITHUB_TOKEN", plist, StringComparison.Ordinal);
+
+        // 3. Linux systemd unit: escapes %, \, " and excludes secrets
+        var linuxPlatform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.Linux,
+            UserHomeDirectory = Path.Combine(_tempRoot, "env-linux-home"),
+            XdgConfigHome = Path.Combine(_tempRoot, "env-linux-xdg"),
+            CurrentProcessPath = "/home/dev/.dotnet/tools/dotrack",
+            ServiceEnvironmentVariables = new Dictionary<string, string>
+            {
+                ["DOTNET_ROOT"] = "/home/dev/.vfox/sdks/dotnet%10",
+                ["PATH"] = "/home/dev/.local/bin:/usr/bin:/bin",
+                ["DOTNET_ROOT(x86)"] = "/ignored-on-linux",
+                ["SECRET_KEY"] = "never-written",
+            },
+        };
+        var linuxManager = new AgentServiceManager(noopRunner, linuxPlatform, controlPlane);
+        var linuxSpec = linuxManager.ResolveSpec(Path.Combine(_tempRoot, "env-linux-data"), "default");
+        var unit = linuxManager.RenderDefinition(linuxSpec, new AgentServiceInstallOptions { DataDirectory = Path.Combine(_tempRoot, "env-linux-data") });
+        Assert.Contains("Environment=\"DOTNET_ROOT=/home/dev/.vfox/sdks/dotnet%%10\"", unit, StringComparison.Ordinal);
+        Assert.Contains("Environment=\"PATH=/home/dev/.local/bin:/usr/bin:/bin\"", unit, StringComparison.Ordinal);
+        Assert.DoesNotContain("DOTNET_ROOT(x86)", unit, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET_KEY", unit, StringComparison.Ordinal);
+
+        // 4. Windows cmd launcher: includes DOTNET_ROOT*, escapes %, excludes PATH and secrets
+        var winPlatform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.Windows,
+            UserHomeDirectory = Path.Combine(_tempRoot, "env-win-home"),
+            CurrentProcessPath = @"C:\Users\dev\.dotnet\tools\dotrack.exe",
+            ServiceEnvironmentVariables = new Dictionary<string, string>
+            {
+                ["DOTNET_ROOT"] = @"C:\sdks\dotnet%10",
+                ["DOTNET_ROOT(x86)"] = @"C:\sdks\dotnet-x86",
+                ["PATH"] = @"C:\Windows\System32",
+                ["SECRET_TOKEN"] = "never-written",
+            },
+        };
+        var winManager = new AgentServiceManager(noopRunner, winPlatform, controlPlane);
+        var winSpec = winManager.ResolveSpec(Path.Combine(_tempRoot, "env-win-data"), "default");
+        var cmd = winManager.RenderDefinition(winSpec, new AgentServiceInstallOptions { DataDirectory = Path.Combine(_tempRoot, "env-win-data") });
+        Assert.Contains("set \"DOTNET_ROOT=C:\\sdks\\dotnet%%10\"", cmd, StringComparison.Ordinal);
+        Assert.Contains("set \"DOTNET_ROOT(x86)=C:\\sdks\\dotnet-x86\"", cmd, StringComparison.Ordinal);
+        Assert.DoesNotContain("set \"PATH=", cmd, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET_TOKEN", cmd, StringComparison.Ordinal);
+
+        // 5. MirrorServiceInstallCommand forwards profile AllowCleartextSecretFallback
+        var profileStore = new MirrorProfileSettingsStore();
+        var installCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot) { ActiveProfile = "headless" };
+        profileStore.Update(installCtx.Paths.DataDirectory, "headless", static p => p with { AllowCleartextSecretFallback = true });
+        var installCmd = new MirrorServiceInstallCommand(linuxManager, profileStore) { NoStart = true };
+        Assert.Equal(ExitCodes.Success, await installCmd.ExecuteAsync(installCtx));
+        var headlessSpec = linuxManager.ResolveSpec(installCtx.Paths.DataDirectory, "headless");
+        Assert.Contains("--allow-cleartext-fallback", File.ReadAllText(headlessSpec.DefinitionPath), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AgentServiceManager_ServiceStartupReadiness_FailsWithLogTailAndBlocksJoinTokenWhenServiceCrashes()
+    {
+        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static pid => pid == 7171);
+        var controlStore = new AgentControlCommandStore();
+        var trustStore = new TrustedDeviceStore();
+        var joinCodeStore = new JoinCodeStore();
+        var identityStore = new DeviceIdentityStore();
+        var profileStore = new MirrorProfileSettingsStore();
+        var controlPlane = new AgentControlPlane(runtimeStore, controlStore, trustStore, joinCodeStore);
+
+        var platform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.MacOS,
+            UserHomeDirectory = Path.Combine(_tempRoot, "crash-mac-home"),
+            CurrentProcessPath = "/Users/dev/.dotnet/tools/dotrack",
+        };
+
+        // Case 1: launchctl load returns 0, but launchd child immediately crashes with missing .NET runtime ->
+        // InstallAsync must fail with log tail and MirrorUpCommand (-b) must NOT issue a dmj1_ join token.
+        var ctx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot) { ActiveProfile = "mac-crash" };
+        var dataDir = ctx.Paths.DataDirectory;
+
+        var crashRunner = new FakeServiceProcessRunner((file, args) =>
+        {
+            if (file == "launchctl" && args[0] == "load")
+            {
+                var logPath = Path.Combine(dataDir, "mirror", "logs", "agent-mac-crash.log");
+                Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+                File.WriteAllText(
+                    logPath,
+                    "You must install .NET to run this application.\n.NET location: Not found\nDOTNET_ROOT = <not set>\n");
+            }
+
+            return new ServiceProcessResult(0, string.Empty, string.Empty);
+        });
+
+        var serviceManager = new AgentServiceManager(
+            crashRunner,
+            platform,
+            controlPlane,
+            detachedLauncher: null,
+            detachedReadyTimeout: TimeSpan.FromMilliseconds(50),
+            detachedPollInterval: TimeSpan.FromMilliseconds(5),
+            delayAsync: static (_, _) => Task.CompletedTask,
+            serviceReadyTimeout: TimeSpan.FromMilliseconds(30));
+
+        var agentRunner = new MirrorAgentRunner(
+            new FakeWebSocketConnector((_, _) => throw new InvalidOperationException("Must not connect foreground.")),
+            trustStore: trustStore,
+            joinCodeStore: joinCodeStore,
+            runtimeStateStore: runtimeStore,
+            controlCommandStore: controlStore);
+
+        using var httpClient = new HttpClient();
+        var upCmd = new MirrorUpCommand(
+            new RelayHttpClient(httpClient),
+            identityStore,
+            profileStore,
+            agentRunner,
+            new ToolCapabilityProber(),
+            controlPlane,
+            runtimeStore,
+            serviceManager,
+            joinCodeStore)
+        {
+            Relay = "https://relay.example.com",
+            AgentId = "mac-crash-node",
+            Background = true,
+            SkipProbe = true,
+            AllowCleartextFallback = true,
+        };
+
+        Assert.Equal(ExitCodes.RuntimeError, await upCmd.ExecuteAsync(ctx));
+        Assert.Contains("service_start_failed", ctx.OutputWriter.StderrText, StringComparison.Ordinal);
+        Assert.Contains(".NET location: Not found", ctx.OutputWriter.StderrText, StringComparison.Ordinal);
+        Assert.Contains("dotrack mirror service logs", ctx.OutputWriter.StderrText, StringComparison.Ordinal);
+        Assert.Empty(joinCodeStore.ListActive(dataDir));
+
+        using (var doc = JsonDocument.Parse(ctx.OutputWriter.StdoutText))
+        {
+            Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("service_start_failed", doc.RootElement.GetProperty("errorCode").GetString());
+            Assert.False(doc.RootElement.TryGetProperty("joinToken", out _));
+        }
+
+        // Case 2: Fast-fail when a new agent instance immediately writes state=stopped (e.g. auth_failed)
+        var fastFailRunner = new FakeServiceProcessRunner((file, args) =>
+        {
+            if (file == "launchctl" && args[0] == "load")
+            {
+                var logPath = Path.Combine(dataDir, "mirror", "logs", "agent-mac-crash.log");
+                File.WriteAllText(logPath, "[mirror:auth_failed] Unknown agent public key\n");
+                runtimeStore.Write(dataDir, new AgentRuntimeState
+                {
+                    Pid = 7172,
+                    InstanceNonce = "fast-fail-nonce",
+                    HostingMode = ControlPlaneSchema.HostingModeService,
+                    AgentId = "mac-crash-node",
+                    State = "stopped",
+                    StartedAt = DateTimeOffset.UtcNow.ToString("O"),
+                });
+            }
+
+            return new ServiceProcessResult(0, string.Empty, string.Empty);
+        });
+        var fastFailMgr = new AgentServiceManager(
+            fastFailRunner,
+            platform,
+            controlPlane,
+            detachedLauncher: null,
+            serviceReadyTimeout: TimeSpan.FromSeconds(10),
+            detachedPollInterval: TimeSpan.FromMilliseconds(5),
+            delayAsync: static (_, _) => Task.CompletedTask);
+        var fastFailStart = await fastFailMgr.StartAsync(dataDir, "mac-crash");
+        Assert.False(fastFailStart.Ok);
+        Assert.Equal("service_start_failed", fastFailStart.ErrorCode);
+        Assert.Contains("exited immediately during startup", fastFailStart.Message, StringComparison.Ordinal);
+        Assert.Contains("[mirror:auth_failed]", fastFailStart.Message, StringComparison.Ordinal);
+
+        // Case 3: StartAsync succeeds and returns Pid once service reports healthy runtime
+        var healthyRunner = new FakeServiceProcessRunner((file, args) =>
+        {
+            if (file == "launchctl" && args[0] == "load")
+            {
+                runtimeStore.Write(dataDir, new AgentRuntimeState
+                {
+                    Pid = 7171,
+                    InstanceNonce = "healthy-nonce",
+                    HostingMode = ControlPlaneSchema.HostingModeService,
+                    AgentId = "mac-crash-node",
+                    State = "connected",
+                    Generation = 1,
+                    StartedAt = DateTimeOffset.UtcNow.ToString("O"),
+                });
+            }
+
+            return new ServiceProcessResult(0, string.Empty, string.Empty);
+        });
+        var healthyMgr = new AgentServiceManager(healthyRunner, platform, controlPlane);
+        var healthyStart = await healthyMgr.StartAsync(dataDir, "mac-crash");
+        Assert.True(healthyStart.Ok);
+        Assert.True(healthyStart.Running);
+        Assert.Equal(7171, healthyStart.Pid);
+    }
+
     private static async Task<string> RunCmdAsync(string cmdPath, string rawArgs)
     {
         var startInfo = new ProcessStartInfo
@@ -1007,5 +1354,13 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         public string? DotrackHomeOverride { get; init; }
 
         public string? WindowsUserId { get; init; }
+
+        public IReadOnlyDictionary<string, string>? ServiceEnvironmentVariables { get; init; }
+    }
+
+    private sealed class DictionaryEnvProvider(IReadOnlyDictionary<string, string?> values) : IEnvironmentVariableProvider
+    {
+        public string? GetEnvironmentVariable(string name) =>
+            values.TryGetValue(name, out var value) ? value : null;
     }
 }

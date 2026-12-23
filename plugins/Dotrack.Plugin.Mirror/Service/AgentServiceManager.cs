@@ -31,14 +31,23 @@ public sealed class AgentServiceManager
     };
 
     private const int DefaultDetachedReadyTimeoutSeconds = 5;
+    private const int DefaultServiceReadyTimeoutSeconds = 10;
     private const int DefaultDetachedPollIntervalMs = 150;
     private const int DetachedFailureLogTailLines = 20;
+
+    private static readonly string[] CommonAllowedServiceEnvKeys =
+    [
+        "DOTNET_ROOT",
+        "DOTNET_ROOT_ARM64",
+        "DOTNET_ROOT_X64",
+    ];
 
     private readonly IServiceProcessRunner _processRunner;
     private readonly IServicePlatformProvider _platformProvider;
     private readonly IAgentControlPlane _agentControlPlane;
     private readonly Func<DetachedProcessRequest, CancellationToken, Task<DetachedProcessStartResult>> _detachedLauncher;
     private readonly TimeSpan _detachedReadyTimeout;
+    private readonly TimeSpan _serviceReadyTimeout;
     private readonly TimeSpan _detachedPollInterval;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
 
@@ -56,7 +65,8 @@ public sealed class AgentServiceManager
             detachedLauncher: null,
             detachedReadyTimeout: null,
             detachedPollInterval: null,
-            delayAsync: null)
+            delayAsync: null,
+            serviceReadyTimeout: null)
     {
     }
 
@@ -67,13 +77,15 @@ public sealed class AgentServiceManager
         Func<DetachedProcessRequest, CancellationToken, Task<DetachedProcessStartResult>>? detachedLauncher,
         TimeSpan? detachedReadyTimeout = null,
         TimeSpan? detachedPollInterval = null,
-        Func<TimeSpan, CancellationToken, Task>? delayAsync = null)
+        Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
+        TimeSpan? serviceReadyTimeout = null)
     {
         _processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
         _platformProvider = platformProvider ?? throw new ArgumentNullException(nameof(platformProvider));
         _agentControlPlane = agentControlPlane ?? throw new ArgumentNullException(nameof(agentControlPlane));
         _detachedLauncher = detachedLauncher ?? StartDetachedProcessDefaultAsync;
         _detachedReadyTimeout = detachedReadyTimeout ?? TimeSpan.FromSeconds(DefaultDetachedReadyTimeoutSeconds);
+        _serviceReadyTimeout = serviceReadyTimeout ?? TimeSpan.FromSeconds(DefaultServiceReadyTimeoutSeconds);
         _detachedPollInterval = detachedPollInterval ?? TimeSpan.FromMilliseconds(DefaultDetachedPollIntervalMs);
         _delayAsync = delayAsync ?? (static (delay, ct) => Task.Delay(delay, ct));
     }
@@ -168,13 +180,13 @@ public sealed class AgentServiceManager
         ArgumentNullException.ThrowIfNull(options);
 
         var args = BuildAgentArguments(spec.Profile, options);
-        var dotrackHome = _platformProvider.DotrackHomeOverride;
+        var serviceEnv = BuildServiceEnvironment(spec.Platform, ControlPlaneSchema.HostingModeService);
 
         return spec.Platform switch
         {
-            ServicePlatformKind.Windows => RenderWindowsLauncher(spec, args, dotrackHome),
-            ServicePlatformKind.MacOS => RenderMacOsPlist(spec, args, dotrackHome),
-            _ => RenderLinuxSystemdUnit(spec, args, dotrackHome),
+            ServicePlatformKind.Windows => RenderWindowsLauncher(spec, args, serviceEnv),
+            ServicePlatformKind.MacOS => RenderMacOsPlist(spec, args, serviceEnv),
+            _ => RenderLinuxSystemdUnit(spec, args, serviceEnv),
         };
     }
 
@@ -276,6 +288,11 @@ public sealed class AgentServiceManager
         var content = RenderDefinition(spec, options);
         WriteTextAtomic(spec.DefinitionPath, content);
 
+        var priorStatus = _agentControlPlane.GetStatus(options.DataDirectory);
+        var priorWasAlive = priorStatus.IsAlive;
+        var priorNonce = priorStatus.RuntimeState?.InstanceNonce;
+        var priorStartedAt = priorStatus.RuntimeState?.StartedAt;
+
         switch (spec.Platform)
         {
             case ServicePlatformKind.Windows:
@@ -294,6 +311,7 @@ public sealed class AgentServiceManager
                 }
 
                 var running = false;
+                int? readyPid = null;
                 if (options.StartImmediately)
                 {
                     var run = await _processRunner.RunAsync(
@@ -305,6 +323,20 @@ public sealed class AgentServiceManager
                         return Failure("install", spec, installed: true, "service_start_failed", FormatProcessError("schtasks /Run", run));
                     }
 
+                    var readiness = await WaitForServiceReadinessAsync(
+                        "install",
+                        options.DataDirectory,
+                        spec,
+                        priorWasAlive,
+                        priorNonce,
+                        priorStartedAt,
+                        cancellationToken).ConfigureAwait(false);
+                    if (readiness.Failure is not null)
+                    {
+                        return readiness.Failure;
+                    }
+
+                    readyPid = readiness.Pid;
                     running = true;
                 }
 
@@ -316,7 +348,8 @@ public sealed class AgentServiceManager
                     message: running
                         ? $"Installed and started Windows user task '{spec.ServiceName}'."
                         : $"Installed Windows user task '{spec.ServiceName}' (not started).",
-                    hostingMode: running ? ControlPlaneSchema.HostingModeService : null);
+                    hostingMode: running ? ControlPlaneSchema.HostingModeService : null,
+                    pid: readyPid);
             }
 
             case ServicePlatformKind.MacOS:
@@ -328,6 +361,7 @@ public sealed class AgentServiceManager
                     cancellationToken).ConfigureAwait(false);
 
                 var running = false;
+                int? readyPid = null;
                 if (options.StartImmediately)
                 {
                     var load = await _processRunner.RunAsync(
@@ -339,6 +373,20 @@ public sealed class AgentServiceManager
                         return Failure("install", spec, installed: true, "service_start_failed", FormatProcessError("launchctl load", load));
                     }
 
+                    var readiness = await WaitForServiceReadinessAsync(
+                        "install",
+                        options.DataDirectory,
+                        spec,
+                        priorWasAlive: false,
+                        priorNonce,
+                        priorStartedAt,
+                        cancellationToken).ConfigureAwait(false);
+                    if (readiness.Failure is not null)
+                    {
+                        return readiness.Failure;
+                    }
+
+                    readyPid = readiness.Pid;
                     running = true;
                 }
 
@@ -350,7 +398,8 @@ public sealed class AgentServiceManager
                     message: running
                         ? $"Installed and loaded macOS LaunchAgent '{spec.ServiceName}'."
                         : $"Installed macOS LaunchAgent plist '{spec.ServiceName}' (not loaded).",
-                    hostingMode: running ? ControlPlaneSchema.HostingModeService : null);
+                    hostingMode: running ? ControlPlaneSchema.HostingModeService : null,
+                    pid: readyPid);
             }
 
             default:
@@ -393,6 +442,25 @@ public sealed class AgentServiceManager
                     return Failure("install", spec, installed: true, "service_install_failed", FormatProcessError("systemctl --user enable", enable));
                 }
 
+                int? readyPid = null;
+                if (options.StartImmediately)
+                {
+                    var readiness = await WaitForServiceReadinessAsync(
+                        "install",
+                        options.DataDirectory,
+                        spec,
+                        priorWasAlive,
+                        priorNonce,
+                        priorStartedAt,
+                        cancellationToken).ConfigureAwait(false);
+                    if (readiness.Failure is not null)
+                    {
+                        return readiness.Failure;
+                    }
+
+                    readyPid = readiness.Pid;
+                }
+
                 return Success(
                     "install",
                     spec,
@@ -401,7 +469,8 @@ public sealed class AgentServiceManager
                     message: options.StartImmediately
                         ? $"Installed and started Linux user unit '{spec.ServiceName}'."
                         : $"Installed and enabled Linux user unit '{spec.ServiceName}' (not started).",
-                    hostingMode: options.StartImmediately ? ControlPlaneSchema.HostingModeService : null);
+                    hostingMode: options.StartImmediately ? ControlPlaneSchema.HostingModeService : null,
+                    pid: readyPid);
             }
         }
     }
@@ -429,14 +498,7 @@ public sealed class AgentServiceManager
         var priorNonce = priorState?.InstanceNonce;
         var priorStartedAt = priorState?.StartedAt;
 
-        var environment = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [ControlPlaneSchema.HostingModeEnvVar] = ControlPlaneSchema.HostingModeDetached,
-        };
-        if (!string.IsNullOrWhiteSpace(_platformProvider.DotrackHomeOverride))
-        {
-            environment["DOTRACK_HOME"] = _platformProvider.DotrackHomeOverride!;
-        }
+        var environment = BuildServiceEnvironment(resolvedSpec.Platform, ControlPlaneSchema.HostingModeDetached);
 
         var request = new DetachedProcessRequest(
             resolvedSpec.DotrackExecutable,
@@ -515,6 +577,11 @@ public sealed class AgentServiceManager
                 $"Service definition '{spec.DefinitionPath}' is not installed. Run 'dotrack mirror service install' first.");
         }
 
+        var priorStatus = _agentControlPlane.GetStatus(dataDirectory);
+        var priorWasAlive = priorStatus.IsAlive;
+        var priorNonce = priorStatus.RuntimeState?.InstanceNonce;
+        var priorStartedAt = priorStatus.RuntimeState?.StartedAt;
+
         ServiceProcessResult res;
         switch (spec.Platform)
         {
@@ -541,7 +608,27 @@ public sealed class AgentServiceManager
             return Failure("start", spec, installed: true, "service_start_failed", FormatProcessError("service start", res));
         }
 
-        return Success("start", spec, installed: true, running: true, $"Started user-level service '{spec.ServiceName}'.");
+        var readiness = await WaitForServiceReadinessAsync(
+            "start",
+            dataDirectory,
+            spec,
+            priorWasAlive,
+            priorNonce,
+            priorStartedAt,
+            cancellationToken).ConfigureAwait(false);
+        if (readiness.Failure is not null)
+        {
+            return readiness.Failure;
+        }
+
+        return Success(
+            "start",
+            spec,
+            installed: true,
+            running: true,
+            $"Started user-level service '{spec.ServiceName}'.",
+            hostingMode: ControlPlaneSchema.HostingModeService,
+            pid: readiness.Pid);
     }
 
     /// <summary>
@@ -933,6 +1020,21 @@ public sealed class AgentServiceManager
         }
     }
 
+    private static bool IsNewRuntime(
+        AgentRuntimeState runtime,
+        string? priorNonce,
+        string? priorStartedAt)
+    {
+        if (!string.IsNullOrWhiteSpace(runtime.InstanceNonce) &&
+            !string.Equals(runtime.InstanceNonce, priorNonce, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return !string.IsNullOrWhiteSpace(runtime.StartedAt) &&
+               !string.Equals(runtime.StartedAt, priorStartedAt, StringComparison.Ordinal);
+    }
+
     private static bool IsNewDetachedRuntime(
         AgentRuntimeState runtime,
         int? launchedPid,
@@ -944,14 +1046,163 @@ public sealed class AgentServiceManager
             return true;
         }
 
-        if (!string.IsNullOrWhiteSpace(runtime.InstanceNonce) &&
-            !string.Equals(runtime.InstanceNonce, priorNonce, StringComparison.Ordinal))
+        if (IsNewRuntime(runtime, priorNonce, priorStartedAt))
         {
             return true;
         }
 
         return string.Equals(runtime.HostingMode, ControlPlaneSchema.HostingModeDetached, StringComparison.OrdinalIgnoreCase) &&
                !string.Equals(runtime.StartedAt, priorStartedAt, StringComparison.Ordinal);
+    }
+
+    private async Task<(int? Pid, AgentServiceOperationResult? Failure)> WaitForServiceReadinessAsync(
+        string action,
+        string dataDirectory,
+        AgentServiceSpec spec,
+        bool priorWasAlive,
+        string? priorNonce,
+        string? priorStartedAt,
+        CancellationToken cancellationToken)
+    {
+        if (_serviceReadyTimeout <= TimeSpan.Zero)
+        {
+            return (null, null);
+        }
+
+        var deadline = DateTimeOffset.UtcNow + _serviceReadyTimeout;
+        while (true)
+        {
+            var status = _agentControlPlane.GetStatus(dataDirectory);
+            var runtime = status.RuntimeState;
+
+            if (runtime is not null &&
+                string.Equals(runtime.State, "stopped", StringComparison.OrdinalIgnoreCase) &&
+                IsNewRuntime(runtime, priorNonce, priorStartedAt))
+            {
+                return (
+                    null,
+                    BuildServiceStartupFailure(
+                        action,
+                        dataDirectory,
+                        spec,
+                        $"Background service '{spec.ServiceName}' exited immediately during startup.",
+                        runtime.Pid));
+            }
+
+            if (status.IsAlive &&
+                runtime is not null &&
+                (IsNewRuntime(runtime, priorNonce, priorStartedAt) || priorWasAlive))
+            {
+                return (runtime.Pid, null);
+            }
+
+            if (DateTimeOffset.UtcNow >= deadline)
+            {
+                break;
+            }
+
+            await _delayAsync(_detachedPollInterval, cancellationToken).ConfigureAwait(false);
+        }
+
+        return (
+            null,
+            BuildServiceStartupFailure(
+                action,
+                dataDirectory,
+                spec,
+                $"Background service '{spec.ServiceName}' did not report a healthy agent runtime within {_serviceReadyTimeout.TotalSeconds:0.#}s.",
+                pid: null));
+    }
+
+    private AgentServiceOperationResult BuildServiceStartupFailure(
+        string action,
+        string dataDirectory,
+        AgentServiceSpec spec,
+        string reason,
+        int? pid)
+    {
+        var logs = ReadLogs(dataDirectory, spec.Profile, DetachedFailureLogTailLines);
+        var tail = logs.Exists && logs.Lines.Count > 0
+            ? $"\nLog tail ({spec.LogFilePath}):\n{string.Join('\n', logs.Lines)}"
+            : $"\nLog path: {spec.LogFilePath}";
+
+        return Failure(
+            action,
+            spec,
+            installed: true,
+            "service_start_failed",
+            $"{reason}{tail}\nInspect logs with 'dotrack mirror service logs' or remove the service with 'dotrack mirror service uninstall'.",
+            hostingMode: ControlPlaneSchema.HostingModeService,
+            pid: pid);
+    }
+
+    private Dictionary<string, string> BuildServiceEnvironment(ServicePlatformKind platform, string hostingMode)
+    {
+        var env = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [ControlPlaneSchema.HostingModeEnvVar] = hostingMode,
+        };
+
+        var dotrackHome = SanitizeSingleLineEnvValue(_platformProvider.DotrackHomeOverride);
+        if (!string.IsNullOrEmpty(dotrackHome))
+        {
+            env["DOTRACK_HOME"] = dotrackHome;
+        }
+
+        var source = _platformProvider.ServiceEnvironmentVariables;
+        if (source is null || source.Count == 0)
+        {
+            return env;
+        }
+
+        foreach (var key in CommonAllowedServiceEnvKeys)
+        {
+            TryAddAllowlistedEnv(env, source, key);
+        }
+
+        if (platform == ServicePlatformKind.Windows)
+        {
+            TryAddAllowlistedEnv(env, source, "DOTNET_ROOT(x86)");
+        }
+        else
+        {
+            TryAddAllowlistedEnv(env, source, "PATH");
+        }
+
+        return env;
+    }
+
+    private static void TryAddAllowlistedEnv(
+        Dictionary<string, string> target,
+        IReadOnlyDictionary<string, string> source,
+        string key)
+    {
+        if (target.ContainsKey(key))
+        {
+            return;
+        }
+
+        if (!source.TryGetValue(key, out var rawValue))
+        {
+            return;
+        }
+
+        var value = SanitizeSingleLineEnvValue(rawValue);
+        if (!string.IsNullOrEmpty(value))
+        {
+            target[key] = value;
+        }
+    }
+
+    private static string? SanitizeSingleLineEnvValue(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var trimmed = value.Trim();
+        return trimmed.IndexOfAny(['\r', '\n', '\0']) >= 0 ? null : trimmed;
     }
 
     private AgentServiceOperationResult BuildDetachedStartupFailure(
@@ -1117,7 +1368,7 @@ public sealed class AgentServiceManager
     private static string RenderWindowsLauncher(
         AgentServiceSpec spec,
         IReadOnlyList<string> args,
-        string? dotrackHome)
+        IReadOnlyDictionary<string, string> environment)
     {
         var logDir = Path.GetDirectoryName(spec.LogFilePath) ?? string.Empty;
         var sb = new StringBuilder();
@@ -1129,10 +1380,9 @@ public sealed class AgentServiceManager
             sb.Append($"if not exist \"{EscapeCmdDoubleQuoted(logDir)}\" mkdir \"{EscapeCmdDoubleQuoted(logDir)}\"\r\n");
         }
 
-        sb.Append($"set \"{ControlPlaneSchema.HostingModeEnvVar}={ControlPlaneSchema.HostingModeService}\"\r\n");
-        if (!string.IsNullOrWhiteSpace(dotrackHome))
+        foreach (var (key, value) in environment)
         {
-            sb.Append($"set \"DOTRACK_HOME={EscapeCmdDoubleQuoted(dotrackHome)}\"\r\n");
+            sb.Append($"set \"{EscapeCmdEnvValue(key)}={EscapeCmdEnvValue(value)}\"\r\n");
         }
 
         sb.Append($"\"{EscapeCmdDoubleQuoted(spec.DotrackExecutable)}\"");
@@ -1149,7 +1399,7 @@ public sealed class AgentServiceManager
     private static string RenderLinuxSystemdUnit(
         AgentServiceSpec spec,
         IReadOnlyList<string> args,
-        string? dotrackHome)
+        IReadOnlyDictionary<string, string> environment)
     {
         var sb = new StringBuilder();
         sb.Append("[Unit]\n");
@@ -1158,10 +1408,9 @@ public sealed class AgentServiceManager
         sb.Append("Wants=network-online.target\n\n");
         sb.Append("[Service]\n");
         sb.Append("Type=simple\n");
-        sb.Append($"Environment=\"{ControlPlaneSchema.HostingModeEnvVar}={ControlPlaneSchema.HostingModeService}\"\n");
-        if (!string.IsNullOrWhiteSpace(dotrackHome))
+        foreach (var (key, value) in environment)
         {
-            sb.Append($"Environment=\"DOTRACK_HOME={EscapeSystemdValue(dotrackHome)}\"\n");
+            sb.Append($"Environment=\"{EscapeSystemdValue(key)}={EscapeSystemdValue(value)}\"\n");
         }
 
         sb.Append($"ExecStart=\"{EscapeSystemdValue(spec.DotrackExecutable)}\"");
@@ -1184,7 +1433,7 @@ public sealed class AgentServiceManager
     private static string RenderMacOsPlist(
         AgentServiceSpec spec,
         IReadOnlyList<string> args,
-        string? dotrackHome)
+        IReadOnlyDictionary<string, string> environment)
     {
         var sb = new StringBuilder();
         sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -1204,12 +1453,10 @@ public sealed class AgentServiceManager
         sb.Append("  </array>\n");
         sb.Append("  <key>EnvironmentVariables</key>\n");
         sb.Append("  <dict>\n");
-        sb.Append($"    <key>{ControlPlaneSchema.HostingModeEnvVar}</key>\n");
-        sb.Append($"    <string>{ControlPlaneSchema.HostingModeService}</string>\n");
-        if (!string.IsNullOrWhiteSpace(dotrackHome))
+        foreach (var (key, value) in environment)
         {
-            sb.Append("    <key>DOTRACK_HOME</key>\n");
-            sb.Append($"    <string>{XmlEscape(dotrackHome)}</string>\n");
+            sb.Append($"    <key>{XmlEscape(key)}</key>\n");
+            sb.Append($"    <string>{XmlEscape(value)}</string>\n");
         }
 
         sb.Append("  </dict>\n");
@@ -1270,8 +1517,14 @@ public sealed class AgentServiceManager
     private static string EscapeCmdDoubleQuoted(string value) =>
         value.Replace("\"", "\"\"", StringComparison.Ordinal);
 
+    private static string EscapeCmdEnvValue(string value) =>
+        value.Replace("%", "%%", StringComparison.Ordinal).Replace("\"", "\"\"", StringComparison.Ordinal);
+
     private static string EscapeSystemdValue(string value) =>
-        value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
+        value
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("\"", "\\\"", StringComparison.Ordinal)
+            .Replace("%", "%%", StringComparison.Ordinal);
 
     private static string XmlEscape(string value) =>
         SecurityElement.Escape(value) ?? value;

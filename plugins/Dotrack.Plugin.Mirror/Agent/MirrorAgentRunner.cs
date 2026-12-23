@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
+using System.Text;
 using Dotrack.Abstractions.Commands;
 using Dotrack.Plugin.Mirror.Configuration;
 using Dotrack.Plugin.Mirror.ControlPlane;
@@ -92,6 +93,18 @@ public sealed record AgentRunnerOptions
 
     /// <summary>Optional hosting mode override (<c>foreground</c>, <c>service</c>, or <c>detached</c>).</summary>
     public string? HostingModeOverride { get; init; }
+
+    /// <summary>
+    /// Optional silence threshold before the agent proactively sends a tunnel <c>PING</c> probe.
+    /// Defaults to <c>HeartbeatIntervalSec + HeartbeatTimeoutSec</c> negotiated in <c>AUTH_OK</c>.
+    /// </summary>
+    public TimeSpan? TunnelIdlePingInterval { get; init; }
+
+    /// <summary>
+    /// Optional timeout waiting for any inbound frame after an active tunnel <c>PING</c> probe before
+    /// treating the tunnel as half-open and reconnecting. Defaults to <c>HeartbeatTimeoutSec</c>.
+    /// </summary>
+    public TimeSpan? TunnelPingTimeout { get; init; }
 }
 
 /// <summary>
@@ -109,6 +122,7 @@ public sealed class MirrorAgentRunner
     private readonly IEnvironmentVariableProvider _envProvider;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly Func<double> _nextJitterSample;
+    private readonly Func<DateTimeOffset> _utcNow;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorAgentRunner"/> class.
@@ -122,7 +136,8 @@ public sealed class MirrorAgentRunner
         JoinCodeStore? joinCodeStore = null,
         AgentRuntimeStateStore? runtimeStateStore = null,
         AgentControlCommandStore? controlCommandStore = null,
-        IEnvironmentVariableProvider? envProvider = null)
+        IEnvironmentVariableProvider? envProvider = null,
+        Func<DateTimeOffset>? utcNowProvider = null)
     {
         ArgumentNullException.ThrowIfNull(connector);
         _connector = connector;
@@ -134,6 +149,7 @@ public sealed class MirrorAgentRunner
         _envProvider = envProvider ?? new SystemEnvironmentVariableProvider();
         _delayAsync = delayAsync ?? (static (delay, ct) => Task.Delay(delay, ct));
         _nextJitterSample = nextJitterSample ?? (static () => Random.Shared.NextDouble());
+        _utcNow = utcNowProvider ?? (static () => DateTimeOffset.UtcNow);
     }
 
     /// <summary>
@@ -529,8 +545,18 @@ public sealed class MirrorAgentRunner
         var authOk = authResponse.Value.DecodeJsonPayload<AuthOkPayload>();
         var windowBytes = authOk.StreamWindowBytes > 0 ? authOk.StreamWindowBytes : MirrorProtocolConstants.StreamWindowBytes;
         var maxChunkBytes = authOk.MaxChunkBytes > 0 ? authOk.MaxChunkBytes : MirrorProtocolConstants.MaxChunkBytes;
-        var writeTimeout = TimeSpan.FromSeconds(
-            authOk.HeartbeatTimeoutSec > 0 ? authOk.HeartbeatTimeoutSec : MirrorProtocolConstants.HeartbeatTimeoutSeconds);
+        var heartbeatIntervalSec = authOk.HeartbeatIntervalSec > 0
+            ? authOk.HeartbeatIntervalSec
+            : MirrorProtocolConstants.HeartbeatIntervalSeconds;
+        var heartbeatTimeoutSec = authOk.HeartbeatTimeoutSec > 0
+            ? authOk.HeartbeatTimeoutSec
+            : MirrorProtocolConstants.HeartbeatTimeoutSeconds;
+        var writeTimeout = TimeSpan.FromSeconds(heartbeatTimeoutSec);
+        var idlePingInterval = options.TunnelIdlePingInterval
+            ?? TimeSpan.FromSeconds(heartbeatIntervalSec + heartbeatTimeoutSec);
+        var pingTimeout = options.TunnelPingTimeout
+            ?? TimeSpan.FromSeconds(heartbeatTimeoutSec);
+        var liveness = new TunnelLivenessState(_utcNow, idlePingInterval, pingTimeout);
 
         var connectedAtIso = DateTimeOffset.UtcNow.ToString("O");
         var normalizedRelayUrl = options.RelayBaseUri.ToString().TrimEnd('/');
@@ -632,7 +658,7 @@ public sealed class MirrorAgentRunner
         persistRuntimeState("connected", authOk.Generation, connectedAtIso, []);
 
         // Background control poll loop (~150ms) flushing operator pairing decisions, revocations,
-        // local ControlPlane commands, and periodic runtime-state heartbeats.
+        // local ControlPlane commands, active tunnel heartbeat watchdog, and periodic runtime-state heartbeats.
         var controlPollTask = Task.Run(() => RunControlPollLoopAsync(
             options,
             authOk.Generation,
@@ -643,6 +669,8 @@ public sealed class MirrorAgentRunner
             deviceAuthService,
             controlCommandStore,
             eventSink,
+            liveness,
+            sessionCts,
             operatorStopCts,
             () => persistRuntimeState("connected", authOk.Generation, connectedAtIso, CollectActiveSessions()),
             stderrWriter,
@@ -675,6 +703,7 @@ public sealed class MirrorAgentRunner
                     break;
                 }
 
+                liveness.RecordInboundFrame();
                 DispatchIncomingFrame(incoming.Value, sender, executor, fileTransferHandler, deviceAuthService, jobManager, eventSink, options.AgentId, authOk.Generation, stderrWriter, sessionCts.Token);
             }
         }
@@ -694,9 +723,12 @@ public sealed class MirrorAgentRunner
         }
         catch (Exception ex) when (IsTransientTunnelException(ex))
         {
-            var detail = MirrorErrorCodes.FormatExceptionDetail(ex);
-            stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Session interrupted: {detail}");
-            stderrWriter.Flush();
+            if (!liveness.TimedOut)
+            {
+                var detail = MirrorErrorCodes.FormatExceptionDetail(ex);
+                stderrWriter.WriteLine($"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Session interrupted: {detail}");
+                stderrWriter.Flush();
+            }
         }
         finally
         {
@@ -727,15 +759,23 @@ public sealed class MirrorAgentRunner
         var closeInfo = channel.CloseStatus.HasValue
             ? $" (close={(int)channel.CloseStatus.Value} {channel.CloseStatusDescription})"
             : string.Empty;
-        stderrWriter.WriteLine($"[mirror:disconnected] Tunnel closed{closeInfo}.");
-        stderrWriter.Flush();
+        if (!liveness.TimedOut)
+        {
+            stderrWriter.WriteLine($"[mirror:disconnected] Tunnel closed{closeInfo}.");
+            stderrWriter.Flush();
+        }
+
         eventSink.Emit(new MirrorLifecycleEvent
         {
             Event = "tunnel_disconnected",
             AgentId = options.AgentId,
             Generation = authOk.Generation,
             RelayUrl = normalizedRelayUrl,
-            Reason = string.IsNullOrEmpty(closeInfo) ? "tunnel_closed" : closeInfo.Trim(),
+            Reason = liveness.TimedOut
+                ? "heartbeat_timeout"
+                : string.IsNullOrEmpty(closeInfo)
+                    ? "tunnel_closed"
+                    : closeInfo.Trim(),
         });
         return SessionOutcome.ConnectedThenDisconnected;
     }
@@ -750,6 +790,8 @@ public sealed class MirrorAgentRunner
         DeviceAuthService deviceAuthService,
         AgentControlCommandStore controlCommandStore,
         IMirrorEventSink eventSink,
+        TunnelLivenessState liveness,
+        CancellationTokenSource sessionCts,
         CancellationTokenSource operatorStopCts,
         Action refreshRuntimeState,
         TextWriter stderrWriter,
@@ -884,7 +926,57 @@ public sealed class MirrorAgentRunner
                     }
                 }
 
-                if (Stopwatch.GetElapsedTime(lastHeartbeatTimestamp) >= heartbeatRefreshInterval)
+                if (liveness.IsProbeTimedOut(out var silentSeconds))
+                {
+                    if (liveness.TryMarkTimedOut())
+                    {
+                        stderrWriter.WriteLine(
+                            $"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Tunnel heartbeat timeout (no inbound frame for {silentSeconds:0.#}s; active ping unanswered after {liveness.PingTimeout.TotalSeconds:0.#}s).");
+                        stderrWriter.Flush();
+                        try
+                        {
+                            await sessionCts.CancelAsync().ConfigureAwait(false);
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            // Session already ended.
+                        }
+                    }
+
+                    return;
+                }
+
+                if (liveness.ShouldSendProbe())
+                {
+                    var probeSeq = liveness.BeginProbe();
+                    var probePayload = Encoding.ASCII.GetBytes($"agent-hb:{probeSeq}");
+                    if (!sender.TryEnqueueControl(MirrorFrame.Create(
+                            MirrorFrameType.Ping,
+                            streamId: 0,
+                            MirrorFrameFlags.Fin,
+                            probePayload)))
+                    {
+                        if (liveness.TryMarkTimedOut())
+                        {
+                            stderrWriter.WriteLine(
+                                $"[mirror:{MirrorErrorCodes.TunnelDisconnected}] Tunnel heartbeat probe failed (outbound control queue closed).");
+                            stderrWriter.Flush();
+                            try
+                            {
+                                await sessionCts.CancelAsync().ConfigureAwait(false);
+                            }
+                            catch (ObjectDisposedException)
+                            {
+                                // Session already ended.
+                            }
+                        }
+
+                        return;
+                    }
+                }
+
+                if (!liveness.IsProbeInFlight &&
+                    Stopwatch.GetElapsedTime(lastHeartbeatTimestamp) >= heartbeatRefreshInterval)
                 {
                     lastHeartbeatTimestamp = Stopwatch.GetTimestamp();
                     refreshRuntimeState();
@@ -1208,5 +1300,84 @@ public sealed class MirrorAgentRunner
         AuthRejected,
         Cancelled,
         StoppedByOperator,
+    }
+
+    private sealed class TunnelLivenessState
+    {
+        private readonly Func<DateTimeOffset> _utcNow;
+        private long _lastInboundMonoTicks;
+        private long _lastInboundUtcTicks;
+        private long _activePingSentMonoTicks;
+        private long _activePingSequence;
+        private int _timedOut;
+
+        public TunnelLivenessState(
+            Func<DateTimeOffset> utcNow,
+            TimeSpan idlePingInterval,
+            TimeSpan pingTimeout)
+        {
+            _utcNow = utcNow;
+            IdlePingInterval = idlePingInterval;
+            PingTimeout = pingTimeout;
+            RecordInboundFrame();
+        }
+
+        public TimeSpan IdlePingInterval { get; }
+
+        public TimeSpan PingTimeout { get; }
+
+        public bool IsProbeInFlight => Volatile.Read(ref _activePingSentMonoTicks) != 0;
+
+        public bool TimedOut => Volatile.Read(ref _timedOut) != 0;
+
+        public void RecordInboundFrame()
+        {
+            Volatile.Write(ref _lastInboundMonoTicks, Stopwatch.GetTimestamp());
+            Volatile.Write(ref _lastInboundUtcTicks, _utcNow().UtcTicks);
+            Volatile.Write(ref _activePingSentMonoTicks, 0);
+        }
+
+        public bool ShouldSendProbe()
+        {
+            if (IdlePingInterval <= TimeSpan.Zero || IsProbeInFlight)
+            {
+                return false;
+            }
+
+            var monoElapsed = Stopwatch.GetElapsedTime(Volatile.Read(ref _lastInboundMonoTicks));
+            var wallElapsedTicks = _utcNow().UtcTicks - Volatile.Read(ref _lastInboundUtcTicks);
+            var wallElapsed = wallElapsedTicks > 0 ? TimeSpan.FromTicks(wallElapsedTicks) : TimeSpan.Zero;
+            return monoElapsed >= IdlePingInterval || wallElapsed >= IdlePingInterval;
+        }
+
+        public long BeginProbe()
+        {
+            Volatile.Write(ref _activePingSentMonoTicks, Stopwatch.GetTimestamp());
+            return Interlocked.Increment(ref _activePingSequence);
+        }
+
+        public bool IsProbeTimedOut(out double silentSeconds)
+        {
+            var sentTicks = Volatile.Read(ref _activePingSentMonoTicks);
+            if (sentTicks == 0 || PingTimeout <= TimeSpan.Zero)
+            {
+                silentSeconds = 0;
+                return false;
+            }
+
+            if (Stopwatch.GetElapsedTime(sentTicks) < PingTimeout)
+            {
+                silentSeconds = 0;
+                return false;
+            }
+
+            var monoSec = Stopwatch.GetElapsedTime(Volatile.Read(ref _lastInboundMonoTicks)).TotalSeconds;
+            var wallTicks = _utcNow().UtcTicks - Volatile.Read(ref _lastInboundUtcTicks);
+            var wallSec = wallTicks > 0 ? wallTicks / (double)TimeSpan.TicksPerSecond : 0;
+            silentSeconds = Math.Max(monoSec, wallSec);
+            return true;
+        }
+
+        public bool TryMarkTimedOut() => Interlocked.Exchange(ref _timedOut, 1) == 0;
     }
 }

@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Dotrack.Abstractions.Commands;
 using Dotrack.Plugin.Mirror.Agent;
+using Dotrack.Plugin.Mirror.ControlPlane;
 using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Security;
@@ -645,6 +646,159 @@ public sealed class AgentExecutionTests : IDisposable
     }
 
     [Fact]
+    public async Task MirrorAgentRunner_TunnelHeartbeatWatchdog_DetectsSleepWakeAndHalfOpenSocketAndReconnects()
+    {
+        var agentKeys = Ed25519DeviceCrypto.GenerateKeyPair();
+        const string agentDeviceId = "dev-agentwatchdog01";
+
+        var currentUtc = new DateTimeOffset(2026, 12, 23, 0, 0, 0, TimeSpan.Zero);
+        long currentUtcTicks = currentUtc.UtcTicks;
+        DateTimeOffset ReadUtc() => new(Volatile.Read(ref currentUtcTicks), TimeSpan.Zero);
+        void AdvanceUtc(TimeSpan delta) => Interlocked.Add(ref currentUtcTicks, delta.Ticks);
+
+        var connectCount = 0;
+        var activeProbePayloads = new List<string>();
+        var events = new List<MirrorLifecycleEvent>();
+        var gen1Connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gen1ProbeAnswered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gen2Connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stopCts = new CancellationTokenSource();
+
+        var connector = new FakeWebSocketConnector((_, _) =>
+        {
+            var attempt = Interlocked.Increment(ref connectCount);
+            var (clientWs, serverWs) = InMemoryWebSocket.CreatePair();
+
+            _ = Task.Run(async () =>
+            {
+                await using var srv = new MirrorWebSocketFrameChannel(serverWs);
+                var helloFrame = await srv.ReceiveFrameAsync();
+                Assert.NotNull(helloFrame);
+                Assert.Equal(MirrorFrameType.AuthHello, helloFrame.Value.Type);
+
+                await srv.SendFrameAsync(MirrorFrame.CreateJson(
+                    MirrorFrameType.AuthChallenge,
+                    0,
+                    MirrorFrameFlags.Fin,
+                    new AuthChallengePayload
+                    {
+                        ChallengeId = $"tchl_wd_{attempt:d18}",
+                        Nonce = "watchdog_test_nonce_0123456789abcdef01234",
+                        ExpiresAt = "2026-12-23T01:00:00Z",
+                    }));
+
+                var authResp = await srv.ReceiveFrameAsync();
+                Assert.NotNull(authResp);
+                Assert.Equal(MirrorFrameType.AuthResponse, authResp.Value.Type);
+
+                await srv.SendFrameAsync(MirrorFrame.CreateJson(
+                    MirrorFrameType.AuthOk,
+                    0,
+                    MirrorFrameFlags.Fin,
+                    new AuthOkPayload
+                    {
+                        AgentId = "node-watchdog",
+                        DeviceId = agentDeviceId,
+                        Fingerprint = agentKeys.Fingerprint,
+                        Generation = attempt,
+                        HeartbeatIntervalSec = 20,
+                        HeartbeatTimeoutSec = 10,
+                    }));
+
+                if (attempt == 1)
+                {
+                    gen1Connected.TrySetResult();
+
+                    // Probe 1 (healthy tunnel after wall-clock forward jump): relay answers PONG -> must stay on gen=1
+                    var firstPing = await ReceiveWithTimeoutAsync(srv, 10);
+                    Assert.Equal(MirrorFrameType.Ping, firstPing.Type);
+                    var firstPayload = Encoding.ASCII.GetString(firstPing.Payload.Span);
+                    lock (activeProbePayloads)
+                    {
+                        activeProbePayloads.Add(firstPayload);
+                    }
+
+                    Assert.StartsWith("agent-hb:", firstPayload, StringComparison.Ordinal);
+                    await srv.SendFrameAsync(MirrorFrame.Create(MirrorFrameType.Pong, 0, MirrorFrameFlags.Fin, firstPing.Payload.ToArray()));
+                    gen1ProbeAnswered.TrySetResult();
+
+                    // Probe 2 (half-open zombie tunnel after laptop sleep): receive PING and deliberately do NOT reply or close!
+                    var secondPing = await ReceiveWithTimeoutAsync(srv, 10);
+                    Assert.Equal(MirrorFrameType.Ping, secondPing.Type);
+                    lock (activeProbePayloads)
+                    {
+                        activeProbePayloads.Add(Encoding.ASCII.GetString(secondPing.Payload.Span));
+                    }
+
+                    // Hold server socket open silently until client watchdog times out and disconnects
+                    await Task.Delay(TimeSpan.FromSeconds(5), stopCts.Token);
+                    return;
+                }
+
+                // Attempt 2: reconnect succeeded!
+                gen2Connected.TrySetResult();
+                await stopCts.CancelAsync();
+            });
+
+            return Task.FromResult(new MirrorWebSocketFrameChannel(clientWs));
+        });
+
+        var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => true);
+        using var stderr = new StringWriter();
+        var runner = new MirrorAgentRunner(
+            connector,
+            delayAsync: static (_, _) => Task.CompletedTask,
+            nextJitterSample: static () => 0.5,
+            runtimeStateStore: runtimeStore,
+            utcNowProvider: ReadUtc);
+
+        var runTask = runner.RunAsync(
+            new AgentRunnerOptions
+            {
+                RelayBaseUri = new Uri("https://relay.example.com"),
+                AgentId = "node-watchdog",
+                AgentDeviceId = agentDeviceId,
+                AgentPublicKey = agentKeys.PublicKeyBase64Url,
+                AgentFingerprint = agentKeys.Fingerprint,
+                AgentPrivateKeySeed = agentKeys.SeedBase64Url,
+                WorkDir = _tempRoot,
+                DataDirectory = _tempRoot,
+                ControlPollInterval = TimeSpan.FromMilliseconds(20),
+                TunnelIdlePingInterval = TimeSpan.FromSeconds(30),
+                TunnelPingTimeout = TimeSpan.FromMilliseconds(250),
+                EventSink = new RecordingEventSink(e =>
+                {
+                    lock (events)
+                    {
+                        events.Add(e);
+                    }
+                }),
+            },
+            stderr,
+            stopCts.Token);
+
+        await gen1Connected.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Phase 1: simulate wall-clock jump (+10h) while relay is healthy -> PONG keeps gen=1 alive
+        AdvanceUtc(TimeSpan.FromHours(10));
+        await gen1ProbeAnswered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.Delay(TimeSpan.FromMilliseconds(120));
+        Assert.Equal(1, Volatile.Read(ref connectCount));
+
+        // Phase 2: simulate another sleep (+10h) with half-open silent socket -> watchdog times out and reconnects to gen=2
+        AdvanceUtc(TimeSpan.FromHours(10));
+        await gen2Connected.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var exitCode = await runTask.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(ExitCodes.Cancelled, exitCode);
+        Assert.Equal(2, Volatile.Read(ref connectCount));
+        Assert.Equal(["agent-hb:1", "agent-hb:2"], activeProbePayloads);
+        Assert.Contains("Tunnel heartbeat timeout", stderr.ToString(), StringComparison.Ordinal);
+        Assert.Contains(events, static e => e.Event == "tunnel_disconnected" && e.Reason == "heartbeat_timeout" && e.Generation == 1);
+        Assert.Contains(events, static e => e.Event == "tunnel_connected" && e.Generation == 2);
+    }
+
+    [Fact]
     public async Task RemoteProcessExecutor_PipelinedStdinImmediatelyAfterExecOpen_NeverDropsFinFrame()
     {
         var (agentWs, relayWs) = InMemoryWebSocket.CreatePair();
@@ -864,5 +1018,10 @@ public sealed class AgentExecutionTests : IDisposable
                 await _release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
         }
+    }
+
+    private sealed class RecordingEventSink(Action<MirrorLifecycleEvent> onEvent) : IMirrorEventSink
+    {
+        public void Emit(MirrorLifecycleEvent evt) => onEvent(evt);
     }
 }
