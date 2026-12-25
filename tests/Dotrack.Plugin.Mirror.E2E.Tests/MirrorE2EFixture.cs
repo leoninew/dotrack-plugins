@@ -615,13 +615,8 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
             "-nr:false",
         };
 
-        var binDir = Path.Combine(repoRoot, "plugins", "Dotrack.Plugin.Mirror", "bin", "Release");
-        if (File.Exists(Path.Combine(binDir, "net8.0", "Dotrack.Plugin.Mirror.dll")) &&
-            File.Exists(Path.Combine(binDir, "net10.0", "Dotrack.Plugin.Mirror.dll")))
-        {
-            args.Add("--no-build");
-        }
-
+        // Do not pass --no-build: Dotrack.Sdk's CollectDotrackPluginTfmFiles declares DependsOnTargets="Build",
+        // which causes MSBuild to fail with NETSDK1085 when NoBuild=true.
         var localFeed = Path.Combine(repoRoot, "artifacts", "dotrack-feed");
         if (Directory.Exists(localFeed))
         {

@@ -155,7 +155,7 @@ jobs:
               -o "./artifacts/dotrack-feed/Dotrack.Host.${HOST_VER}.nupkg"
           fi
 
-      - name: Build and test Dotrack.Plugins.sln
+      - name: Build Dotrack.Plugins.sln and run unit & integration tests
         shell: bash
         env:
           DOTRACK_SDK_FEED: ${{ vars.DOTRACK_SDK_FEED }}
@@ -170,7 +170,8 @@ jobs:
             EXTRA_ARGS+=("-p:RestoreAdditionalProjectSources=${DOTRACK_SDK_FEED}")
           fi
           dotnet build Dotrack.Plugins.sln -c Release "${EXTRA_ARGS[@]}"
-          dotnet test Dotrack.Plugins.sln -c Release --no-build
+          dotnet test tests/Dotrack.Plugin.Mirror.Tests/Dotrack.Plugin.Mirror.Tests.csproj -c Release --no-build --filter "Category!=Integration"
+          dotnet test tests/Dotrack.Plugin.Mirror.Tests/Dotrack.Plugin.Mirror.Tests.csproj -c Release --no-build --filter "Category=Integration"
 
       - name: Pack dotrack-plugin-mirror NuGet package
         shell: bash
@@ -207,6 +208,15 @@ jobs:
             sha256sum dotrack-plugin-mirror.*.nupkg > SHA256SUMS.txt
             cat SHA256SUMS.txt
           )
+
+      - name: Run cross-process E2E tests against packed plugin
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          export DOTRACK_E2E_NUPKG="$(pwd)/artifacts/packages/dotrack-plugin-mirror.${RELEASE_VERSION}.nupkg"
+          dotnet test tests/Dotrack.Plugin.Mirror.E2E.Tests/Dotrack.Plugin.Mirror.E2E.Tests.csproj -c Release --no-build
 
       - name: Archive plugin NuGet artifact
         uses: actions/upload-artifact@v7
