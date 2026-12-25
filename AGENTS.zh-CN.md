@@ -4,7 +4,7 @@
 
 ## 仓库定位与可扩展布局
 
-`dotrack-plugins` 是基于 `Dotrack` 平台底座（`v0.0.4` / `HostApiVersion 0.2`，双 LTS：`net8.0` 与 `net10.0`）的官方多插件仓库，首批承载「命令行镜像（`mirror`）」插件（NuGet 包标识 `dotrack-plugin-mirror`，当前版本 `0.2.6`）及其配套的轻量 Go 多平台中继服务（`dotrack-plugin-mirror-relay`），并保持平级可扩展与**逐 `.csproj` 独立版本化**结构，支持在同一仓库持续新增与独立发版更多 Dotrack 官方插件。
+`dotrack-plugins` 是基于 `Dotrack` 平台底座（`v0.0.4` / `HostApiVersion 0.2`，双 LTS：`net8.0` 与 `net10.0`）的官方多插件仓库，首批承载「命令行镜像（`mirror`）」插件（NuGet 包标识 `dotrack-plugin-mirror`，当前版本 `0.2.7`）及其配套的轻量 Go 多平台中继服务（`dotrack-plugin-mirror-relay`），并保持平级可扩展与**逐 `.csproj` 独立版本化**结构，支持在同一仓库持续新增与独立发版更多 Dotrack 官方插件。
 
 目录结构（保持原目录不移动）：
 - `.github/workflows/`：CI 与发布工作流（插件 `.nupkg` 推送至 `nuget.org` 并同步附加到 GitHub Releases `dotrack-plugin-mirror-v*`，同时发布 6 平台内置 `dotrack` 压缩包；不制作中继二进制与容器镜像发布流水线）

@@ -1,6 +1,6 @@
 {
   "name": "dotrack-mirror",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "Cross-network remote CLI execution, file/directory streaming, and self-hosted Go relay operations using dotrack-plugin-mirror.",
   "author": {
     "name": "Dotrack Plugins contributors",
