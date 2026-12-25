@@ -565,6 +565,7 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task OnlineRevocation_InLiveAgentRunner_KillsActiveProcessTreeEmitsGrantRevokedAndAuditsWithoutLeaks()
     {
         var trustStore = new TrustedDeviceStore();
@@ -667,7 +668,7 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         Assert.True(exResult.Ok);
         var issuedDeviceToken = exResult.DeviceToken!;
 
-        // 3. Verify --auth-mode device rejects Stage 1 callerToken (even without device creds)
+        // 3. Verify requests without valid device credentials are rejected even if callerToken is set
         await relayChannel.SendFrameAsync(MirrorFrame.CreateJson(
             MirrorFrameType.ExecOpen,
             99,
@@ -776,7 +777,7 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
     {
         string? observedClaimHeader = null;
 
-        await using var server = new LocalHttpMockServer(req =>
+        using var mockHandler = new InMemoryHttpMessageHandler(req =>
         {
             if (req.Method == "POST" && req.Path == "/v1/pairings")
             {
@@ -810,10 +811,10 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
             return MockHttpResponse.Text(404, "not found");
         });
 
-        using var httpClient = new HttpClient();
+        using var httpClient = mockHandler.CreateHttpClient();
         var client = new RelayHttpClient(httpClient);
 
-        var created = await client.CreatePairingAsync(server.BaseUri, new CreatePairingRequest
+        var created = await client.CreatePairingAsync(mockHandler.BaseUri, new CreatePairingRequest
         {
             AgentId = "agent-1",
             DeviceLabel = "box",
@@ -826,12 +827,12 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         Assert.Equal("pair_abc123", created.RequestId);
         Assert.Equal("claim_xyz", created.ClaimSecret);
 
-        var status = await client.GetPairingStatusAsync(server.BaseUri, created.RequestId, created.ClaimSecret);
+        var status = await client.GetPairingStatusAsync(mockHandler.BaseUri, created.RequestId, created.ClaimSecret);
         Assert.Equal("claim_xyz", observedClaimHeader);
         Assert.Equal("approved", status.Status);
         Assert.Equal("grt_11223344556677889900aabb", status.GrantId);
 
-        var challenge = await client.RequestDeviceAuthChallengeAsync(server.BaseUri, new DeviceAuthChallengeRequest
+        var challenge = await client.RequestDeviceAuthChallengeAsync(mockHandler.BaseUri, new DeviceAuthChallengeRequest
         {
             AgentId = "agent-1",
             ClientDeviceId = "dev-12345678",
@@ -840,7 +841,7 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
         Assert.Equal("nonce_abcd", challenge.Nonce);
 
         var ex = await Assert.ThrowsAsync<RelayRequestException>(() =>
-            client.ExchangeDeviceAuthAsync(server.BaseUri, new DeviceAuthExchangeRequest
+            client.ExchangeDeviceAuthAsync(mockHandler.BaseUri, new DeviceAuthExchangeRequest
             {
                 AgentId = "agent-1",
                 ChallengeId = "chl_1234",
@@ -855,7 +856,7 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
     {
         var healthStatusCode = 404;
 
-        await using var server = new LocalHttpMockServer(req =>
+        using var mockHandler = new InMemoryHttpMessageHandler(req =>
         {
             if (req.Method == "GET" && req.Path == "/healthz")
             {
@@ -865,11 +866,11 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
             return MockHttpResponse.Text(404, "not found");
         });
 
-        using var httpClient = new HttpClient();
+        using var httpClient = mockHandler.CreateHttpClient();
         var client = new RelayHttpClient(httpClient);
 
         // 1. /healthz 404 (e.g. deleted Traefik route) must report relay_unreachable with full URL, NOT pairing_expired
-        var health404 = await Assert.ThrowsAsync<RelayRequestException>(() => client.GetHealthAsync(server.BaseUri));
+        var health404 = await Assert.ThrowsAsync<RelayRequestException>(() => client.GetHealthAsync(mockHandler.BaseUri));
         Assert.Equal(MirrorErrorCodes.RelayUnreachable, health404.ErrorCode);
         Assert.Equal(System.Net.HttpStatusCode.NotFound, health404.StatusCode);
         Assert.Contains("/healthz", health404.Message, StringComparison.Ordinal);
@@ -877,33 +878,33 @@ public sealed class DeviceAuthPairingAndRevocationTests : IDisposable
 
         // 2. /healthz 503 and 502 must report relay_unreachable with URL
         healthStatusCode = 503;
-        var health503 = await Assert.ThrowsAsync<RelayRequestException>(() => client.GetHealthAsync(server.BaseUri));
+        var health503 = await Assert.ThrowsAsync<RelayRequestException>(() => client.GetHealthAsync(mockHandler.BaseUri));
         Assert.Equal(MirrorErrorCodes.RelayUnreachable, health503.ErrorCode);
         Assert.Contains("/healthz", health503.Message, StringComparison.Ordinal);
 
         healthStatusCode = 502;
-        var health502 = await Assert.ThrowsAsync<RelayRequestException>(() => client.GetHealthAsync(server.BaseUri));
+        var health502 = await Assert.ThrowsAsync<RelayRequestException>(() => client.GetHealthAsync(mockHandler.BaseUri));
         Assert.Equal(MirrorErrorCodes.RelayUnreachable, health502.ErrorCode);
         Assert.Contains("/healthz", health502.Message, StringComparison.Ordinal);
 
         // 3. /v1/agents 404 maps to relay_unreachable with URL
-        var agents404 = await Assert.ThrowsAsync<RelayRequestException>(() => client.GetAgentsAsync(server.BaseUri, bearerToken: null));
+        var agents404 = await Assert.ThrowsAsync<RelayRequestException>(() => client.GetAgentsAsync(mockHandler.BaseUri, bearerToken: null));
         Assert.Equal(MirrorErrorCodes.RelayUnreachable, agents404.ErrorCode);
         Assert.Contains("/v1/agents", agents404.Message, StringComparison.Ordinal);
 
         // 4. Endpoint-specific 404 fallback codes stay preserved
         var pairing404 = await Assert.ThrowsAsync<RelayRequestException>(() =>
-            client.GetPairingStatusAsync(server.BaseUri, "pair_missing", "claim_secret"));
+            client.GetPairingStatusAsync(mockHandler.BaseUri, "pair_missing", "claim_secret"));
         Assert.Equal(MirrorErrorCodes.PairingExpired, pairing404.ErrorCode);
         Assert.Contains("/v1/pairings/pair_missing", pairing404.Message, StringComparison.Ordinal);
 
         var agentDetail404 = await Assert.ThrowsAsync<RelayRequestException>(() =>
-            client.GetAgentAsync(server.BaseUri, "node-01", bearerToken: null));
+            client.GetAgentAsync(mockHandler.BaseUri, "node-01", bearerToken: null));
         Assert.Equal(MirrorErrorCodes.AgentOffline, agentDetail404.ErrorCode);
         Assert.Contains("/v1/agents/node-01", agentDetail404.Message, StringComparison.Ordinal);
 
         var job404 = await Assert.ThrowsAsync<RelayRequestException>(() =>
-            client.SendJobControlAsync(server.BaseUri, new JobControlHttpRequest
+            client.SendJobControlAsync(mockHandler.BaseUri, new JobControlHttpRequest
             {
                 AgentId = "node-01",
                 Action = "status",

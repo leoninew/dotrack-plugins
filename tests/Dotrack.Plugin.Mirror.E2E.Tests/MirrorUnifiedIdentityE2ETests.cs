@@ -19,7 +19,7 @@ public sealed class MirrorUnifiedIdentityE2ETests(MirrorE2EFixture fixture)
     [Fact]
     public async Task ZeroConfigHostnameAgent_SchemaV2Store_SignedApiDiscovery_AndStrictAllowlistLifecycle_WorkEndToEnd()
     {
-        // D01, D02, D03: Zero-config `dotrack mirror agent` (default hostname, auto Ed25519 init, zero agent-secret),
+        // D01, D02, D03: Zero-config `dotrack mirror up` (default hostname, auto Ed25519 init),
         // relay agents.json Schema v2 (strictly rejecting v1), Ed25519-signed GET /v1/agents & /v1/agents/{id} without
         // --api-token, and strict `--auto-register=false` with `mirror-relay agent add/rotate/revoke`.
         var agentHome = await fixture.CreateIsolatedInstalledHomeAsync();

@@ -244,6 +244,7 @@ public sealed class DeviceIdentityAndTrustTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task TrustedDeviceStore_ConcurrentAtomicReadsAndWrites_DoNotThrowSharingViolationOrCorruptJson()
     {
         var trustStore = new TrustedDeviceStore();

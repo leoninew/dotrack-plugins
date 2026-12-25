@@ -86,14 +86,14 @@ public sealed class RelayBinaryManagerTests : IDisposable
         var expectedSha = Convert.ToHexString(SHA256.HashData(binaryBytes)).ToLowerInvariant();
         var checksumsBody = $"{expectedSha}  {assetName}\n";
 
-        await using var mockServer = new LocalHttpMockServer(req => req.Path switch
+        using var mockHandler = new InMemoryHttpMessageHandler(req => req.Path switch
         {
             "/checksums.txt" => MockHttpResponse.Text(200, checksumsBody),
             "/" + assetName => new MockHttpResponse(200, binaryBytes),
             _ => MockHttpResponse.Text(404, "not found"),
         });
 
-        using var httpClient = new HttpClient();
+        using var httpClient = mockHandler.CreateHttpClient();
         var manager = new RelayBinaryManager(httpClient);
 
         // 1. Fresh download verifies checksum and moves atomically into cache
@@ -101,7 +101,7 @@ public sealed class RelayBinaryManagerTests : IDisposable
         {
             DataDirectory = _tempRoot,
             Version = version,
-            BaseUrl = mockServer.BaseUri.ToString(),
+            BaseUrl = mockHandler.BaseUri.ToString(),
             OsOverride = "linux",
             ArchOverride = "amd64",
         });
@@ -111,7 +111,7 @@ public sealed class RelayBinaryManagerTests : IDisposable
         Assert.Equal(expectedSha, first.Sha256);
         Assert.True(File.Exists(first.Path));
         Assert.Equal(binaryBytes, await File.ReadAllBytesAsync(first.Path));
-        Assert.Equal(2, mockServer.RequestCount);
+        Assert.Equal(2, mockHandler.RequestCount);
 
         var cacheDir = Path.GetDirectoryName(first.Path)!;
         Assert.DoesNotContain(Directory.GetFiles(cacheDir), static f => f.EndsWith(".tmp", StringComparison.Ordinal));
@@ -121,7 +121,7 @@ public sealed class RelayBinaryManagerTests : IDisposable
         {
             DataDirectory = _tempRoot,
             Version = version,
-            BaseUrl = mockServer.BaseUri.ToString(),
+            BaseUrl = mockHandler.BaseUri.ToString(),
             OsOverride = "linux",
             ArchOverride = "amd64",
         });
@@ -130,14 +130,14 @@ public sealed class RelayBinaryManagerTests : IDisposable
         Assert.True(cached.FromCache);
         Assert.Equal(first.Path, cached.Path);
         Assert.Equal(expectedSha, cached.Sha256);
-        Assert.Equal(2, mockServer.RequestCount);
+        Assert.Equal(2, mockHandler.RequestCount);
 
         // 3. Force flag re-downloads and verifies again
         var forced = await manager.EnsureDownloadedAsync(new RelayDownloadRequest
         {
             DataDirectory = _tempRoot,
             Version = version,
-            BaseUrl = mockServer.BaseUri.ToString(),
+            BaseUrl = mockHandler.BaseUri.ToString(),
             OsOverride = "linux",
             ArchOverride = "amd64",
             Force = true,
@@ -145,7 +145,7 @@ public sealed class RelayBinaryManagerTests : IDisposable
 
         Assert.True(forced.Downloaded);
         Assert.False(forced.FromCache);
-        Assert.Equal(4, mockServer.RequestCount);
+        Assert.Equal(4, mockHandler.RequestCount);
     }
 
     [Fact]
@@ -157,14 +157,14 @@ public sealed class RelayBinaryManagerTests : IDisposable
         var tamperedBytes = Encoding.UTF8.GetBytes("tampered-binary");
         var expectedSha = Convert.ToHexString(SHA256.HashData(originalBytes)).ToLowerInvariant();
 
-        await using var mockServer = new LocalHttpMockServer(req => req.Path switch
+        using var mockHandler = new InMemoryHttpMessageHandler(req => req.Path switch
         {
             "/checksums.txt" => MockHttpResponse.Text(200, $"{expectedSha}  {assetName}\n"),
             "/" + assetName => new MockHttpResponse(200, tamperedBytes),
             _ => MockHttpResponse.Text(404, "not found"),
         });
 
-        using var httpClient = new HttpClient();
+        using var httpClient = mockHandler.CreateHttpClient();
         var manager = new RelayBinaryManager(httpClient);
 
         var ex = await Assert.ThrowsAsync<RelayDownloadException>(() =>
@@ -172,7 +172,7 @@ public sealed class RelayBinaryManagerTests : IDisposable
             {
                 DataDirectory = _tempRoot,
                 Version = version,
-                BaseUrl = mockServer.BaseUri.ToString(),
+                BaseUrl = mockHandler.BaseUri.ToString(),
                 OsOverride = "linux",
                 ArchOverride = "amd64",
             }));
@@ -226,10 +226,38 @@ public sealed class RelayBinaryManagerTests : IDisposable
     }
 
     [Fact]
-    public async Task MirrorRelayStartCommand_BinaryOverride_RoutesOutputToStderrAndCancelsCleanly()
+    public async Task MirrorRelayStartCommand_MissingBinaryAndUncachedNoDownload_ReturnRuntimeError()
     {
         using var httpClient = new HttpClient();
         var binaryManager = new RelayBinaryManager(httpClient);
+        var processRunner = new RelayProcessRunner();
+
+        // 1. MirrorRelayStartCommand --binary with nonexistent file returns RuntimeError
+        var startCommand = new MirrorRelayStartCommand(binaryManager, processRunner)
+        {
+            Binary = Path.Combine(_tempRoot, "does-not-exist-relay"),
+        };
+        var missingContext = new FakeCommandContext(OutputFormat.Text, tempRoot: _tempRoot);
+        var missingExit = await startCommand.ExecuteAsync(missingContext);
+        Assert.Equal(ExitCodes.RuntimeError, missingExit);
+        Assert.Contains("binary_not_found", missingContext.OutputWriter.StderrText, StringComparison.Ordinal);
+
+        // 2. MirrorRelayStartCommand --no-download fails cleanly when binary is not cached
+        var noDownloadCommand = new MirrorRelayStartCommand(binaryManager, processRunner)
+        {
+            NoDownload = true,
+            Version = "9.9.9",
+        };
+        var noDownloadContext = new FakeCommandContext(OutputFormat.Text, tempRoot: _tempRoot);
+        var noDownloadExit = await noDownloadCommand.ExecuteAsync(noDownloadContext);
+        Assert.Equal(ExitCodes.RuntimeError, noDownloadExit);
+        Assert.Contains("mirror relay download", noDownloadContext.OutputWriter.StderrText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RelayProcessRunner_RealSubprocess_RoutesOutputToStderrAndCancelsCleanly()
+    {
         var processRunner = new RelayProcessRunner();
 
         var (shellBinary, shortExitScript) = GetQuickExitBinary();
@@ -263,27 +291,6 @@ public sealed class RelayBinaryManagerTests : IDisposable
             cts.Token);
 
         Assert.Equal(ExitCodes.Cancelled, cancelledExit);
-
-        // 3. MirrorRelayStartCommand --binary with nonexistent file returns RuntimeError
-        var startCommand = new MirrorRelayStartCommand(binaryManager, processRunner)
-        {
-            Binary = Path.Combine(_tempRoot, "does-not-exist-relay"),
-        };
-        var missingContext = new FakeCommandContext(OutputFormat.Text, tempRoot: _tempRoot);
-        var missingExit = await startCommand.ExecuteAsync(missingContext);
-        Assert.Equal(ExitCodes.RuntimeError, missingExit);
-        Assert.Contains("binary_not_found", missingContext.OutputWriter.StderrText, StringComparison.Ordinal);
-
-        // 4. MirrorRelayStartCommand --no-download fails cleanly when binary is not cached
-        var noDownloadCommand = new MirrorRelayStartCommand(binaryManager, processRunner)
-        {
-            NoDownload = true,
-            Version = "9.9.9",
-        };
-        var noDownloadContext = new FakeCommandContext(OutputFormat.Text, tempRoot: _tempRoot);
-        var noDownloadExit = await noDownloadCommand.ExecuteAsync(noDownloadContext);
-        Assert.Equal(ExitCodes.RuntimeError, noDownloadExit);
-        Assert.Contains("mirror relay download", noDownloadContext.OutputWriter.StderrText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -294,7 +301,7 @@ public sealed class RelayBinaryManagerTests : IDisposable
         var binaryBytes = Encoding.UTF8.GetBytes("darwin-arm64-binary-payload");
         var expectedSha = Convert.ToHexString(SHA256.HashData(binaryBytes)).ToLowerInvariant();
 
-        await using var mockServer = new LocalHttpMockServer(req => req.Path switch
+        using var mockHandler = new InMemoryHttpMessageHandler(req => req.Path switch
         {
             "/checksums.txt" => MockHttpResponse.Text(200, $"{expectedSha}  {assetName}\n"),
             "/" + assetName => new MockHttpResponse(200, binaryBytes),
@@ -302,7 +309,7 @@ public sealed class RelayBinaryManagerTests : IDisposable
             _ => MockHttpResponse.Text(404, "not found"),
         });
 
-        using var httpClient = new HttpClient();
+        using var httpClient = mockHandler.CreateHttpClient();
         var binaryManager = new RelayBinaryManager(httpClient);
         var relayHttpClient = new RelayHttpClient(httpClient);
 
@@ -321,7 +328,7 @@ public sealed class RelayBinaryManagerTests : IDisposable
         var dlCmd = new MirrorRelayDownloadCommand(binaryManager)
         {
             Version = version,
-            BaseUrl = mockServer.BaseUri.ToString(),
+            BaseUrl = mockHandler.BaseUri.ToString(),
             Os = "darwin",
             Arch = "arm64",
         };
@@ -340,7 +347,7 @@ public sealed class RelayBinaryManagerTests : IDisposable
         // Status (JSON)
         var statusCtx = new FakeCommandContext(
             OutputFormat.Json,
-            new Dictionary<string, string?> { [MirrorConfigurationKeys.RelayUrl] = mockServer.BaseUri.ToString() },
+            new Dictionary<string, string?> { [MirrorConfigurationKeys.RelayUrl] = mockHandler.BaseUri.ToString() },
             tempRoot: _tempRoot);
         var statusCmd = new MirrorRelayStatusCommand(relayHttpClient);
         Assert.Equal(ExitCodes.Success, await statusCmd.ExecuteAsync(statusCtx));

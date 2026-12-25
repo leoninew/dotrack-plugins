@@ -375,7 +375,7 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
                 return;
             }
 
-            // 1. Authorize caller according to configured --auth-mode (auto | device | token)
+            // 1. Authorize caller via Ed25519 device grant credentials
             var auth = AuthorizeExecOpen(open);
         if (!auth.IsAuthorized)
         {

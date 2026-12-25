@@ -35,7 +35,7 @@ func TestGrantRevokedTerminatesMatchingStreamsAndAcksWithoutAffectingOtherGrants
 	var logBuf lockedBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(prevLogger)
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
 	const (
 		agentID         = "build-revoke-01"

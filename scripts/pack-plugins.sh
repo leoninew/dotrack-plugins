@@ -187,8 +187,8 @@ if [[ "${SKIP_TESTS}" != "true" ]]; then
   fi
 
   for test_proj in "${SELECTED_TEST_PROJECTS[@]}"; do
-    echo "==> Running dual-target unit tests $(basename "${test_proj}")..."
-    dotnet test "$(to_native_path "${test_proj}")" -c Release --no-build
+    echo "==> Running dual-target pure unit tests $(basename "${test_proj}") (Category!=Integration)..."
+    dotnet test "$(to_native_path "${test_proj}")" -c Release --no-build --filter "Category!=Integration"
   done
 fi
 

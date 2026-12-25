@@ -21,7 +21,7 @@ import (
 	v1 "github.com/leoninew/dotrack-plugins/relays/dotrack-plugin-mirror-relay/protocol/v1"
 )
 
-func makeEd25519PairingReq(t *testing.T, agentID, clientDeviceID string) (v1.CreatePairingRequest, ed25519.PrivateKey, string) {
+func makeEd25519PairingReq(t testing.TB, agentID, clientDeviceID string) (v1.CreatePairingRequest, ed25519.PrivateKey, string) {
 	t.Helper()
 	seed := bytes.Repeat([]byte{0x42}, ed25519.SeedSize)
 	priv := ed25519.NewKeyFromSeed(seed)
@@ -73,7 +73,7 @@ func (id mockAgentIdentity) record() config.AgentRecord {
 	}
 }
 
-func dialAgent(t *testing.T, ts *httptest.Server, id mockAgentIdentity) *websocket.Conn {
+func dialAgent(t testing.TB, ts *httptest.Server, id mockAgentIdentity) *websocket.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -127,7 +127,7 @@ func dialAgent(t *testing.T, ts *httptest.Server, id mockAgentIdentity) *websock
 	return conn
 }
 
-func postJSON(t *testing.T, url string, body any) *http.Response {
+func postJSON(t testing.TB, url string, body any) *http.Response {
 	t.Helper()
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -161,7 +161,7 @@ func TestPairingLifecycleApprovalRejectionExpiryAndOffline(t *testing.T) {
 	var logBuf lockedBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(prevLogger)
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
 	const agentID = "build-linux-01"
 	agentIdent := makeAgentIdentity(agentID, "dev-agent00000001", 0x11)
@@ -441,7 +441,7 @@ func TestDeviceAuthChallengeExchangeErrorsAndZeroTokenLog(t *testing.T) {
 	var logBuf lockedBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(prevLogger)
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
 	const (
 		agentID     = "build-auth-01"
@@ -623,7 +623,7 @@ func TestPairingJoinProofBlindPassthroughApprovalRejectionAndZeroLog(t *testing.
 	var logBuf lockedBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(prevLogger)
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
 	const (
 		agentID    = "build-join-01"

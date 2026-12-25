@@ -63,7 +63,7 @@ func (id mockAgentIdentity) signRequest(req *http.Request, ts time.Time) {
 	req.Header.Set(v1.HeaderSignature, sig)
 }
 
-func newTestRelay(t *testing.T, mod func(*config.Config), initialAgents ...config.AgentRecord) (*server.RelayServer, *config.AgentStore, *httptest.Server) {
+func newTestRelay(t testing.TB, mod func(*config.Config), initialAgents ...config.AgentRecord) (*server.RelayServer, *config.AgentStore, *httptest.Server) {
 	t.Helper()
 	store, err := config.NewMemoryAgentStore(initialAgents...)
 	if err != nil {
@@ -89,7 +89,7 @@ func newTestRelay(t *testing.T, mod func(*config.Config), initialAgents ...confi
 	return srv, store, ts
 }
 
-func connectMockAgent(t *testing.T, ts *httptest.Server, id mockAgentIdentity, hello v1.AuthHelloPayload) (*websocket.Conn, v1.AuthOKPayload) {
+func connectMockAgent(t testing.TB, ts *httptest.Server, id mockAgentIdentity, hello v1.AuthHelloPayload) (*websocket.Conn, v1.AuthOKPayload) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -390,7 +390,7 @@ func TestExecBidirectionalBridgeWindowAndNoCallerTokenLeak(t *testing.T) {
 	var logBuf lockedBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(prevLogger)
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
 	const callerToken = "tok_ultra_secret_caller_never_log_987654"
 	execAgent := makeAgentIdentity("build-linux-01", "dev-exec000000001", 0x21)
@@ -834,7 +834,7 @@ func TestListenAndServeEphemeralPortLogsActualAddress(t *testing.T) {
 	var logBuf lockedBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
-	defer slog.SetDefault(prevLogger)
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
 	store, err := config.NewMemoryAgentStore()
 	if err != nil {

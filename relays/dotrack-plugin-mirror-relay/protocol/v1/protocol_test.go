@@ -60,7 +60,7 @@ type framesFixture struct {
 	} `json:"invalidFrames"`
 }
 
-func loadFramesFixture(t *testing.T) framesFixture {
+func loadFramesFixture(t testing.TB) framesFixture {
 	t.Helper()
 	fixturePath := filepath.Join("..", "..", "..", "..", "protocol", "mirror-v1", "fixtures", "frames.json")
 	raw, err := os.ReadFile(fixturePath)

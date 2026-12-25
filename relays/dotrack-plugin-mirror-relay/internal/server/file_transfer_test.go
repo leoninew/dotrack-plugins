@@ -17,7 +17,7 @@ import (
 	v1 "github.com/leoninew/dotrack-plugins/relays/dotrack-plugin-mirror-relay/protocol/v1"
 )
 
-func waitForTransferSlots(t *testing.T, check func() int, want int) {
+func waitForTransferSlots(t testing.TB, check func() int, want int) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -33,7 +33,7 @@ func TestFileTransferUploadMultiChunkWindowAndNoSecretLeak(t *testing.T) {
 	var logBuf lockedBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(prevLogger)
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
 	const (
 		agentID         = "file-upload-01"

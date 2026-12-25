@@ -1,5 +1,5 @@
 using System.Net;
-using System.Net.Sockets;
+using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -287,7 +287,7 @@ internal sealed class FakeHostMetadata : IHostMetadata
 
     public string EnvironmentVariablePrefix => "DOTRACK_";
 
-    public string Version => "0.0.2";
+    public string Version => "0.0.3";
 
     public HostApiVersion HostApiVersion => HostApiVersion.Current;
 }
@@ -323,128 +323,54 @@ internal sealed class FakeServiceCollection : List<Microsoft.Extensions.Dependen
 }
 
 /// <summary>
-/// Minimal loopback TCP HTTP/1.1 mock server requiring no OS URLACL permissions on Windows/Linux/macOS.
+/// Pure in-memory <see cref="HttpMessageHandler"/> for deterministic HTTP unit tests without loopback sockets.
 /// </summary>
-internal sealed class LocalHttpMockServer : IAsyncDisposable
+internal sealed class InMemoryHttpMessageHandler : HttpMessageHandler
 {
-    private readonly TcpListener _listener;
     private readonly Func<MockHttpRequest, MockHttpResponse> _handler;
-    private readonly CancellationTokenSource _cts = new();
-    private readonly Task _acceptLoop;
     private int _requestCount;
 
-    public LocalHttpMockServer(Func<MockHttpRequest, MockHttpResponse> handler)
+    public InMemoryHttpMessageHandler(
+        Func<MockHttpRequest, MockHttpResponse> handler,
+        string baseUrl = "https://relay.test.local")
     {
         _handler = handler;
-        _listener = new TcpListener(IPAddress.Loopback, 0);
-        _listener.Start();
-        var port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-        BaseUri = new Uri($"http://127.0.0.1:{port}");
-        _acceptLoop = Task.Run(AcceptLoopAsync);
+        BaseUri = new Uri(baseUrl);
     }
 
     public Uri BaseUri { get; }
 
     public int RequestCount => Volatile.Read(ref _requestCount);
 
-    private async Task AcceptLoopAsync()
+    public HttpClient CreateHttpClient() => new(this, disposeHandler: false);
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        while (!_cts.IsCancellationRequested)
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var header in request.Headers)
         {
-            TcpClient client;
-            try
-            {
-                client = await _listener.AcceptTcpClientAsync(_cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch (SocketException)
-            {
-                break;
-            }
-
-            _ = Task.Run(() => HandleClientAsync(client));
-        }
-    }
-
-    private async Task HandleClientAsync(TcpClient client)
-    {
-        using (client)
-        {
-            try
-            {
-                await using var stream = client.GetStream();
-                using var reader = new StreamReader(stream, Encoding.ASCII, detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
-
-                var requestLine = await reader.ReadLineAsync(_cts.Token).ConfigureAwait(false);
-                if (string.IsNullOrWhiteSpace(requestLine))
-                {
-                    return;
-                }
-
-                var parts = requestLine.Split(' ');
-                var method = parts.Length > 0 ? parts[0] : "GET";
-                var path = parts.Length > 1 ? parts[1] : "/";
-
-                var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                while (await reader.ReadLineAsync(_cts.Token).ConfigureAwait(false) is { } headerLine && headerLine.Length > 0)
-                {
-                    var colon = headerLine.IndexOf(':');
-                    if (colon > 0)
-                    {
-                        headers[headerLine[..colon].Trim()] = headerLine[(colon + 1)..].Trim();
-                    }
-                }
-
-                Interlocked.Increment(ref _requestCount);
-                var response = _handler(new MockHttpRequest(method, path, headers));
-                var reason = response.StatusCode switch
-                {
-                    200 => "OK",
-                    401 => "Unauthorized",
-                    404 => "Not Found",
-                    500 => "Internal Server Error",
-                    _ => "Status",
-                };
-
-                var headerText =
-                    $"HTTP/1.1 {response.StatusCode} {reason}\r\n" +
-                    $"Content-Type: {response.ContentType}\r\n" +
-                    $"Content-Length: {response.Body.Length}\r\n" +
-                    "Connection: close\r\n\r\n";
-
-                var headerBytes = Encoding.ASCII.GetBytes(headerText);
-                await stream.WriteAsync(headerBytes, _cts.Token).ConfigureAwait(false);
-                if (response.Body.Length > 0)
-                {
-                    await stream.WriteAsync(response.Body, _cts.Token).ConfigureAwait(false);
-                }
-
-                await stream.FlushAsync(_cts.Token).ConfigureAwait(false);
-            }
-            catch
-            {
-                // Client disconnected or server shutting down.
-            }
-        }
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        await _cts.CancelAsync().ConfigureAwait(false);
-        _listener.Stop();
-        try
-        {
-            await _acceptLoop.ConfigureAwait(false);
-        }
-        catch
-        {
-            // Ignore shutdown exceptions.
+            headers[header.Key] = string.Join(", ", header.Value);
         }
 
-        _cts.Dispose();
+        if (request.Content is not null)
+        {
+            foreach (var header in request.Content.Headers)
+            {
+                headers[header.Key] = string.Join(", ", header.Value);
+            }
+        }
+
+        Interlocked.Increment(ref _requestCount);
+        var path = request.RequestUri?.PathAndQuery ?? "/";
+        var mockResp = _handler(new MockHttpRequest(request.Method.Method, path, headers));
+
+        var httpResp = new HttpResponseMessage((HttpStatusCode)mockResp.StatusCode)
+        {
+            RequestMessage = request,
+            Content = new ByteArrayContent(mockResp.Body),
+        };
+        httpResp.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(mockResp.ContentType);
+        return Task.FromResult(httpResp);
     }
 }
 

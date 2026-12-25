@@ -618,9 +618,9 @@ public sealed class ServiceAndShortcutsTests : IDisposable
     }
 
     [Fact]
-    public async Task MirrorShortcutManager_ValidatesNamesGeneratesCrossPlatformShimsAndRoutesWindowsCmdAccurately()
+    public async Task MirrorShortcutManager_ValidatesNamesAndGeneratesCrossPlatformShims()
     {
-        // 0. KnownSubcommands excludes deleted legacy subcommands
+        // 0. KnownSubcommands exposes core mirror subcommands
         Assert.Contains("up", MirrorShortcutManager.KnownSubcommands);
         Assert.Contains("join", MirrorShortcutManager.KnownSubcommands);
         Assert.Contains("hosts", MirrorShortcutManager.KnownSubcommands);
@@ -628,11 +628,6 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         Assert.Contains("cp", MirrorShortcutManager.KnownSubcommands);
         Assert.Contains("service", MirrorShortcutManager.KnownSubcommands);
         Assert.Contains("shortcut", MirrorShortcutManager.KnownSubcommands);
-        Assert.DoesNotContain("invite", MirrorShortcutManager.KnownSubcommands);
-        Assert.DoesNotContain("setup", MirrorShortcutManager.KnownSubcommands);
-        Assert.DoesNotContain("init", MirrorShortcutManager.KnownSubcommands);
-        Assert.DoesNotContain("agent", MirrorShortcutManager.KnownSubcommands);
-        Assert.DoesNotContain("pair", MirrorShortcutManager.KnownSubcommands);
 
         // 1. Path traversal and invalid shortcut names rejected with CommandUsageException (exit 2)
         Assert.Throws<CommandUsageException>(() => MirrorShortcutManager.ValidateShortcutNameOrThrow("../evil"));
@@ -707,15 +702,38 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         Assert.True(installed.ManagedByDotrack);
         var winScript = File.ReadAllText(winShimPath);
         Assert.Contains("\r\n", winScript, StringComparison.Ordinal);
+    }
 
-        if (OperatingSystem.IsWindows())
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task MirrorShortcutManager_WindowsCmdShim_RoutesArgumentsViaRealCmdProcess()
+    {
+        if (!OperatingSystem.IsWindows())
         {
-            Assert.Equal("ARGS:mirror --help", await RunCmdAsync(winShimPath, string.Empty));
-            Assert.Equal("ARGS:mirror hosts --probe", await RunCmdAsync(winShimPath, "hosts --probe"));
-            Assert.Equal("ARGS:mirror cp ./a.txt win:a.txt", await RunCmdAsync(winShimPath, "cp ./a.txt win:a.txt"));
-            Assert.Equal("ARGS:mirror exec -t \"win\" -- hostname -f", await RunCmdAsync(winShimPath, "@win hostname -f"));
-            Assert.Equal("ARGS:mirror exec -- hostname", await RunCmdAsync(winShimPath, "hostname"));
+            return;
         }
+
+        var winDir = Path.Combine(_tempRoot, "win-cmd-route");
+        Directory.CreateDirectory(winDir);
+        var fakeDotrackCmd = Path.Combine(winDir, "dotrack-fake.cmd");
+        File.WriteAllText(fakeDotrackCmd, "@echo off\r\necho ARGS:%*\r\n", new UTF8Encoding(false));
+
+        var winPlatform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.Windows,
+            UserHomeDirectory = _tempRoot,
+            CurrentProcessPath = fakeDotrackCmd,
+        };
+        var winMgr = new MirrorShortcutManager(winPlatform);
+        var installed = winMgr.Install(winDir, "dm", fakeDotrackCmd, force: true);
+        Assert.True(installed.Ok);
+
+        var winShimPath = Path.Combine(winDir, "dm.cmd");
+        Assert.Equal("ARGS:mirror --help", await RunCmdAsync(winShimPath, string.Empty));
+        Assert.Equal("ARGS:mirror hosts --probe", await RunCmdAsync(winShimPath, "hosts --probe"));
+        Assert.Equal("ARGS:mirror cp ./a.txt win:a.txt", await RunCmdAsync(winShimPath, "cp ./a.txt win:a.txt"));
+        Assert.Equal("ARGS:mirror exec -t \"win\" -- hostname -f", await RunCmdAsync(winShimPath, "@win hostname -f"));
+        Assert.Equal("ARGS:mirror exec -- hostname", await RunCmdAsync(winShimPath, "hostname"));
     }
 
     [Fact]

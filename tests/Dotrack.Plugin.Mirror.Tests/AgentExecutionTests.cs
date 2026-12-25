@@ -89,6 +89,7 @@ public sealed class AgentExecutionTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task RemoteProcessExecutor_VerifiesEd25519DeviceTokenAndWritesLeakFreeAuditLog()
     {
         const string wrongDeviceToken = "mdt_wrong_secret_device_token_111111";
@@ -214,6 +215,7 @@ public sealed class AgentExecutionTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task RemoteProcessExecutor_LargeOutputOver2MiB_HonorsSlidingWindowBackpressureAndDrainsBeforeExit()
     {
         const int targetBytes = 2 * 1024 * 1024 + 131072; // 2.125 MiB (> 2 MiB)
@@ -319,6 +321,7 @@ public sealed class AgentExecutionTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task RemoteProcessExecutor_SignalKillsEntireProcessTreeWithNoOrphanGrandchild()
     {
         var (agentWs, relayWs) = InMemoryWebSocket.CreatePair();
@@ -395,6 +398,7 @@ public sealed class AgentExecutionTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task RemoteProcessExecutor_CommandNotFoundReturns127_AndTimeoutReturns124_AndMaxConcurrentRejects()
     {
         var (agentWs, relayWs) = InMemoryWebSocket.CreatePair();
@@ -832,6 +836,7 @@ public sealed class AgentExecutionTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task RemoteProcessExecutor_PipelinedStdinImmediatelyAfterExecOpen_NeverDropsFinFrame()
     {
         var (agentWs, relayWs) = InMemoryWebSocket.CreatePair();

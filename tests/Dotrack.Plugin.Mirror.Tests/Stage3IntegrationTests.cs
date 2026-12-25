@@ -125,6 +125,7 @@ public sealed class Stage3IntegrationTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task EndToEndInMemory_E2eeStreaming_EncryptsStdinAndLargeStdoutAndRejectsTampering()
     {
         const string secretSentinel = "SUPER_SECRET_E2EE_PAYLOAD_XYZ_987654321";
@@ -416,6 +417,7 @@ public sealed class Stage3IntegrationTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task DetachedJobManager_PersistsAcrossRestartsTruncatesLogsAndKillsProcessTreeOnCancel()
     {
         var dataDir = Path.Combine(_tempRoot, "agent-data");
@@ -536,6 +538,7 @@ public sealed class Stage3IntegrationTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task MirrorAgentRunner_AdvertisesTagsCapabilities_AndHandlesAuthorizedJobControlAndDetach()
     {
         var agentKp = Ed25519DeviceCrypto.GenerateKeyPair();

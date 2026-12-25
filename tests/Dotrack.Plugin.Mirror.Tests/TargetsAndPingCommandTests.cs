@@ -20,7 +20,7 @@ public sealed class TargetsAndPingCommandTests
         const string expectedToken = "tok_relay_api_0123456789";
         string? capturedAuthHeader = null;
 
-        await using var mockServer = new LocalHttpMockServer(req =>
+        using var mockHandler = new InMemoryHttpMessageHandler(req =>
         {
             if (req.Path == "/v1/agents")
             {
@@ -38,7 +38,7 @@ public sealed class TargetsAndPingCommandTests
             return MockHttpResponse.Text(404, "not found");
         });
 
-        using var httpClient = new HttpClient();
+        using var httpClient = mockHandler.CreateHttpClient();
         var relayHttpClient = new RelayHttpClient(httpClient);
         var env = new FakeEnvironmentVariableProvider();
         var resolver = new MirrorCredentialResolver(env);
@@ -47,7 +47,7 @@ public sealed class TargetsAndPingCommandTests
 
         var config = new Dictionary<string, string?>
         {
-            [MirrorConfigurationKeys.RelayUrl] = mockServer.BaseUri.ToString(),
+            [MirrorConfigurationKeys.RelayUrl] = mockHandler.BaseUri.ToString(),
         };
 
         // 1. JSON output

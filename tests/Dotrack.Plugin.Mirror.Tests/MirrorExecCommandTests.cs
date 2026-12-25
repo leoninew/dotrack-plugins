@@ -409,6 +409,7 @@ public sealed class MirrorExecCommandTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task EndToEndInMemory_ExecAndRemoteProcessExecutor_RunsRealCommandWithEnvAndExitCode()
     {
         var store = new InMemorySecretStore();

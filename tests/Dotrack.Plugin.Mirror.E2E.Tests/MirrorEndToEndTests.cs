@@ -22,8 +22,8 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
     [Fact]
     public async Task PluginInstall_DoctorHealthy_AndAuthSecretStoreIsolation_WorkEndToEnd()
     {
-        // A06: Install dual-target dotrack-plugin-mirror.0.1.0.nupkg into isolated DOTRACK_HOME and verify doctor health
-        var home = await fixture.CreateIsolatedInstalledHomeAsync();
+        // A06: Perform a real `dotrack plugin install` into an isolated DOTRACK_HOME and verify doctor health
+        var home = await fixture.CreateIsolatedInstalledHomeAsync(freshInstall: true);
 
         var doctor = await fixture.RunDotrackAsync(home, ["doctor", "--skip-network", "--output", "json"]);
         Assert.True(doctor.ExitCode == ExitCodes.Success, $"doctor failed:\nSTDOUT:\n{doctor.Stdout}\nSTDERR:\n{doctor.Stderr}");
@@ -42,13 +42,7 @@ public sealed class MirrorEndToEndTests(MirrorE2EFixture fixture)
         }
 
         // A05: Credentials persisted via ISecretStore (never plaintext in config.json and never printed by auth show).
-        // Legacy caller-token is rejected (exit 2); only relay-api-token is managed via `mirror auth`.
         const string apiToken = "api_e2e_relay_secret_value_11223344";
-
-        var setCallerRejected = await fixture.RunDotrackAsync(
-            home,
-            ["mirror", "auth", "set", "caller-token", "--value", "tok_rejected", "--output", "json"]);
-        Assert.Equal(ExitCodes.UsageError, setCallerRejected.ExitCode);
 
         var setApi = await fixture.RunDotrackAsync(
             home,

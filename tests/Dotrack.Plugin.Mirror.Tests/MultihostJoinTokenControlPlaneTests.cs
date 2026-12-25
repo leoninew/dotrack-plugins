@@ -51,7 +51,7 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         var agentDeviceId = "dev-agent-join-01";
         var joinCode = JoinCodeCrypto.Generate();
 
-        await using var mockRelay = new LocalHttpMockServer(req =>
+        using var mockRelay = new InMemoryHttpMessageHandler(req =>
         {
             if (req.Path == "/healthz")
             {
@@ -83,7 +83,7 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
             return MockHttpResponse.Text(404, "not found");
         });
 
-        using var httpClient = new HttpClient();
+        using var httpClient = mockRelay.CreateHttpClient();
         var relayHttp = new RelayHttpClient(httpClient);
         var identityStore = new DeviceIdentityStore();
         var trustStore = new TrustedDeviceStore();

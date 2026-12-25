@@ -19,7 +19,7 @@ import (
 func boolPtr(v bool) *bool { return &v }
 func intPtr(v int) *int    { return &v }
 
-func postSelfRevokeJSON(t *testing.T, url string, body any) *http.Response {
+func postSelfRevokeJSON(t testing.TB, url string, body any) *http.Response {
 	t.Helper()
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -36,7 +36,7 @@ func TestSelfRevokeEndpointValidationOfflineMappingTimeoutRateLimitAndZeroLog(t 
 	var logBuf lockedBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(prevLogger)
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
 	const (
 		agentID        = "build-selfrev-01"

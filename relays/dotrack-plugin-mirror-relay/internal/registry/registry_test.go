@@ -68,7 +68,7 @@ func (id testIdentity) hello() v1.AuthHelloPayload {
 
 // dialTestTunnelRaw sends AUTH_HELLO and returns the first server response frame
 // (either AUTH_CHALLENGE or AUTH_ERROR).
-func dialTestTunnelRaw(t *testing.T, ts *httptest.Server, hello v1.AuthHelloPayload) (*websocket.Conn, v1.Frame) {
+func dialTestTunnelRaw(t testing.TB, ts *httptest.Server, hello v1.AuthHelloPayload) (*websocket.Conn, v1.Frame) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -104,7 +104,7 @@ func dialTestTunnelRaw(t *testing.T, ts *httptest.Server, hello v1.AuthHelloPayl
 
 // dialTestTunnel performs the complete 3-step Ed25519 handshake:
 // AUTH_HELLO -> AUTH_CHALLENGE -> AUTH_RESPONSE -> AUTH_OK (or AUTH_ERROR).
-func dialTestTunnel(t *testing.T, ts *httptest.Server, hello v1.AuthHelloPayload, priv ed25519.PrivateKey) (*websocket.Conn, v1.Frame) {
+func dialTestTunnel(t testing.TB, ts *httptest.Server, hello v1.AuthHelloPayload, priv ed25519.PrivateKey) (*websocket.Conn, v1.Frame) {
 	t.Helper()
 	conn, firstFrame := dialTestTunnelRaw(t, ts, hello)
 	if firstFrame.Type != v1.FrameAuthChallenge {

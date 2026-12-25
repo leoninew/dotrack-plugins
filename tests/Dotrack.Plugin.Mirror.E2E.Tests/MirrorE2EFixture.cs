@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Dotrack.Abstractions.Commands;
 using Xunit;
@@ -22,13 +23,15 @@ public sealed class MirrorE2ECollection : ICollectionFixture<MirrorE2EFixture>
 
 /// <summary>
 /// Shared class fixture that builds the real Go <c>dotrack-plugin-mirror-relay</c> binary, packs dual-target
-/// <c>dotrack-plugin-mirror.0.1.0.nupkg</c>, and resolves the real <c>Dotrack.Host</c> binary matching the active TFM.
+/// <c>dotrack-plugin-mirror.&lt;ver&gt;.nupkg</c>, and resolves the real <c>Dotrack.Host</c> binary matching the active TFM.
 /// </summary>
 public sealed class MirrorE2EFixture : IAsyncLifetime
 {
     private readonly string _workspaceRoot = Path.Combine(
         Path.GetTempPath(),
         $"dotrack-mirror-e2e-{Guid.NewGuid():N}");
+
+    private string? _templateInstalledHome;
 
     public string RepoRoot { get; private set; } = string.Empty;
 
@@ -83,7 +86,9 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
 
         DotrackHostDllPath = await ResolveDotrackHostDllAsync(RepoRoot, _workspaceRoot).ConfigureAwait(false);
         RelayBinaryPath = await BuildGoRelayBinaryAsync(RepoRoot, _workspaceRoot).ConfigureAwait(false);
-        PluginNupkgPath = await PackMirrorPluginAsync(RepoRoot, _workspaceRoot).ConfigureAwait(false);
+        PluginNupkgPath = await ResolveOrPackMirrorPluginAsync(RepoRoot, _workspaceRoot).ConfigureAwait(false);
+        _templateInstalledHome = await CreateFreshInstalledHomeCoreAsync(
+            Path.Combine(_workspaceRoot, "template-installed-home")).ConfigureAwait(false);
     }
 
     public Task DisposeAsync()
@@ -103,7 +108,7 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
         return Task.CompletedTask;
     }
 
-    public async Task<string> CreateIsolatedInstalledHomeAsync()
+    public async Task<string> CreateIsolatedInstalledHomeAsync(bool freshInstall = false)
     {
         var home = Path.Combine(_workspaceRoot, $"home-{Guid.NewGuid():N}");
         Directory.CreateDirectory(home);
@@ -114,6 +119,18 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
             return home;
         }
 
+        if (!freshInstall && !string.IsNullOrEmpty(_templateInstalledHome) && Directory.Exists(_templateInstalledHome))
+        {
+            CloneTemplateInstalledHome(_templateInstalledHome, home);
+            return home;
+        }
+
+        return await CreateFreshInstalledHomeCoreAsync(home).ConfigureAwait(false);
+    }
+
+    private async Task<string> CreateFreshInstalledHomeCoreAsync(string home)
+    {
+        Directory.CreateDirectory(home);
         var install = await RunDotrackAsync(
             home,
             ["plugin", "install", PluginNupkgPath, "--output", "json"]).ConfigureAwait(false);
@@ -123,6 +140,51 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
             $"Failed to install Dotrack.Plugin.Mirror into isolated DOTRACK_HOME:\nSTDOUT:\n{install.Stdout}\nSTDERR:\n{install.Stderr}");
 
         return home;
+    }
+
+    private static void CloneTemplateInstalledHome(string templateHome, string targetHome)
+    {
+        CopyDirectoryRecursive(templateHome, targetHome);
+
+        var registryPath = Path.Combine(targetHome, "data", "plugins.json");
+        if (!File.Exists(registryPath))
+        {
+            return;
+        }
+
+        var root = JsonNode.Parse(File.ReadAllText(registryPath, Encoding.UTF8));
+        if (root?["plugins"] is JsonArray plugins)
+        {
+            var templatePrefix = Path.GetFullPath(templateHome);
+            var targetPrefix = Path.GetFullPath(targetHome);
+            foreach (var item in plugins)
+            {
+                if (item?["installPath"]?.GetValue<string>() is { Length: > 0 } installPath &&
+                    installPath.StartsWith(templatePrefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                {
+                    item["installPath"] = targetPrefix + installPath[templatePrefix.Length..];
+                }
+            }
+
+            File.WriteAllText(
+                registryPath,
+                root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n",
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
+    }
+
+    private static void CopyDirectoryRecursive(string sourceDir, string destDir)
+    {
+        Directory.CreateDirectory(destDir);
+        foreach (var file in Directory.EnumerateFiles(sourceDir))
+        {
+            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: true);
+        }
+
+        foreach (var subDir in Directory.EnumerateDirectories(sourceDir))
+        {
+            CopyDirectoryRecursive(subDir, Path.Combine(destDir, Path.GetFileName(subDir)));
+        }
     }
 
     public async Task<SubprocessResult> RunDotrackAsync(
@@ -511,6 +573,30 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
         return outputPath;
     }
 
+    private static Task<string> ResolveOrPackMirrorPluginAsync(string repoRoot, string workspaceRoot)
+    {
+        var prebuiltNupkg = Environment.GetEnvironmentVariable("DOTRACK_E2E_NUPKG");
+        if (!string.IsNullOrWhiteSpace(prebuiltNupkg))
+        {
+            var trimmed = prebuiltNupkg.Trim();
+            var resolved = Path.IsPathRooted(trimmed)
+                ? Path.GetFullPath(trimmed)
+                : File.Exists(Path.GetFullPath(trimmed))
+                    ? Path.GetFullPath(trimmed)
+                    : Path.GetFullPath(Path.Combine(repoRoot, trimmed));
+            if (!File.Exists(resolved))
+            {
+                throw new FileNotFoundException(
+                    $"DOTRACK_E2E_NUPKG points to a non-existent package: '{resolved}'.",
+                    resolved);
+            }
+
+            return Task.FromResult(resolved);
+        }
+
+        return PackMirrorPluginAsync(repoRoot, workspaceRoot);
+    }
+
     private static async Task<string> PackMirrorPluginAsync(string repoRoot, string workspaceRoot)
     {
         var pluginProj = Path.Combine(repoRoot, "plugins", "Dotrack.Plugin.Mirror", "Dotrack.Plugin.Mirror.csproj");
@@ -528,6 +614,13 @@ public sealed class MirrorE2EFixture : IAsyncLifetime
             "-m:1",
             "-nr:false",
         };
+
+        var binDir = Path.Combine(repoRoot, "plugins", "Dotrack.Plugin.Mirror", "bin", "Release");
+        if (File.Exists(Path.Combine(binDir, "net8.0", "Dotrack.Plugin.Mirror.dll")) &&
+            File.Exists(Path.Combine(binDir, "net10.0", "Dotrack.Plugin.Mirror.dll")))
+        {
+            args.Add("--no-build");
+        }
 
         var localFeed = Path.Combine(repoRoot, "artifacts", "dotrack-feed");
         if (Directory.Exists(localFeed))

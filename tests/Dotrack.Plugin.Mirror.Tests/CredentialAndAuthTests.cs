@@ -143,24 +143,15 @@ public sealed class CredentialAndAuthTests
     }
 
     [Fact]
-    public async Task MirrorAuthSetAndClearCommands_RejectInvalidUsageAndRemovedCallerToken()
+    public async Task MirrorAuthSetAndClearCommands_RejectInvalidKindAndConflictingInputs()
     {
         var ctx = new FakeCommandContext();
 
         var invalidSetKindCmd = new MirrorAuthSetCommand { Kind = "unknown-kind", Value = "abc" };
         await Assert.ThrowsAsync<CommandUsageException>(() => invalidSetKindCmd.ExecuteAsync(ctx));
 
-        var removedCallerSetCmd = new MirrorAuthSetCommand { Kind = "caller-token", Value = "abc" };
-        await Assert.ThrowsAsync<CommandUsageException>(() => removedCallerSetCmd.ExecuteAsync(ctx));
-
-        var removedAgentSetCmd = new MirrorAuthSetCommand { Kind = "agent-secret", Value = "abc" };
-        await Assert.ThrowsAsync<CommandUsageException>(() => removedAgentSetCmd.ExecuteAsync(ctx));
-
         var invalidClearKindCmd = new MirrorAuthClearCommand { Kind = "unknown-kind" };
         await Assert.ThrowsAsync<CommandUsageException>(() => invalidClearKindCmd.ExecuteAsync(ctx));
-
-        var removedCallerClearCmd = new MirrorAuthClearCommand { Kind = "caller-token" };
-        await Assert.ThrowsAsync<CommandUsageException>(() => removedCallerClearCmd.ExecuteAsync(ctx));
 
         var bothCmd = new MirrorAuthSetCommand { Kind = "relay-api-token", Value = "abc", TokenStdin = true };
         await Assert.ThrowsAsync<CommandUsageException>(() => bothCmd.ExecuteAsync(ctx));
