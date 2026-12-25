@@ -34,12 +34,20 @@ jobs:
           go test -race -count=1 ./...
 
   dotnet-plugins:
-    name: .NET Build, Test, E2E & Pack (${{ matrix.os }})
+    name: .NET Build, Test, E2E & Pack (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - name: ubuntu-latest
+            os: ubuntu-latest
+          - name: windows-latest
+            os: windows-latest
+          - name: macos-15-arm64
+            os: macos-15
+          - name: macos-15-amd64
+            os: macos-15-intel
 
     steps:
       - name: Checkout repository
