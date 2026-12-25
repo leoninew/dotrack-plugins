@@ -582,7 +582,7 @@ docker buildx build \
   --platform linux/amd64,linux/arm64 \
   --build-arg VERSION=0.1.0 \
   -f relays/dotrack-plugin-mirror-relay/Dockerfile \
-  -t ghcr.io/leoninew/dotrack-plugin-mirror-relay:0.1.0 \
+  -t dotrack-plugin-mirror-relay:0.1.0 \
   relays/dotrack-plugin-mirror-relay
 
 # Run behind a reverse proxy with a persistent volume
@@ -596,7 +596,7 @@ docker run -d \
   -e MIRROR_RELAY_TRUSTED_PROXY_CIDRS=172.16.0.0/12,10.0.0.0/8 \
   -e MIRROR_RELAY_AUTO_REGISTER=false \
   -e MIRROR_RELAY_API_TOKEN="replace_with_strong_token" \
-  ghcr.io/leoninew/dotrack-plugin-mirror-relay:0.1.0
+  dotrack-plugin-mirror-relay:0.1.0
 ```
 
 ### Relay Configuration Flags, Environment Variables, and HTTP Endpoints
