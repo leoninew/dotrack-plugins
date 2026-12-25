@@ -1010,7 +1010,7 @@ public sealed class Stage3IntegrationTests : IDisposable
     {
         if (OperatingSystem.IsWindows())
         {
-            return ("powershell", ["-NoProfile", "-Command", "1..30 | ForEach-Object { Write-Output ('line_' + $_ + '_0123456789abcdef') }; [Console]::Error.WriteLine('err_tail')"]);
+            return ("cmd", ["/d", "/c", "(for /L %i in (1,1,30) do @echo line_%i_0123456789abcdef) & echo err_tail 1>&2"]);
         }
 
         return ("/bin/sh", ["-c", "i=1; while [ $i -le 30 ]; do echo \"line_${i}_0123456789abcdef\"; i=$((i+1)); done; echo err_tail >&2"]);
@@ -1020,7 +1020,7 @@ public sealed class Stage3IntegrationTests : IDisposable
     {
         if (OperatingSystem.IsWindows())
         {
-            return ("powershell", ["-NoProfile", "-Command", "Start-Sleep -Seconds 30"]);
+            return ("ping", ["-n", "31", "127.0.0.1"]);
         }
 
         return ("/bin/sh", ["-c", "sleep 30"]);

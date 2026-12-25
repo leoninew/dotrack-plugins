@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -13,6 +14,9 @@ internal static class AtomicJsonFileStore
 {
     private const int MaxIoRetries = 20;
     private const int InitialRetryDelayMs = 15;
+
+    private static readonly ConcurrentDictionary<string, object> InProcessFileLocks =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     internal static JsonSerializerOptions JsonOptions { get; } = new(JsonSerializerDefaults.Web)
     {
@@ -176,43 +180,48 @@ internal static class AtomicJsonFileStore
         }
 
         var lockPath = lockTargetPath + ".lock";
-        FileStream? lockStream = null;
+        var inProcessGate = InProcessFileLocks.GetOrAdd(Path.GetFullPath(lockPath), static _ => new object());
 
-        try
+        lock (inProcessGate)
         {
-            for (var attempt = 0; attempt < MaxIoRetries * 2; attempt++)
+            FileStream? lockStream = null;
+
+            try
             {
-                try
+                for (var attempt = 0; attempt < MaxIoRetries * 2; attempt++)
                 {
-                    lockStream = new FileStream(
-                        lockPath,
-                        FileMode.OpenOrCreate,
-                        FileAccess.ReadWrite,
-                        FileShare.None);
-
-                    if (!OperatingSystem.IsWindows())
+                    try
                     {
-                        File.SetUnixFileMode(lockPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                        lockStream = new FileStream(
+                            lockPath,
+                            FileMode.OpenOrCreate,
+                            FileAccess.ReadWrite,
+                            FileShare.None);
+
+                        if (!OperatingSystem.IsWindows())
+                        {
+                            File.SetUnixFileMode(lockPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                        }
+
+                        break;
                     }
+                    catch (IOException) when (attempt < (MaxIoRetries * 2) - 1)
+                    {
+                        Thread.Sleep(ComputeRetryDelayMs(attempt));
+                    }
+                    catch (UnauthorizedAccessException) when (attempt < (MaxIoRetries * 2) - 1)
+                    {
+                        Thread.Sleep(ComputeRetryDelayMs(attempt));
+                    }
+                }
 
-                    break;
-                }
-                catch (IOException) when (attempt < (MaxIoRetries * 2) - 1)
-                {
-                    Thread.Sleep(ComputeRetryDelayMs(attempt));
-                }
-                catch (UnauthorizedAccessException) when (attempt < (MaxIoRetries * 2) - 1)
-                {
-                    Thread.Sleep(ComputeRetryDelayMs(attempt));
-                }
+                lockStream ??= new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                return action();
             }
-
-            lockStream ??= new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            return action();
-        }
-        finally
-        {
-            lockStream?.Dispose();
+            finally
+            {
+                lockStream?.Dispose();
+            }
         }
     }
 

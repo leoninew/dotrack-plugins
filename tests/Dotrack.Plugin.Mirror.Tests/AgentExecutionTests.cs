@@ -707,8 +707,6 @@ public sealed class AgentExecutionTests : IDisposable
 
                 if (attempt == 1)
                 {
-                    gen1Connected.TrySetResult();
-
                     // Probe 1 (healthy tunnel after wall-clock forward jump): relay answers PONG -> must stay on gen=1
                     var firstPing = await ReceiveWithTimeoutAsync(srv, 10);
                     Assert.Equal(MirrorFrameType.Ping, firstPing.Type);
@@ -720,6 +718,14 @@ public sealed class AgentExecutionTests : IDisposable
 
                     Assert.StartsWith("agent-hb:", firstPayload, StringComparison.Ordinal);
                     await srv.SendFrameAsync(MirrorFrame.Create(MirrorFrameType.Pong, 0, MirrorFrameFlags.Fin, firstPing.Payload.ToArray()));
+
+                    // Synchronize over the single FIFO WebSocket so the client is guaranteed to have processed PONG
+                    // and refreshed TunnelLivenessState before Phase 2 advances the fake wall clock.
+                    var syncPayload = Encoding.ASCII.GetBytes("sync-after-probe-1");
+                    await srv.SendFrameAsync(MirrorFrame.Create(MirrorFrameType.Ping, 0, MirrorFrameFlags.Fin, syncPayload));
+                    var syncPong = await ReceiveWithTimeoutAsync(srv, 10);
+                    Assert.Equal(MirrorFrameType.Pong, syncPong.Type);
+                    Assert.Equal("sync-after-probe-1", Encoding.ASCII.GetString(syncPong.Payload.Span));
                     gen1ProbeAnswered.TrySetResult();
 
                     // Probe 2 (half-open zombie tunnel after laptop sleep): receive PING and deliberately do NOT reply or close!
@@ -730,14 +736,28 @@ public sealed class AgentExecutionTests : IDisposable
                         activeProbePayloads.Add(Encoding.ASCII.GetString(secondPing.Payload.Span));
                     }
 
-                    // Hold server socket open silently until client watchdog times out and disconnects
-                    await Task.Delay(TimeSpan.FromSeconds(5), stopCts.Token);
+                    // Hold server socket open silently until client watchdog times out and test shuts down
+                    try
+                    {
+                        await Task.Delay(Timeout.InfiniteTimeSpan, stopCts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Expected when test completes.
+                    }
+
                     return;
                 }
 
-                // Attempt 2: reconnect succeeded!
-                gen2Connected.TrySetResult();
-                await stopCts.CancelAsync();
+                // Attempt 2: keep server socket open until test observes client-side tunnel_connected and cancels stopCts
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, stopCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Expected when test cancels after gen=2 connected.
+                }
             });
 
             return Task.FromResult(new MirrorWebSocketFrameChannel(clientWs));
@@ -765,12 +785,24 @@ public sealed class AgentExecutionTests : IDisposable
                 DataDirectory = _tempRoot,
                 ControlPollInterval = TimeSpan.FromMilliseconds(20),
                 TunnelIdlePingInterval = TimeSpan.FromSeconds(30),
-                TunnelPingTimeout = TimeSpan.FromMilliseconds(250),
+                TunnelPingTimeout = TimeSpan.FromMilliseconds(500),
                 EventSink = new RecordingEventSink(e =>
                 {
                     lock (events)
                     {
                         events.Add(e);
+                    }
+
+                    if (e.Event == "tunnel_connected")
+                    {
+                        if (e.Generation == 1)
+                        {
+                            gen1Connected.TrySetResult();
+                        }
+                        else if (e.Generation == 2)
+                        {
+                            gen2Connected.TrySetResult();
+                        }
                     }
                 }),
             },
@@ -788,6 +820,7 @@ public sealed class AgentExecutionTests : IDisposable
         // Phase 2: simulate another sleep (+10h) with half-open silent socket -> watchdog times out and reconnects to gen=2
         AdvanceUtc(TimeSpan.FromHours(10));
         await gen2Connected.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await stopCts.CancelAsync();
 
         var exitCode = await runTask.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(ExitCodes.Cancelled, exitCode);
