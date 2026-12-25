@@ -5,9 +5,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Dotrack platform SDK & contracts (v0.0.3 / HostApiVersion 0.2) -->
-    <PackageVersion Include="Dotrack.Sdk" Version="0.0.3" />
-    <PackageVersion Include="Dotrack.Abstractions" Version="0.0.3" />
+    <!-- Dotrack platform SDK & contracts (v0.0.4 / HostApiVersion 0.2) -->
+    <PackageVersion Include="Dotrack.Sdk" Version="0.0.4" />
+    <PackageVersion Include="Dotrack.Abstractions" Version="0.0.4" />
 
     <!-- Pure managed RFC 8032 Ed25519 cryptography (isolated per plugin ALC) -->
     <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0" />

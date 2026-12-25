@@ -2,7 +2,7 @@ English | [简体中文](README.zh-CN.md)
 
 # Dotrack Plugins
 
-Official multi-plugin repository for [Dotrack](https://github.com/leoninew/dotrack) (`v0.0.3` / `HostApiVersion 0.2`, dual-target `net8.0` and `net10.0`), structured for side-by-side expansion and independent per-plugin versioning and releases.
+Official multi-plugin repository for [Dotrack](https://github.com/leoninew/dotrack) (`v0.0.4` / `HostApiVersion 0.2`, dual-target `net8.0` and `net10.0`), structured for side-by-side expansion and independent per-plugin versioning and releases.
 
 ## Plugins
 

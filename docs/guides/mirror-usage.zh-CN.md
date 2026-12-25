@@ -859,7 +859,7 @@ bash scripts/build-relay.sh --version 0.1.0 --output ./artifacts/relay-dist
 
 ### 9.2 .NET 插件双目标构建、测试与打包（`net8.0` & `net10.0`）
 
-若 `Dotrack.Sdk 0.0.3` 尚未推送至公有 NuGet.org，先从同级 `../dotrack` 仓库生成本地 feed：
+若 `Dotrack.Sdk 0.0.4` 尚未推送至公有 NuGet.org，先从同级 `../dotrack` 仓库生成本地 feed：
 
 ```bash
 bash ../dotrack/scripts/pack-release.sh --skip-tests --output ./artifacts/dotrack-feed

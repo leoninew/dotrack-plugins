@@ -4,7 +4,7 @@ English | [简体中文](AGENTS.zh-CN.md)
 
 ## Repository Scope & Extensible Layout
 
-`dotrack-plugins` is the official multi-plugin repository built on the `Dotrack` platform (`v0.0.3` / `HostApiVersion 0.2`, dual-LTS `net8.0` and `net10.0`). It initially hosts the CLI mirroring plugin (`mirror`, NuGet package `dotrack-plugin-mirror`, current version `0.2.6`) and its companion lightweight multi-platform Go relay (`dotrack-plugin-mirror-relay`), while maintaining a flat, extensible, **per-`.csproj` independently versioned** layout so additional official Dotrack plugins can be added and released independently.
+`dotrack-plugins` is the official multi-plugin repository built on the `Dotrack` platform (`v0.0.4` / `HostApiVersion 0.2`, dual-LTS `net8.0` and `net10.0`). It initially hosts the CLI mirroring plugin (`mirror`, NuGet package `dotrack-plugin-mirror`, current version `0.2.6`) and its companion lightweight multi-platform Go relay (`dotrack-plugin-mirror-relay`), while maintaining a flat, extensible, **per-`.csproj` independently versioned** layout so additional official Dotrack plugins can be added and released independently.
 
 Directory layout (do not relocate existing directories):
 - `.github/workflows/`: CI and release workflows (publishes plugin `.nupkg` to `nuget.org` and attaches it to GitHub Releases `dotrack-plugin-mirror-v*` alongside 6-platform self-contained `dotrack` archives; does not produce Go relay binaries or container image release pipelines).
@@ -20,7 +20,7 @@ Directory layout (do not relocate existing directories):
 ## Hard Architectural Constraints
 
 - **Dotrack Platform Contract**:
-  - All plugin projects dual-target `net8.0;net10.0`, package via `Dotrack.Sdk` (`0.0.3+`), declare `<VersionPrefix>` independently in their own `.csproj` (never re-introduce a global `<VersionPrefix>` in root `Directory.Build.props`), and never reference host internals (`Dotrack.Core`/`Plugins`/`Host`).
+  - All plugin projects dual-target `net8.0;net10.0`, package via `Dotrack.Sdk` (`0.0.4+`), declare `<VersionPrefix>` independently in their own `.csproj` (never re-introduce a global `<VersionPrefix>` in root `Directory.Build.props`), and never reference host internals (`Dotrack.Core`/`Plugins`/`Host`).
   - Never call `BuildServiceProvider()` during `IDotrackPlugin.Configure`.
   - Access `stdin` and raw binary `stdout`/`stderr` exclusively through `ICommandContext.Streams` (`ICommandStreams`); never hardcode static `Console`.
   - Never write secrets (`device-private-key`, `device-grant-token:*`, `relay-api-token`) in plaintext to `config.json` or plugin JSON files; manage them through `ICommandContext.Secrets` (`ISecretStore`) or environment variables.

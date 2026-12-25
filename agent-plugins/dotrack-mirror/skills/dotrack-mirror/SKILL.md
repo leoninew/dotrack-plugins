@@ -5,7 +5,7 @@ description: 使用 Dotrack Mirror 插件（dotrack-plugin-mirror，命令 `dotr
 
 # Dotrack Mirror 跨网段远程控制与被控指南
 
-基于 `Dotrack`（基线 `v0.0.3` / `HostApiVersion 0.2`）、`dotrack-plugin-mirror`（`0.2.6+`，顶层命令 `dotrack mirror`，短别名 `dotrack m`）与自建轻量 Go 中继 `dotrack-plugin-mirror-relay`，在不暴露入站端口、不依赖公网 IP 的前提下，以零信任 Ed25519 身份与默认防 MITM 端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）完成跨网段命令行执行与文件/目录传输。
+基于 `Dotrack`（基线 `v0.0.4` / `HostApiVersion 0.2`）、`dotrack-plugin-mirror`（`0.2.6+`，顶层命令 `dotrack mirror`，短别名 `dotrack m`）与自建轻量 Go 中继 `dotrack-plugin-mirror-relay`，在不暴露入站端口、不依赖公网 IP 的前提下，以零信任 Ed25519 身份与默认防 MITM 端到端加密（X25519 + AES-256-GCM + Ed25519 握手签名）完成跨网段命令行执行与文件/目录传输。
 
 > **重要**：`dotrack-plugin-mirror` **不硬编码内置任何公共中继**。首次在被控机运行 `mirror up` 前，需先通过 `dotrack config set mirror:relayUrl https://<your-relay> --base`、`mirror up -r https://<your-relay>` 或环境变量 `DOTRACK_MIRROR__RELAYURL` 配置中继地址（控制机无需单独配置，`mirror join <dmj1_...>` 会自动从口令读取中继地址）。
 

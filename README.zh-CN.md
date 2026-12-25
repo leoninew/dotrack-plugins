@@ -2,7 +2,7 @@
 
 # Dotrack Plugins
 
-[Dotrack](https://github.com/leoninew/dotrack)（`v0.0.3` / `HostApiVersion 0.2`，支持 `net8.0` 与 `net10.0`）官方多插件仓库，支持在同一仓库平级扩展与逐插件独立发版。
+[Dotrack](https://github.com/leoninew/dotrack)（`v0.0.4` / `HostApiVersion 0.2`，支持 `net8.0` 与 `net10.0`）官方多插件仓库，支持在同一仓库平级扩展与逐插件独立发版。
 
 ## 插件列表
 

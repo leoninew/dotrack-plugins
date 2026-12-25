@@ -860,7 +860,7 @@ bash scripts/build-relay.sh --version 0.1.0 --output ./artifacts/relay-dist
 
 ### 9.2 .NET Plugin Dual-Target Build, Test, and Packaging (`net8.0` & `net10.0`)
 
-If `Dotrack.Sdk 0.0.3` has not yet been pushed to public NuGet.org, generate a local feed from the sibling `../dotrack` repository first:
+If `Dotrack.Sdk 0.0.4` has not yet been pushed to public NuGet.org, generate a local feed from the sibling `../dotrack` repository first:
 
 ```bash
 bash ../dotrack/scripts/pack-release.sh --skip-tests --output ./artifacts/dotrack-feed

@@ -287,7 +287,7 @@ internal sealed class FakeHostMetadata : IHostMetadata
 
     public string EnvironmentVariablePrefix => "DOTRACK_";
 
-    public string Version => "0.0.3";
+    public string Version => "0.0.4";
 
     public HostApiVersion HostApiVersion => HostApiVersion.Current;
 }

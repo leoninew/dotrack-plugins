@@ -4,7 +4,7 @@
 
 ## 仓库定位与可扩展布局
 
-`dotrack-plugins` 是基于 `Dotrack` 平台底座（`v0.0.3` / `HostApiVersion 0.2`，双 LTS：`net8.0` 与 `net10.0`）的官方多插件仓库，首批承载「命令行镜像（`mirror`）」插件（NuGet 包标识 `dotrack-plugin-mirror`，当前版本 `0.2.6`）及其配套的轻量 Go 多平台中继服务（`dotrack-plugin-mirror-relay`），并保持平级可扩展与**逐 `.csproj` 独立版本化**结构，支持在同一仓库持续新增与独立发版更多 Dotrack 官方插件。
+`dotrack-plugins` 是基于 `Dotrack` 平台底座（`v0.0.4` / `HostApiVersion 0.2`，双 LTS：`net8.0` 与 `net10.0`）的官方多插件仓库，首批承载「命令行镜像（`mirror`）」插件（NuGet 包标识 `dotrack-plugin-mirror`，当前版本 `0.2.6`）及其配套的轻量 Go 多平台中继服务（`dotrack-plugin-mirror-relay`），并保持平级可扩展与**逐 `.csproj` 独立版本化**结构，支持在同一仓库持续新增与独立发版更多 Dotrack 官方插件。
 
 目录结构（保持原目录不移动）：
 - `.github/workflows/`：CI 与发布工作流（插件 `.nupkg` 推送至 `nuget.org` 并同步附加到 GitHub Releases `dotrack-plugin-mirror-v*`，同时发布 6 平台内置 `dotrack` 压缩包；不制作中继二进制与容器镜像发布流水线）
@@ -20,7 +20,7 @@
 ## 架构硬约束
 
 - **遵守 Dotrack 平台契约**：
-  - 所有插件项目双目标支持 `net8.0;net10.0`，通过 `Dotrack.Sdk`（`0.0.3+`）自动打包，并在各自 `.csproj` 中独立声明 `<VersionPrefix>`（严禁在根 `Directory.Build.props` 重新引入全局 `<VersionPrefix>`），严禁引用宿主内部包（`Dotrack.Core`/`Plugins`/`Host`）；
+  - 所有插件项目双目标支持 `net8.0;net10.0`，通过 `Dotrack.Sdk`（`0.0.4+`）自动打包，并在各自 `.csproj` 中独立声明 `<VersionPrefix>`（严禁在根 `Directory.Build.props` 重新引入全局 `<VersionPrefix>`），严禁引用宿主内部包（`Dotrack.Core`/`Plugins`/`Host`）；
   - 严禁在 `IDotrackPlugin.Configure` 阶段调用 `BuildServiceProvider()`；
   - 必须通过 `ICommandContext.Streams`（`ICommandStreams`）访问 `stdin` 及原始二进制 `stdout`/`stderr`，禁止硬编码静态 `Console` 导致不可测试；
   - 机密凭据（`device-private-key`、`device-grant-token:*`、`relay-api-token`）严禁明文写入 `config.json` 或插件配置 JSON，统一通过 `ICommandContext.Secrets`（`ISecretStore`）或环境变量管理；
