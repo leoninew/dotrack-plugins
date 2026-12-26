@@ -110,7 +110,9 @@ dotrack mirror service start                   # 启动已安装服务
 dotrack mirror service install [--no-start]    # 仅重装/刷新服务定义
 dotrack mirror service uninstall               # 优雅停机并卸载用户级服务定义
 dotrack mirror update --check [--output json]  # 仅检查可用更新（零写入、零重启）
-dotrack mirror update [--version <ver|latest>] [--source <baseUrl|github>] [--archive <path> [--sha256 <hex>]] [--no-restart] [--allow-foreground-stop] [--prune] [--force]
+dotrack mirror update [--local] [--version <ver|latest>] [--source <baseUrl|github>] [--archive <path> [--sha256 <hex>]] [--no-restart] [--allow-foreground-stop] [--prune] [--force]
+dotrack mirror update -t <alias|agentId> [--check|--dry-run] [--version <ver|latest>] [--source <baseUrl|github>] [-r <relayUrl>] [--verify-timeout 45] [--output json]
+dotrack mirror update --all [--tag <tag>] [--concurrency 2] [--check|--dry-run] [--output json]
 ```
 
 ### 2.4 被控端观测、信任治理与紧急断开
@@ -215,7 +217,7 @@ dotrack mirror alias export-shims --dir ~/.local/bin/mirror-shims --force
 1. **严禁泄露机密**：绝不将私钥、`device-grant-token:*`、`relay-api-token` 写入 `config.json`/Profile JSON 或打印至日志；传递 `dmj1_...` 优先用 stdin（`-`）或 `DOTRACK_MIRROR_JOIN_TOKEN`。
 2. **高影响操作先确认**：执行远端破坏性命令、`--overwrite`、`join --force-pair`、`device rotate`、`trust revoke`、`disconnect --device --revoke`、`service uninstall` 前须取得用户明确确认。
 3. **不越界使用不支持能力**：不支持全交互 PTY / TUI（如 `vim`、`top`、交互式密码提示）；不存在桌面 GUI / 托盘程序。
-4. **互斥参数防误用**：`exec` 中 `--e2ee` 与 `--detach`（或 `--no-e2ee`）互斥；`up` 中 `--list-codes`/`--clear-codes`/`-b` 互斥且 `--events-json` 仅限前台模式；`disconnect` 中 `--stream`/`--device`/`--agent`/`--host` 互斥；`update` 中 `--check` 与修改类选项互斥、`--sha256` 需配 `--archive`、`--archive` 与 `--source` 互斥（远端 `-t`/`--all` 为第二阶段规划）。
+4. **互斥参数防误用**：`exec` 中 `--e2ee` 与 `--detach`（或 `--no-e2ee`）互斥；`up` 中 `--list-codes`/`--clear-codes`/`-b` 互斥且 `--events-json` 仅限前台模式；`disconnect` 中 `--stream`/`--device`/`--agent`/`--host` 互斥；`update` 中 `--local`/`-t`/`--all` 互斥、`--tag` 需配 `--all`、`--dry-run`/`-r` 仅限远端、`--check` 与修改类选项及 `--dry-run` 互斥、`--sha256` 需配 `--archive`、`--archive` 与 `--source` 互斥。
 
 ---
 

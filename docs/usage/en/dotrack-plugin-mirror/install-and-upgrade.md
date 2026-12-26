@@ -188,7 +188,14 @@ dotrack mirror update --archive ./dotrack-plugin-mirror-<ver>-<rid>.zip [--sha25
 - **Route 2 (Host + Plugin)**:
   - `dotrack mirror update` delegates the plugin-layer update (`dotrack plugin upgrade` or offline `.nupkg`) and prints the host upgrade hint (e.g. `dotnet tool update -g Dotrack.Host`) without modifying global tools automatically.
 - **Custom source configuration (no hardcoded private endpoints)**: `dotrack config set mirror:updateBaseUrl https://releases.example.com/dotrack/bundles --base` (or env `DOTRACK_MIRROR__UPDATEBASEURL`).
-- Remote `-t` / `--all` fleet orchestration is planned for Phase 2; in Phase 1 run `dotrack mirror update` locally on each host.
+- Remote single-host and fleet updates (direct pull first, automatic `mirror push` fallback for `--archive`, network failures, or legacy agents, followed by `generation` + `doctor` verification):
+  ```bash
+  # Remote single-host update, check, or dry-run
+  dotrack mirror update -t <alias|agentId> [--version <ver|latest>] [--source <baseUrl|github>] [--check|--dry-run] [--output json]
+
+  # Remote fleet update (tag filter, bounded concurrency; offline hosts are skipped cleanly)
+  dotrack mirror update --all [--tag <tag>] [--concurrency 2] [--verify-timeout 45] [--check|--dry-run] [--output json]
+  ```
 
 ### Uninstalling
 

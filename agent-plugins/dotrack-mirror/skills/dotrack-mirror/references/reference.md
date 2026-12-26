@@ -41,7 +41,7 @@ Supported platform RIDs (`6` targets):
 - **Encryption & policy**: `e2ee_required`, `e2ee_handshake_failed`, `policy_denied` (see `policyReason` in agent `audit.jsonl`).
 - **Transfer & jobs**: `file_not_found`, `file_exists`, `is_directory`, `path_denied`, `file_too_large`, `insufficient_space`, `checksum_mismatch`, `transfer_aborted`, `transfer_timeout`, `job_not_found`.
 - **Infrastructure**: `relay_unreachable`, `agent_offline`, `service_install_failed`, `service_start_failed`, `secret_store_error`.
-- **Self-update**: `update_source_invalid`, `update_version_invalid`, `unsupported_platform`, `download_failed`, `checksum_not_found`, `invalid_checksum_manifest`, `archive_invalid`, `update_precheck_failed`, `foreground_agent_running`, `linked_plugin_blocked`, `update_rollback_failed`, `update_failed`.
+- **Self-update (local & remote)**: `update_source_invalid`, `update_version_invalid`, `unsupported_platform`, `download_failed`, `checksum_not_found`, `invalid_checksum_manifest`, `archive_invalid`, `update_precheck_failed`, `foreground_agent_running`, `linked_plugin_blocked`, `update_rollback_failed`, `update_failed`, `update_verify_timeout`.
 
 ## 3. Agent Policy JSON & Security Rules
 

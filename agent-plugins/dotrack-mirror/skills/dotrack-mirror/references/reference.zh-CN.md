@@ -41,7 +41,7 @@
 - 加密与策略：`e2ee_required`、`e2ee_handshake_failed`、`policy_denied`（详见被控端 `audit.jsonl` 的 `policyReason`）。
 - 文件与作业：`file_not_found`、`file_exists`、`is_directory`、`path_denied`、`file_too_large`、`insufficient_space`、`checksum_mismatch`、`transfer_aborted`、`transfer_timeout`、`job_not_found`。
 - 基础设施：`relay_unreachable`、`agent_offline`、`service_install_failed`、`service_start_failed`、`secret_store_error`。
-- 本机自升级：`update_source_invalid`、`update_version_invalid`、`unsupported_platform`、`download_failed`、`checksum_not_found`、`invalid_checksum_manifest`、`archive_invalid`、`update_precheck_failed`、`foreground_agent_running`、`linked_plugin_blocked`、`update_rollback_failed`、`update_failed`。
+- 本机与远端自升级：`update_source_invalid`、`update_version_invalid`、`unsupported_platform`、`download_failed`、`checksum_not_found`、`invalid_checksum_manifest`、`archive_invalid`、`update_precheck_failed`、`foreground_agent_running`、`linked_plugin_blocked`、`update_rollback_failed`、`update_failed`、`update_verify_timeout`。
 
 ## 3. 被控端策略文件与安全规则
 

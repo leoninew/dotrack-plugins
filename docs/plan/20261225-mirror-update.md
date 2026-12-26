@@ -1,6 +1,6 @@
 # Plan / 计划：mirror-update
 
-最后修改时间: 2026-12-26 18:28:00
+最后修改时间: 2026-12-26 19:10:00
 
 ## Review status / 审查状态
 
@@ -10,7 +10,7 @@ Accepted
 
 - 意图文档：`docs/intent/20261225-mirror-update.md`（状态：`Accepted`，修订 `r2`）
 - 配套原理与实现指引：`docs/guides/mirror-update-guide.zh-CN.md`（[English](../guides/mirror-update-guide.md)）
-- 第一阶段覆盖验收标准：`A01`、`A02`、`A03`、`A04`、`A06`（本机部分）、`A07`；第二阶段覆盖 `A05` 与远端 `A06` 扩展
+- 第一阶段（已于 `b9a6cf5` 验收提交）覆盖：`A01`、`A02`、`A03`、`A04`、`A06`（本机部分）、`A07`；第二阶段（当前实施）覆盖：`A05` 与远端 `A06`/`A07` 闭环
 
 ## Technical decisions / 技术设计与决策
 
@@ -40,8 +40,13 @@ Accepted
      - **Linux**：利用 POSIX 运行中 ELF 可原子 `rename()` 替换的特性，备份并原子替换二进制与 `bundled-plugins/`、`defaults/`（任意异常还原备份）→ 无运行中服务时同步完成；有 `systemd --user` 服务且未传 `--no-restart` 时通过独立会话触发 `systemctl --user restart dotrack-mirror-agent-<profile>.service`；无 systemd 的 `detached` 模式则停旧 PID 并以新二进制运行 `--profile <profile> mirror up -b --no-join-code --skip-probe`。
    - 前台非托管进程保护：`hostingMode=foreground` 时默认拒绝静默终止，返回 `[mirror:foreground_agent_running]`（退出码 `255`），仅在用户显式传 `--allow-foreground-stop` 时继续（优雅停前台进程，不自动启动后台服务）。
    - 路线 B（`installed_plugin`）：调用 `dotrack plugin upgrade dotrack-plugin-mirror`（或离线 `dotrack plugin install <nupkg>`）更新插件层，按需重启后台服务；宿主落后时仅提示宿主升级命令（Q1 决议），不越权调用 `dotnet tool update`。
-4. **控制机远端编排与旧版兼容层（第二阶段 `T03`：`Update/RemoteUpdateOrchestrator.cs` + `LegacyRemoteUpdateScriptBuilder.cs`）**：
-   - 复用 `IClientControlPlane`、`MirrorExecRunner`、`MirrorFileTransferRunner`（注意新增缓冲捕获适配器避免污染外层 JSON `stdout`），兼容无 `mirror update` 的旧版远端 Agent，并妥善处理受限 `AgentPolicyEvaluator`（`policy_denied` / `path_denied`）的诊断提示。
+4. **控制机远端编排与旧版兼容层（第二阶段 `T03`：`Update/RemoteUpdateOrchestrator.cs` + `LegacyRemoteUpdateScriptBuilder.cs` + `RemoteUpdateTransport.cs`）**：
+   - 新增薄传输抽象 `IRemoteUpdateTransport` 与默认实现 `MirrorRemoteUpdateTransport`（基于内部 `BufferedCommandContext` 静默包装 `MirrorExecRunner` / `MirrorFileTransferRunner` 并复用 `MirrorPingService`，确保内部探测/传输绝不污染外层 `--output json` 的 `stdout`）；支持 `DefaultE2ee` 及遇 `e2ee_required` 自动基于已钉扎公钥重试加密；
+   - 支持 `-t <alias|agentId>` 与 `--all [--tag <tag>] [--dry-run] [--concurrency <n>] [--verify-timeout <sec>]`（以及 `--check` 与 `-t`/`--all` 组合只读探测）：并发默认 `2`（范围 `1–8`）；`--all` 下离线主机记为 `skipped_offline` 不阻塞在线主机，`-t` 显式单机离线返回 `failed`（`agent_offline`）；
+   - 远端轻量探测（优先零 `--shell` 直接 `argv`：`dotrack --version`、`dotrack plugin list --output json`、`dotrack mirror service status --output json`、`dotrack mirror update --help`、以及 `uname -m` / PowerShell `OSArchitecture`），同时记录升级前 `generationBefore`；拦截远端 `[linked]` 插件，同版本跳过（`--force` 覆盖），`--dry-run` 返回完整执行计划零写入；
+   - 双路分发：未传 `--archive` 且远端支持 `mirror update` 时优先让远端直拉源站；远端直拉因网络隔离失败、用户显式传 `--archive` 或远端为旧版（无 `mirror update`）时，自动回退控制机准备对应 RID 归档（跨 RID 本地下载时强制 `SkipPrecheck = true`，避免跨平台执行远端二进制）并经 `mirror push --overwrite` 传至远端工作目录内相对暂存路径 `.dotrack-mirror-update-<updateId>/<assetName>`（天然兼容 `allowedTransferRoots`）；
+   - 旧版远端 Agent 走 `LegacyRemoteUpdateScriptBuilder` 生成 Windows（UTF-16 Task Scheduler XML + PowerShell 脱钩回滚脚本）与 macOS/Linux（独立会话脱钩 + `launchctl`/`systemctl --user`/`detached` + 备份回滚脚本）上传触发；
+   - 触发后轮询 `mirror ping` 验证 `generation > generationBefore`（默认 45s 超时，遇超时回读远端 `update-state.json` 报告是否回滚），上线后复核 `--version`、`plugin list --output json`、`doctor --skip-network --output json`（`healthy=true`）与 `mirror service status`，并清理远端与控制机临时目录；遇到 `policy_denied` / `path_denied` 时返回明确的可操作策略受限诊断。
 
 ### 2. CLI 与 JSON / 退出码契约
 - 命令入口：`dotrack mirror update`（`MirrorUpdateCommand : CommandBase<MirrorRootCommand>`），并同步在 `MirrorShortcutManager.KnownSubcommands` 增加 `"update"`（确保 `dm update` 正确转发）。
@@ -88,4 +93,4 @@ Accepted
   - `(cd relays/dotrack-plugin-mirror-relay && go vet ./... && go test -count=1 ./...)`
   - `python scripts/agent.py check`
   - 仓内相对 Markdown 链接校验（0 断链）
-- **当前审查结论**：已完成 `r2` 评审加固并置为 `Accepted`，在频道 `0SN6XTRKC07TZ` 正式启动第一阶段（本机自升级闭环：`T01 → T02 → T04-P1 → 独立验收`）。
+- **当前审查结论**：第一阶段已于 `b9a6cf5` 验收提交；`2026-12-26` 用户于频道 `0SN6XTRKC07TZ`（`messageSeq: 15`）授权推进第二阶段（`T03` 远端单机与批量升级编排 + CLI/文档/Skill 同步 + 独立验收），现已置为 `Accepted`（修订 `r3`）并正式启动实施。

@@ -161,6 +161,9 @@ public static class MirrorErrorCodes
     /// <summary>Self-update operation failed.</summary>
     public const string UpdateFailed = "update_failed";
 
+    /// <summary>Remote host did not reconnect with an incremented generation within the verification timeout.</summary>
+    public const string UpdateVerifyTimeout = "update_verify_timeout";
+
     /// <summary>
     /// All standard runtime error codes specified in <c>protocol/mirror-v1/SPEC.md</c> Section 5.
     /// </summary>

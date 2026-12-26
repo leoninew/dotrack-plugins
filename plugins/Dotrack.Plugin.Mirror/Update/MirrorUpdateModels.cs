@@ -685,3 +685,198 @@ public sealed record MirrorSelfUpdateResult(
     string? HostUpgradeHint,
     string? Message,
     IReadOnlyList<string> Warnings);
+
+/// <summary>
+/// Resolved remote host target passed to <see cref="IRemoteUpdateTransport"/> and <see cref="IRemoteUpdateOrchestrator"/>.
+/// </summary>
+public sealed record RemoteTargetDescriptor(
+    string AgentId,
+    string? Alias,
+    Uri RelayBaseUri,
+    Dotrack.Plugin.Mirror.Device.PairedTargetRecord? PairedTarget,
+    IReadOnlyList<string> Tags);
+
+/// <summary>
+/// Snapshot gathered from a single remote host using lightweight non-shell probes prior to updating.
+/// </summary>
+public sealed record RemoteProbeInfo(
+    string Rid,
+    string Os,
+    string? Arch,
+    string? HostVersion,
+    string? PluginVersion,
+    string InstallKind,
+    string? HostingMode,
+    bool AgentAlive,
+    bool ServiceInstalled,
+    bool ServiceRunning,
+    string? ServiceName,
+    string? ServiceDefinitionPath,
+    string? HostBinaryPath,
+    string? AppDirectory,
+    string? SymlinkPath,
+    string? VersionRootDirectory,
+    string? DefaultsRelayUrl,
+    bool RelayUrlNeedsMigration,
+    bool SupportsMirrorUpdate,
+    MirrorPluginShadowKind ShadowKind,
+    long GenerationBefore,
+    IReadOnlyList<string> Warnings);
+
+/// <summary>
+/// Request parameters for remote single-host (<c>-t</c>) or fleet (<c>--all</c>) updates.
+/// </summary>
+public sealed record RemoteUpdateRequest
+{
+    /// <summary>Optional target selector (alias or <c>agentId</c>) when updating a single host.</summary>
+    public string? TargetSelector { get; init; }
+
+    /// <summary>Optional relay URL override applied to target resolution.</summary>
+    public string? RelayOverride { get; init; }
+
+    /// <summary>When <see langword="true"/>, updates all paired hosts (filtered by <see cref="TagFilter"/>).</summary>
+    public bool All { get; init; }
+
+    /// <summary>Optional tag filter used with <see cref="All"/>.</summary>
+    public string? TagFilter { get; init; }
+
+    /// <summary>When <see langword="true"/>, probes hosts and checks available updates without writing files.</summary>
+    public bool Check { get; init; }
+
+    /// <summary>When <see langword="true"/>, returns the planned actions without writing files or restarting agents.</summary>
+    public bool DryRun { get; init; }
+
+    /// <summary>Maximum concurrent host updates during <see cref="All"/> (default <c>2</c>, valid range <c>1–8</c>).</summary>
+    public int Concurrency { get; init; } = 2;
+
+    /// <summary>Maximum seconds to wait for a restarted remote host to reconnect with an incremented generation.</summary>
+    public int VerifyTimeoutSeconds { get; init; } = 45;
+
+    /// <summary>Target SemVer version or <c>latest</c>.</summary>
+    public string Version { get; init; } = MirrorUpdateConstants.LatestVersionKeyword;
+
+    /// <summary>Optional custom source base URL or <c>github</c>.</summary>
+    public string? Source { get; init; }
+
+    /// <summary>Optional local offline archive path pushed from the controller.</summary>
+    public string? ArchivePath { get; init; }
+
+    /// <summary>Optional expected SHA-256 hex digest for <see cref="ArchivePath"/>.</summary>
+    public string? ExpectedSha256 { get; init; }
+
+    /// <summary>When <see langword="true"/>, swaps remote files without restarting the background service.</summary>
+    public bool NoRestart { get; init; }
+
+    /// <summary>When <see langword="true"/>, allows stopping a foreground unmanaged remote agent.</summary>
+    public bool AllowForegroundStop { get; init; }
+
+    /// <summary>When <see langword="true"/>, permits plain <c>http://</c> source URLs.</summary>
+    public bool AllowInsecureHttp { get; init; }
+
+    /// <summary>When <see langword="true"/>, prunes older macOS versioned bundle directories beyond the latest two.</summary>
+    public bool Prune { get; init; }
+
+    /// <summary>When <see langword="true"/>, proceeds even when the remote host already runs the target version.</summary>
+    public bool Force { get; init; }
+}
+
+/// <summary>
+/// Per-host outcome returned by remote single-host or batch update orchestration.
+/// </summary>
+public sealed record RemoteHostUpdateResult
+{
+    /// <summary>Display target name (local alias when configured, otherwise <see cref="AgentId"/>).</summary>
+    public string Target { get; init; } = string.Empty;
+
+    /// <summary>Target agent identifier.</summary>
+    public string AgentId { get; init; } = string.Empty;
+
+    /// <summary>Optional local alias.</summary>
+    public string? Alias { get; init; }
+
+    /// <summary>Whether this host succeeded (or was intentionally skipped as offline under <c>--all</c>).</summary>
+    public bool Ok { get; init; }
+
+    /// <summary>Status string (<c>updated</c>, <c>scheduled</c>, <c>delegated</c>, <c>up_to_date</c>, <c>update_available</c>, <c>skipped_offline</c>, <c>skipped_up_to_date</c>, <c>dry_run</c>, or <c>failed</c>).</summary>
+    public string Status { get; init; } = string.Empty;
+
+    /// <summary>Detected remote runtime identifier.</summary>
+    public string? Rid { get; init; }
+
+    /// <summary>Plugin version before update.</summary>
+    public string? FromVersion { get; init; }
+
+    /// <summary>Target or resulting plugin version.</summary>
+    public string? ToVersion { get; init; }
+
+    /// <summary>Host version before update.</summary>
+    public string? FromHostVersion { get; init; }
+
+    /// <summary>Host version observed after update.</summary>
+    public string? ToHostVersion { get; init; }
+
+    /// <summary>Detected remote install layout.</summary>
+    public string? InstallKind { get; init; }
+
+    /// <summary>Whether the remote host already supported <c>dotrack mirror update</c>.</summary>
+    public bool SupportsMirrorUpdate { get; init; }
+
+    /// <summary>Distribution path used or planned (<c>direct_pull</c>, <c>controller_push</c>, <c>legacy_push</c>, or <c>none</c>).</summary>
+    public string? DistributionMode { get; init; }
+
+    /// <summary>Whether files were modified or an update was triggered on the host.</summary>
+    public bool Changed { get; init; }
+
+    /// <summary>Whether a service restart was triggered.</summary>
+    public bool RestartTriggered { get; init; }
+
+    /// <summary>Whether the update rolled back on the remote host.</summary>
+    public bool RolledBack { get; init; }
+
+    /// <summary>Relay generation before update.</summary>
+    public long? GenerationBefore { get; init; }
+
+    /// <summary>Relay generation observed after reconnect.</summary>
+    public long? GenerationAfter { get; init; }
+
+    /// <summary>Result of post-update <c>dotrack doctor --skip-network --output json</c>.</summary>
+    public bool? DoctorHealthy { get; init; }
+
+    /// <summary>Optional host upgrade hint for Route B installations.</summary>
+    public string? HostUpgradeHint { get; init; }
+
+    /// <summary>Optional structured error code when <see cref="Ok"/> is <see langword="false"/>.</summary>
+    public string? ErrorCode { get; init; }
+
+    /// <summary>Optional diagnostic error message when <see cref="Ok"/> is <see langword="false"/>.</summary>
+    public string? ErrorMessage { get; init; }
+
+    /// <summary>Human-readable summary message.</summary>
+    public string? Message { get; init; }
+
+    /// <summary>Non-fatal warnings collected during probe, update, or cleanup.</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+}
+
+/// <summary>
+/// Aggregate counts for a remote update batch.
+/// </summary>
+public sealed record RemoteUpdateSummary(
+    int Total,
+    int Updated,
+    int SkippedOffline,
+    int SkippedUpToDate,
+    int UpdateAvailable,
+    int DryRun,
+    int Failed);
+
+/// <summary>
+/// Structured result returned by <see cref="IRemoteUpdateOrchestrator.ExecuteAsync"/>.
+/// </summary>
+public sealed record RemoteUpdateBatchResult(
+    int SchemaVersion,
+    bool Ok,
+    string Mode,
+    string? TargetVersion,
+    RemoteUpdateSummary Summary,
+    IReadOnlyList<RemoteHostUpdateResult> Results);

@@ -3,8 +3,9 @@
 # Dotrack Mirror 自升级原理与 `mirror update` 设计指引
 
 > **文档状态与边界声明**：
-> - **第 1–3 节** 记录跨网段无失联升级原理与手工运维步骤。
-> - **第 4–5 节** 说明 **`dotrack mirror update`**：**第一阶段（本机 `--check` 与本机脱钩自升级）已实现**；**第二阶段（远端 `-t` / `--all` 编排）规划中、尚未实现**。对应工程记录见 [意图文档](../intent/20261225-mirror-update.md) 与 [实施计划](../plan/20261225-mirror-update.md)。
+> - **第 1–2 节** 记录跨网段无失联升级原理与三阶段脱钩切换机制。
+> - **第 3 节** 保留应急/手工回退路径与注意事项。
+> - **第 4–6 节** 说明 **`dotrack mirror update`**：**第一阶段（本机 `--check` 与本机脱钩自升级）与第二阶段（远端 `-t` / `--all` 编排、直拉与 `mirror push` 回退、旧版远端兼容脚本、`generation` 探活与 `doctor` 复核）均已实现**。对应工程记录见 [意图文档](../intent/20261225-mirror-update.md) 与 [实施计划](../plan/20261225-mirror-update.md)。
 
 ---
 
@@ -74,9 +75,9 @@ flowchart LR
 
 ---
 
-## 3. 远端手工升级的注意事项（第二阶段远端编排落地前适用）
+## 3. 应急/手工回退路径注意事项
 
-在第二阶段远端单机/批量命令（`dotrack mirror update -t / --all`）落地前，若需通过 `dotrack mirror` 远程升级现有主机（本机已可直接使用 `dotrack mirror update`），须遵守以下硬规则：
+正常情况下请直接使用 `dotrack mirror update`。仅在应急排查或必须手工执行跨网段升级时，须遵守以下硬规则：
 
 1. **Windows 计划任务命令长度上限**：`schtasks /Create /TR` 超过 261 字符会直接报错；应先生成短路径封装 `.cmd` 或使用 `schtasks /Create /XML`。
 2. **避免 Shell 嵌套引号转义失真**：优先在本地生成独立脚本文件（Unix 确保 LF 换行），经 `dotrack mirror push` 上传后直接执行，避免在 PowerShell / POSIX Shell 多层嵌套单双引号。
@@ -115,15 +116,24 @@ dotrack mirror update \
 - `--sha256` 仅可搭配 `--archive` 使用；
 - `--archive` 与 `--source` 互斥。
 
-**第二阶段规划中（尚未实现：远端单机与批量编排）**：
+**第二阶段已实现（远端单机与批量编排）**：
 
 ```bash
-# 规划中：远端单机升级
-dotrack mirror update -t <alias|agentId> [--version <semver|latest>] [--source <baseUrl|github>] [--archive <path>] [--output json]
+# 远端单机升级或仅检查/预演
+dotrack mirror update -t <alias|agentId> [--version <semver|latest>] [--source <baseUrl|github>] [-r <relayUrl>] [--verify-timeout 45] [--check|--dry-run] [--output json]
+dotrack mirror update -t <alias|agentId> --archive <path> [--sha256 <hex>] [--output json]
 
-# 规划中：远端批量升级（按标签筛选、预演与低并发控制）
-dotrack mirror update --all [--tag <tag>] [--version <semver|latest>] [--source <baseUrl|github>] [--dry-run] [--concurrency 2] [--output json]
+# 远端批量升级（按标签筛选、预演与低并发控制，默认并发 2、范围 1–8）
+dotrack mirror update --all [--tag <tag>] [--version <semver|latest>] [--source <baseUrl|github>] [-r <relayUrl>] [--concurrency 2] [--verify-timeout 45] [--check|--dry-run] [--output json]
 ```
+
+**补充远端互斥规则**（违反返回退出码 `2`）：
+- `--local` 与 `-t|--target`、`--all` 互斥；`-t|--target` 与 `--all` 互斥；
+- `--tag` 仅可搭配 `--all` 使用；
+- `--dry-run` 仅用于远端模式（与 `--local`、`--check` 互斥，且须指定 `-t` 或 `--all`）；
+- `-r|--relay` 仅用于远端模式（与 `--local` 互斥，且须指定 `-t` 或 `--all`）；
+- `--concurrency` 范围 `1–8`（默认 `2`），`--verify-timeout` 范围 `1–600` 秒（默认 `45`）；
+- `--check` 可分别搭配 `--local`、`-t` 或 `--all [--tag]`，但不可与修改类选项或 `--dry-run` 同传。
 
 ### 4.2 下载源优先级与自定义 `--source` 布局（零硬编码私服）
 
@@ -150,8 +160,10 @@ dotrack mirror update --all [--tag <tag>] [--version <semver|latest>] [--source 
 | `Update/MirrorInstallInspector.cs` | 已实现 | 探测 `bundled_fixed` / `bundled_versioned_symlink` / `installed_plugin`、`[linked]` 与 `[enabled]`/`[disabled]` 遮蔽状态、以及 `defaults/config.json` `relayUrl` 迁移需求 |
 | `Update/UpdateStateStore.cs` | 已实现 | 复用 `AtomicJsonFileStore` 原子持久化 `<DataDir>/mirror/update-state.json` |
 | `Update/MirrorSelfUpdater.cs` | 已实现 | `relayUrl` 配置保底、前台进程保护、三平台脱钩替换/回滚（含纯客户端无服务路径）、macOS 默认保留 2 版本与 `--prune`、路线 B 插件升级委托与宿主升级提示 |
-| `Commands/MirrorUpdateCommand.cs` | 已实现（本机） | CLI 参数校验、互斥约束、`text`/`json` 输出（`schemaVersion: 1`、`ok`、`mode`、`targetVersion`、`installKind`、`results[]`）、退出码 `0`/`2`/`130`/`255` |
-| `Update/RemoteUpdateOrchestrator.cs` | 规划中（第二阶段） | 远端 `-t` / `--all` 编排、直拉与 `mirror push` 回退、旧版远端兼容脚本、并发限流与 `generation` 探活验收 |
+| `Commands/MirrorUpdateCommand.cs` | 已实现（本机 + 远端） | CLI 参数校验、互斥约束、本机与远端 `text`/`json` 输出、退出码 `0`/`2`/`130`/`255` |
+| `Update/RemoteUpdateTransport.cs` | 已实现 | 静默 `BufferedCommandContext` 包装 `MirrorPingService`/`MirrorExecRunner`/`MirrorFileTransferRunner`，支持 `e2ee_required` 自动加密重试 |
+| `Update/LegacyRemoteUpdateScriptBuilder.cs` | 已实现 | 面向无 `mirror update` 的旧版远端 Agent 生成三平台脱钩自升级脚本（含隔离 `DOTRACK_HOME` 预检、`relayUrl` 迁移与回滚） |
+| `Update/RemoteUpdateOrchestrator.cs` | 已实现 | 远端 `-t` / `--all` 编排、并发限流、零 `--shell` 探测、直拉与跨 RID `SkipPrecheck=true` + 相对路径 `mirror push` 回退、旧版兼容、`generation` 递增轮询与 `doctor` 复核 |
 
 ---
 
@@ -170,8 +182,9 @@ dotrack mirror update --all [--tag <tag>] [--version <semver|latest>] [--source 
 ### 5.2 JSON 输出契约（`--output json`）
 
 `stdout` 仅输出单条结构化 JSON 对象，所有警告与诊断仅写 `stderr`：
-- `--check`：`schemaVersion`（`1`）、`ok`、`mode`（`"check"`）、`targetVersion`、`installKind`、`currentVersion`、`updateAvailable`、`rid`、`assetName`、`expectedSha256`、`sourceKind`、`resolvedSourceUrl`、`checksumsUrl`、`releaseTag`、`relayUrlNeedsMigration`、`shadowKind`、`warnings`、`results[]`；
+- `--check`（本机）：`schemaVersion`（`1`）、`ok`、`mode`（`"check"`）、`targetVersion`、`installKind`、`currentVersion`、`updateAvailable`、`rid`、`assetName`、`expectedSha256`、`sourceKind`、`resolvedSourceUrl`、`checksumsUrl`、`releaseTag`、`relayUrlNeedsMigration`、`shadowKind`、`warnings`、`results[]`；
 - 本机升级：`schemaVersion`（`1`）、`ok`、`mode`（`"local"`）、`targetVersion`、`installKind`、`updateId`、`status`（`up_to_date` / `updated` / `scheduled` / `delegated`）、`fromVersion`、`toVersion`、`changed`、`scheduledDetached`、`relayUrlMigrated`、`restartTriggered`、`rolledBack`、`hostBinaryPath`、`symlinkPath`、`stateFilePath`、`logFilePath`、`hostUpgradeHint`、`message`、`warnings`、`results[]`；
+- 远端单机/批量（`-t` / `--all`）：`schemaVersion`（`1`）、`ok`、`mode`（`"remote"` / `"check"` / `"dry_run"`）、`targetVersion`、`summary`（`total`、`updated`、`skippedOffline`、`skippedUpToDate`、`updateAvailable`、`dryRun`、`failed`）、`results[]`（逐台含 `target`、`agentId`、`alias`、`ok`、`status`、`rid`、`fromVersion`、`toVersion`、`fromHostVersion`、`toHostVersion`、`installKind`、`supportsMirrorUpdate`、`distributionMode`、`changed`、`restartTriggered`、`rolledBack`、`generationBefore`、`generationAfter`、`doctorHealthy`、`hostUpgradeHint`、`errorCode`、`errorMessage`、`message`、`warnings`）；
 - 错误：`schemaVersion`（`1`）、`ok: false`、`mode`、`errorCode`、`message`、`results: []`（退出码 `255`）。
 
 ### 5.3 显式边界与保护规则
@@ -190,5 +203,5 @@ dotrack mirror update --all [--tag <tag>] [--version <semver|latest>] [--source 
 - 子任务拆解：
   - [T01: MirrorBundleUpdateManager](../task/20261225-mirror-update/T01-bundle-update-manager.md)（第一阶段）
   - [T02: MirrorSelfUpdater 核心与三平台脱钩执行](../task/20261225-mirror-update/T02-self-updater-core.md)（第一阶段）
-  - [T03: 远端批量升级编排与旧版兼容](../task/20261225-mirror-update/T03-remote-update-orchestrator.md)（第二阶段规划中）
+  - [T03: 远端批量升级编排与旧版兼容](../task/20261225-mirror-update/T03-remote-update-orchestrator.md)（第二阶段）
   - [T04: CLI 装配、双语文档与 Skill 同步](../task/20261225-mirror-update/T04-cli-wiring-and-docs.md)（第一阶段）

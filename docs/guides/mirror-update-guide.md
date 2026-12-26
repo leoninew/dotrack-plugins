@@ -3,8 +3,9 @@ English | [简体中文](mirror-update-guide.zh-CN.md)
 # Dotrack Mirror Self-Update Principles & `mirror update` Design Guide
 
 > **Document Status & Scope Notice**:
-> - **Sections 1–3** document the empirically verified cross-network zero-lockout upgrade principles and operational checklist.
-> - **Sections 4–5** describe **`dotrack mirror update`**: **Phase 1 (local `--check` and local decoupled self-update) is implemented**; **Phase 2 (remote `-t` / `--all` fleet orchestration) is planned and not yet implemented**. See the SpecFlow [Intent](../intent/20261225-mirror-update.md) and [Plan](../plan/20261225-mirror-update.md).
+> - **Sections 1–2** document the empirically verified cross-network zero-lockout upgrade principles and three-stage decoupled swap mechanism.
+> - **Section 3** preserves the emergency/manual fallback checklist.
+> - **Sections 4–6** describe **`dotrack mirror update`**: **both Phase 1 (local `--check` and local decoupled self-update) and Phase 2 (remote `-t` / `--all` orchestration, direct-pull + `mirror push` fallback, legacy agent compatibility, `generation` polling, and `doctor` verification) are implemented**. See the SpecFlow [Intent](../intent/20261225-mirror-update.md) and [Plan](../plan/20261225-mirror-update.md).
 
 ---
 
@@ -73,9 +74,9 @@ After 5–15 seconds, verify from the controller:
 
 ---
 
-## 3. Manual Remote Operational Guardrails (Until Phase 2 Remote Orchestration)
+## 3. Emergency / Manual Fallback Guardrails
 
-Until Phase 2 remote orchestration (`dotrack mirror update -t / --all`) is implemented (local `dotrack mirror update` is already available on the target host itself), follow these guardrails when upgrading hosts remotely:
+Prefer `dotrack mirror update` for normal operations. When manually upgrading hosts remotely in an emergency, follow these guardrails:
 
 1. **Windows `schtasks /TR` 261-Character Limit**: Passing long command lines to `/TR` fails; invoke a short wrapper `.cmd` or use `schtasks /Create /XML`.
 2. **Avoid Nested Shell Quoting**: Upload standalone scripts via `dotrack mirror push` (LF line endings for Unix) instead of deeply nested inline shell strings.
@@ -114,15 +115,24 @@ dotrack mirror update \
 - `--sha256` requires `--archive`;
 - `--archive` and `--source` are mutually exclusive.
 
-**Phase 2 planned (not yet implemented: remote single-host & fleet orchestration)**:
+**Phase 2 implemented (remote single-host & fleet orchestration)**:
 
 ```bash
-# Planned: remote single-host update
-dotrack mirror update -t <alias|agentId> [--version <semver|latest>] [--source <baseUrl|github>] [--archive <path>] [--output json]
+# Remote single-host update, check, or dry-run
+dotrack mirror update -t <alias|agentId> [--version <semver|latest>] [--source <baseUrl|github>] [-r <relayUrl>] [--verify-timeout 45] [--check|--dry-run] [--output json]
+dotrack mirror update -t <alias|agentId> --archive <path> [--sha256 <hex>] [--output json]
 
-# Planned: remote fleet update (tag filter, dry-run, bounded concurrency)
-dotrack mirror update --all [--tag <tag>] [--version <semver|latest>] [--source <baseUrl|github>] [--dry-run] [--concurrency 2] [--output json]
+# Remote fleet update (tag filter, dry-run, bounded concurrency: default 2, range 1-8)
+dotrack mirror update --all [--tag <tag>] [--version <semver|latest>] [--source <baseUrl|github>] [-r <relayUrl>] [--concurrency 2] [--verify-timeout 45] [--check|--dry-run] [--output json]
 ```
+
+**Additional remote mutual-exclusion rules** (exit code `2`):
+- `--local` conflicts with `-t|--target` and `--all`; `-t|--target` conflicts with `--all`;
+- `--tag` requires `--all`;
+- `--dry-run` is remote-only (conflicts with `--local` and `--check`; requires `-t` or `--all`);
+- `-r|--relay` is remote-only (conflicts with `--local`; requires `-t` or `--all`);
+- `--concurrency` range `1–8` (default `2`); `--verify-timeout` range `1–600` seconds (default `45`);
+- `--check` may be paired with `--local`, `-t`, or `--all [--tag]`, but conflicts with mutating flags and `--dry-run`.
 
 ### 4.2 Update Source Precedence & Custom `--source` Layout (Zero Hardcoded Private Infrastructure)
 
@@ -149,15 +159,17 @@ Custom `--source <baseUrl>` layout contract:
 | `Update/MirrorInstallInspector.cs` | Implemented | Detects `bundled_fixed` / `bundled_versioned_symlink` / `installed_plugin`, `[linked]` and `[enabled]`/`[disabled]` shadowing, and `defaults/config.json` `relayUrl` migration needs |
 | `Update/UpdateStateStore.cs` | Implemented | Atomic `<DataDir>/mirror/update-state.json` persistence via `AtomicJsonFileStore` |
 | `Update/MirrorSelfUpdater.cs` | Implemented | `relayUrl` migration guard, foreground agent protection, cross-platform detached swap/rollback (including pure-client hosts without services), macOS 2-version retention + `--prune`, Route B plugin delegation & host upgrade hint |
-| `Commands/MirrorUpdateCommand.cs` | Implemented (local) | CLI validation, mutual-exclusion rules, `text`/`json` rendering (`schemaVersion: 1`, `ok`, `mode`, `targetVersion`, `installKind`, `results[]`), exit codes `0`/`2`/`130`/`255` |
-| `Update/RemoteUpdateOrchestrator.cs` | Planned (Phase 2) | Remote `-t` / `--all` orchestration, direct-pull + `mirror push` fallback, legacy agent script fallback, concurrency throttling, post-restart `generation` + `doctor` verification |
+| `Commands/MirrorUpdateCommand.cs` | Implemented (local + remote) | CLI validation, mutual-exclusion rules, local & remote `text`/`json` rendering, exit codes `0`/`2`/`130`/`255` |
+| `Update/RemoteUpdateTransport.cs` | Implemented | Silent `BufferedCommandContext` wrapper over `MirrorPingService`/`MirrorExecRunner`/`MirrorFileTransferRunner` with single `e2ee_required` auto-retry |
+| `Update/LegacyRemoteUpdateScriptBuilder.cs` | Implemented | Generates decoupled update scripts for legacy agents lacking `mirror update` (isolated `DOTRACK_HOME` precheck, `relayUrl` migration, rollback) |
+| `Update/RemoteUpdateOrchestrator.cs` | Implemented | Remote `-t` / `--all` orchestration, bounded concurrency, non-shell probe, direct-pull + cross-RID `SkipPrecheck=true` / relative-path `mirror push` fallback, legacy compatibility, `generation` polling, and `doctor` verification |
 
 ---
 
 ## 5. State Machine, JSON Output & Safety Contracts
 
 - **State File (`<DataDir>/mirror/update-state.json`)**: Atomically persists non-secret metadata (`schemaVersion`, `updateId`, `fromHostVersion`, `fromVersion`, `toHostVersion`, `toVersion`, `installKind`, `stage`: `staged` -> `prechecked` -> `stopping` -> `swapping` -> `restarting` -> `completed` | `rolled_back` | `failed`, `rolledBack`, `errorCode`, `errorMessage`, `logFilePath`, `backupDirectory`, `startedAtUtc`, `updatedAtUtc`, `completedAtUtc`).
-- **JSON Output (`--output json`)**: Emits a single JSON document on `stdout` (`schemaVersion: 1`, `ok`, `mode`: `"check"` | `"local"`, `targetVersion`, `installKind`, full details, and `results[]`), routing warnings/diagnostics strictly to `stderr`. Failures return exit code `255` with `ok: false`, `errorCode`, `message`, and `results: []`.
+- **JSON Output (`--output json`)**: Emits a single JSON document on `stdout` (`schemaVersion: 1`, `ok`, `mode`: `"check"` | `"local"` | `"remote"` | `"dry_run"`, `targetVersion`, `summary` for remote batches, and `results[]`), routing warnings/diagnostics strictly to `stderr`. Remote `summary` reports `total`, `updated`, `skippedOffline`, `skippedUpToDate`, `updateAvailable`, `dryRun`, and `failed`. Failures return exit code `255` with `ok: false` (`errorCode`/`message` on fatal errors or per-host entries inside `results[]`).
 - **Foreground Protection**: Refuses to terminate an unmanaged `hostingMode=foreground` process without `--allow-foreground-stop` (`[mirror:foreground_agent_running]`, exit `255`).
 - **Linked Development Plugin Protection**: Refuses to overwrite a locally `[linked]` plugin (`[mirror:linked_plugin_blocked]`).
 - **Archive Safety**: Rejects path traversal (`..`), rooted entries, drive-letter prefixes, path escapes, and symlink/hardlink entries during extraction.
@@ -172,5 +184,5 @@ Custom `--source <baseUrl>` layout contract:
 - Sub-Tasks:
   - [T01: MirrorBundleUpdateManager](../task/20261225-mirror-update/T01-bundle-update-manager.md) (Phase 1)
   - [T02: MirrorSelfUpdater Core & Platform Helpers](../task/20261225-mirror-update/T02-self-updater-core.md) (Phase 1)
-  - [T03: Remote Update Orchestrator & Legacy Fallback](../task/20261225-mirror-update/T03-remote-update-orchestrator.md) (Phase 2 planned)
+  - [T03: Remote Update Orchestrator & Legacy Fallback](../task/20261225-mirror-update/T03-remote-update-orchestrator.md) (Phase 2)
   - [T04: CLI Wiring, Bilingual Docs & Skill Sync](../task/20261225-mirror-update/T04-cli-wiring-and-docs.md) (Phase 1)

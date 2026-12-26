@@ -7,16 +7,19 @@ using Dotrack.Plugin.Mirror.Update;
 namespace Dotrack.Plugin.Mirror.Commands;
 
 /// <summary>
-/// Checks for available updates or performs a local self-update of <c>dotrack-plugin-mirror</c>
-/// (auto-detecting <c>[bundled]</c> portable archives vs <c>[enabled]</c> standalone user plugins).
+/// Checks for available updates or performs local / remote (<c>-t</c>, <c>--all</c>) updates of
+/// <c>dotrack-plugin-mirror</c> (auto-detecting <c>[bundled]</c> portable archives vs <c>[enabled]</c> plugins).
 /// </summary>
-[Command("update", Description = "Check for updates or self-update the local dotrack-plugin-mirror installation.")]
+[Command("update", Description = "Check for updates or update local or remote dotrack-plugin-mirror hosts.")]
 public sealed class MirrorUpdateCommand(
     IMirrorBundleUpdateManager bundleUpdateManager,
     MirrorInstallInspector installInspector,
-    IMirrorSelfUpdater selfUpdater) : CommandBase<MirrorRootCommand>
+    IMirrorSelfUpdater selfUpdater,
+    IRemoteUpdateOrchestrator remoteUpdateOrchestrator) : CommandBase<MirrorRootCommand>
 {
     private const string CommandDisplayName = "mirror update";
+    private const int DefaultConcurrency = 2;
+    private const int DefaultVerifyTimeoutSeconds = 45;
 
     private readonly IMirrorBundleUpdateManager _bundleUpdateManager =
         bundleUpdateManager ?? throw new ArgumentNullException(nameof(bundleUpdateManager));
@@ -24,12 +27,35 @@ public sealed class MirrorUpdateCommand(
         installInspector ?? throw new ArgumentNullException(nameof(installInspector));
     private readonly IMirrorSelfUpdater _selfUpdater =
         selfUpdater ?? throw new ArgumentNullException(nameof(selfUpdater));
+    private readonly IRemoteUpdateOrchestrator _remoteUpdateOrchestrator =
+        remoteUpdateOrchestrator ?? throw new ArgumentNullException(nameof(remoteUpdateOrchestrator));
 
     [Option("--check", Description = "Check whether a newer version is available without modifying files or restarting services.")]
     public bool Check { get; set; }
 
-    [Option("--local", Description = "Explicitly update the local host installation (default in Phase 1).")]
+    [Option("--local", Description = "Explicitly update the local host installation (default when neither -t nor --all is set).")]
     public bool Local { get; set; }
+
+    [Option("-t|--target", Description = "Remote target host alias or agentId to update.")]
+    public string? Target { get; set; }
+
+    [Option("--all", Description = "Update all paired remote hosts (optionally filtered by --tag).")]
+    public bool All { get; set; }
+
+    [Option("--tag", Description = "Filter paired hosts by tag (requires --all).")]
+    public string? Tag { get; set; }
+
+    [Option("--dry-run", Description = "Preview planned remote update actions without modifying hosts or restarting agents.")]
+    public bool DryRun { get; set; }
+
+    [Option("--concurrency", Description = "Maximum concurrent remote host updates during --all (default: 2, range: 1-8).")]
+    public int? Concurrency { get; set; }
+
+    [Option("-r|--relay", Description = "Override relay URL when resolving remote target host(s) (requires -t or --all).")]
+    public string? Relay { get; set; }
+
+    [Option("--verify-timeout", Description = "Seconds to wait for a restarted remote host to reconnect with incremented generation (default: 45, range: 1-600).")]
+    public int? VerifyTimeout { get; set; }
 
     [Option("--version", Description = "Target SemVer version to check or install (default: latest).")]
     public string? Version { get; set; }
@@ -70,10 +96,17 @@ public sealed class MirrorUpdateCommand(
             ? MirrorUpdateConstants.LatestVersionKeyword
             : Version.Trim();
         var effectiveSource = ResolveEffectiveSource(Source, settings.UpdateBaseUrl);
-        var mode = Check ? "check" : "local";
+        var isRemote = !string.IsNullOrWhiteSpace(Target) || All;
+        var mode = Check ? "check" : DryRun ? "dry_run" : (isRemote ? "remote" : "local");
 
         try
         {
+            if (isRemote)
+            {
+                return await ExecuteRemoteUpdateAsync(context, effectiveVersion, effectiveSource, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             if (Check)
             {
                 return await ExecuteCheckAsync(context, effectiveVersion, effectiveSource, cancellationToken)
@@ -110,6 +143,103 @@ public sealed class MirrorUpdateCommand(
 
     private void ValidateOptions()
     {
+        var hasTarget = !string.IsNullOrWhiteSpace(Target);
+        var isRemote = hasTarget || All;
+
+        if (hasTarget && All)
+        {
+            throw new CommandUsageException(
+                "--target and --all are mutually exclusive.",
+                CommandDisplayName,
+                "--target");
+        }
+
+        if (Local && hasTarget)
+        {
+            throw new CommandUsageException(
+                "--local and --target are mutually exclusive.",
+                CommandDisplayName,
+                "--local");
+        }
+
+        if (Local && All)
+        {
+            throw new CommandUsageException(
+                "--local and --all are mutually exclusive.",
+                CommandDisplayName,
+                "--local");
+        }
+
+        if (!string.IsNullOrWhiteSpace(Tag) && !All)
+        {
+            throw new CommandUsageException(
+                "--tag can only be used together with --all.",
+                CommandDisplayName,
+                "--tag");
+        }
+
+        if (DryRun)
+        {
+            if (Local)
+            {
+                throw new CommandUsageException(
+                    "--dry-run cannot be combined with --local.",
+                    CommandDisplayName,
+                    "--dry-run");
+            }
+
+            if (Check)
+            {
+                throw new CommandUsageException(
+                    "--dry-run cannot be combined with --check.",
+                    CommandDisplayName,
+                    "--dry-run");
+            }
+
+            if (!isRemote)
+            {
+                throw new CommandUsageException(
+                    "--dry-run requires --target or --all.",
+                    CommandDisplayName,
+                    "--dry-run");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(Relay))
+        {
+            if (Local)
+            {
+                throw new CommandUsageException(
+                    "--relay cannot be combined with --local.",
+                    CommandDisplayName,
+                    "--relay");
+            }
+
+            if (!isRemote)
+            {
+                throw new CommandUsageException(
+                    "--relay requires --target or --all.",
+                    CommandDisplayName,
+                    "--relay");
+            }
+        }
+
+        if (Concurrency.HasValue && Concurrency.Value is < 1 or > 8)
+        {
+            throw new CommandUsageException(
+                $"Invalid --concurrency '{Concurrency.Value}'. Expected an integer between 1 and 8.",
+                CommandDisplayName,
+                "--concurrency");
+        }
+
+        if (VerifyTimeout.HasValue && VerifyTimeout.Value is < 1 or > 600)
+        {
+            throw new CommandUsageException(
+                $"Invalid --verify-timeout '{VerifyTimeout.Value}'. Expected an integer between 1 and 600 seconds.",
+                CommandDisplayName,
+                "--verify-timeout");
+        }
+
         if (!string.IsNullOrWhiteSpace(Sha256) && string.IsNullOrWhiteSpace(Archive))
         {
             throw new CommandUsageException(
@@ -154,6 +284,11 @@ public sealed class MirrorUpdateCommand(
                 conflicting.Add("--prune");
             }
 
+            if (DryRun)
+            {
+                conflicting.Add("--dry-run");
+            }
+
             if (conflicting.Count > 0)
             {
                 throw new CommandUsageException(
@@ -177,6 +312,95 @@ public sealed class MirrorUpdateCommand(
         }
 
         return null;
+    }
+
+    private async Task<int> ExecuteRemoteUpdateAsync(
+        ICommandContext context,
+        string version,
+        string? source,
+        CancellationToken cancellationToken)
+    {
+        var batch = await _remoteUpdateOrchestrator
+            .ExecuteAsync(
+                new RemoteUpdateRequest
+                {
+                    TargetSelector = string.IsNullOrWhiteSpace(Target) ? null : Target.Trim(),
+                    RelayOverride = string.IsNullOrWhiteSpace(Relay) ? null : Relay.Trim(),
+                    All = All,
+                    TagFilter = string.IsNullOrWhiteSpace(Tag) ? null : Tag.Trim(),
+                    Check = Check,
+                    DryRun = DryRun,
+                    Concurrency = Concurrency ?? DefaultConcurrency,
+                    VerifyTimeoutSeconds = VerifyTimeout ?? DefaultVerifyTimeoutSeconds,
+                    Version = version,
+                    Source = string.IsNullOrWhiteSpace(Archive) ? source : null,
+                    ArchivePath = string.IsNullOrWhiteSpace(Archive) ? null : Archive.Trim(),
+                    ExpectedSha256 = string.IsNullOrWhiteSpace(Sha256) ? null : Sha256.Trim(),
+                    NoRestart = NoRestart,
+                    AllowForegroundStop = AllowForegroundStop,
+                    AllowInsecureHttp = AllowInsecureHttp,
+                    Prune = Prune,
+                    Force = Force,
+                },
+                context,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        foreach (var item in batch.Results)
+        {
+            foreach (var warning in item.Warnings)
+            {
+                context.Output.WriteError($"[warning] {item.Target}: {warning}");
+            }
+        }
+
+        if (context.Format == OutputFormat.Json)
+        {
+            context.Output.WriteJson(batch);
+        }
+        else
+        {
+            foreach (var item in batch.Results)
+            {
+                var versionPart = !string.IsNullOrWhiteSpace(item.FromVersion) || !string.IsNullOrWhiteSpace(item.ToVersion)
+                    ? $"{item.FromVersion ?? "(unknown)"} -> {item.ToVersion ?? "(unknown)"}"
+                    : "-";
+                var ridPart = string.IsNullOrWhiteSpace(item.Rid) ? "-" : item.Rid;
+                var distPart = string.IsNullOrWhiteSpace(item.DistributionMode) ? "-" : item.DistributionMode;
+                var line = $"[{item.Status}] {item.Target} ({ridPart}) {versionPart} dist={distPart}";
+
+                if (item.GenerationBefore.HasValue || item.GenerationAfter.HasValue)
+                {
+                    var genBefore = item.GenerationBefore?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-";
+                    var genAfter = item.GenerationAfter?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-";
+                    line += $" gen={genBefore}->{genAfter}";
+                }
+
+                if (item.DoctorHealthy.HasValue)
+                {
+                    line += $" doctor={(item.DoctorHealthy.Value ? "healthy" : "unhealthy")}";
+                }
+
+                context.Output.WriteResultLine(line);
+
+                if (!string.IsNullOrWhiteSpace(item.HostUpgradeHint))
+                {
+                    context.Output.WriteResultLine($"  Hint: {item.HostUpgradeHint}");
+                }
+
+                if (!item.Ok && (!string.IsNullOrWhiteSpace(item.ErrorCode) || !string.IsNullOrWhiteSpace(item.ErrorMessage)))
+                {
+                    var errCode = string.IsNullOrWhiteSpace(item.ErrorCode) ? MirrorErrorCodes.UpdateFailed : item.ErrorCode;
+                    context.Output.WriteResultLine($"  Error: [mirror:{errCode}] {item.ErrorMessage ?? "Update failed."}");
+                }
+            }
+
+            var s = batch.Summary;
+            context.Output.WriteResultLine(
+                $"Summary: total={s.Total} updated={s.Updated} skipped_offline={s.SkippedOffline} skipped_up_to_date={s.SkippedUpToDate} update_available={s.UpdateAvailable} dry_run={s.DryRun} failed={s.Failed}");
+        }
+
+        return batch.Ok ? ExitCodes.Success : MirrorProtocolConstants.ExitCodeTransportError;
     }
 
     private async Task<int> ExecuteCheckAsync(

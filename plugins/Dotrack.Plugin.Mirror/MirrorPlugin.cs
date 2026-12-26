@@ -94,6 +94,19 @@ public sealed class MirrorPlugin : IDotrackPlugin
             new MirrorFileTransferRunner(
                 sp.GetRequiredService<IMirrorWebSocketConnector>(),
                 sp.GetRequiredService<IRelayHttpClient>()));
+        builder.Services.TryAddSingleton<IRemoteUpdateTransport>(static sp =>
+            new MirrorRemoteUpdateTransport(
+                sp.GetRequiredService<MirrorPingService>(),
+                sp.GetRequiredService<MirrorExecRunner>(),
+                sp.GetRequiredService<MirrorFileTransferRunner>(),
+                sp.GetRequiredService<DeviceIdentityStore>(),
+                sp.GetRequiredService<TrustedDeviceStore>()));
+        builder.Services.TryAddSingleton<IRemoteUpdateOrchestrator>(static sp =>
+            new RemoteUpdateOrchestrator(
+                sp.GetRequiredService<IRemoteUpdateTransport>(),
+                sp.GetRequiredService<IMirrorBundleUpdateManager>(),
+                sp.GetRequiredService<IClientControlPlane>(),
+                sp.GetRequiredService<TrustedDeviceStore>()));
 
         builder.AddCommand<MirrorRootCommand>();
 
