@@ -21,4 +21,11 @@
     <PackageReference Include="Dotrack.Sdk" />
     <PackageReference Include="BouncyCastle.Cryptography" />
   </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Update\Templates\**\*" />
+    <EmbeddedResource Include="Service\Templates\**\*" />
+    <EmbeddedResource Include="Shortcuts\Templates\**\*" />
+    <EmbeddedResource Include="Aliases\Templates\**\*" />
+  </ItemGroup>
 </Project>

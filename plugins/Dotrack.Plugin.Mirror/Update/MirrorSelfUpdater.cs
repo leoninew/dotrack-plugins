@@ -7,6 +7,7 @@ using Dotrack.Plugin.Mirror.ControlPlane;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Service;
 using Dotrack.Plugin.Mirror.Shortcuts;
+using Dotrack.Plugin.Mirror.Templates;
 
 namespace Dotrack.Plugin.Mirror.Update;
 
@@ -1557,44 +1558,21 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
             ? ResolveWindowsPowerShellExecutable()
             : powerShellExecutable.Trim());
 
-        var sb = new StringBuilder();
-        sb.Append("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n");
-        sb.Append("<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n");
-        sb.Append("  <RegistrationInfo>\r\n");
-        sb.Append($"    <Description>Dotrack Mirror Self-Update ({escapedId})</Description>\r\n");
-        sb.Append("  </RegistrationInfo>\r\n");
-        sb.Append("  <Principals>\r\n");
-        sb.Append("    <Principal id=\"Author\">\r\n");
-        if (!string.IsNullOrEmpty(trimmedUserId))
-        {
-            sb.Append($"      <UserId>{XmlEscape(trimmedUserId)}</UserId>\r\n");
-        }
+        var userIdBlock = string.IsNullOrEmpty(trimmedUserId)
+            ? string.Empty
+            : $"      <UserId>{XmlEscape(trimmedUserId)}</UserId>\n";
 
-        sb.Append("      <LogonType>InteractiveToken</LogonType>\r\n");
-        sb.Append("      <RunLevel>LeastPrivilege</RunLevel>\r\n");
-        sb.Append("    </Principal>\r\n");
-        sb.Append("  </Principals>\r\n");
-        sb.Append("  <Settings>\r\n");
-        sb.Append("    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n");
-        sb.Append("    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n");
-        sb.Append("    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n");
-        sb.Append("    <AllowHardTerminate>true</AllowHardTerminate>\r\n");
-        sb.Append("    <StartWhenAvailable>true</StartWhenAvailable>\r\n");
-        sb.Append("    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n");
-        sb.Append("    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n");
-        sb.Append("    <Enabled>true</Enabled>\r\n");
-        sb.Append("    <Hidden>true</Hidden>\r\n");
-        sb.Append("    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>\r\n");
-        sb.Append("    <Priority>7</Priority>\r\n");
-        sb.Append("  </Settings>\r\n");
-        sb.Append("  <Actions Context=\"Author\">\r\n");
-        sb.Append("    <Exec>\r\n");
-        sb.Append("      <Command>conhost.exe</Command>\r\n");
-        sb.Append($"      <Arguments>--headless {psExe} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;{escapedScriptPath}&quot;</Arguments>\r\n");
-        sb.Append("    </Exec>\r\n");
-        sb.Append("  </Actions>\r\n");
-        sb.Append("</Task>\r\n");
-        return sb.ToString();
+        return EmbeddedTemplateRenderer.Render(
+            "Update/Templates/windows-update-task.xml",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["DESCRIPTION"] = $"Dotrack Mirror Self-Update ({escapedId})",
+                ["USER_ID_BLOCK"] = userIdBlock,
+                ["PS_EXE"] = psExe,
+                ["SCRIPT_PATH"] = escapedScriptPath,
+                ["WORKING_DIRECTORY_BLOCK"] = string.Empty,
+            },
+            TemplateLineEnding.CrLf);
     }
 
     internal static string ResolveWindowsPowerShellExecutable()
@@ -1633,243 +1611,73 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
 
     internal static string RenderWindowsUpdaterScript(WindowsUpdaterScriptModel model)
     {
-        var sb = new StringBuilder();
-        sb.Append("$ErrorActionPreference = 'Stop'\r\n");
-        sb.Append("$PSNativeCommandUseErrorActionPreference = $false\r\n");
-        sb.Append($"$updateId = '{PsEscape(model.UpdateId)}'\r\n");
-        sb.Append($"$tempTaskName = '{PsEscape(model.TempTaskName)}'\r\n");
-        sb.Append($"$scriptPath = '{PsEscape(model.ScriptPath)}'\r\n");
-        sb.Append($"$xmlPath = '{PsEscape(model.XmlPath)}'\r\n");
-        sb.Append($"$logFile = '{PsEscape(model.LogFilePath)}'\r\n");
-        sb.Append($"$stateFile = '{PsEscape(model.StateFilePath)}'\r\n");
-        sb.Append($"$appDir = '{PsEscape(model.AppDirectory)}'\r\n");
-        sb.Append($"$hostBin = '{PsEscape(model.HostBinaryPath)}'\r\n");
-        sb.Append($"$stagedDir = '{PsEscape(model.StagedBundleDirectory)}'\r\n");
-        sb.Append($"$stagingRoot = '{PsEscape(model.StagingDirectory)}'\r\n");
-        sb.Append($"$backupDir = '{PsEscape(model.BackupDirectory)}'\r\n");
-        sb.Append($"$serviceName = '{PsEscape(model.ServiceName)}'\r\n");
-        sb.Append($"$stopService = {(model.StopService ? "$true" : "$false")}\r\n");
-        sb.Append($"$restartService = {(model.RestartService ? "$true" : "$false")}\r\n");
-        sb.Append($"$callerPid = {model.CallerPid}\r\n");
-        if (!string.IsNullOrWhiteSpace(model.DotrackHomeOverride))
-        {
-            sb.Append($"$env:DOTRACK_HOME = '{PsEscape(model.DotrackHomeOverride)}'\r\n");
-        }
-        sb.Append($"$installKind = '{PsEscape(model.InstallKind)}'\r\n");
-        sb.Append($"$fromHostVer = '{PsEscape(model.FromHostVersion ?? string.Empty)}'\r\n");
-        sb.Append($"$fromVer = '{PsEscape(model.FromVersion ?? string.Empty)}'\r\n");
-        sb.Append($"$toHostVer = '{PsEscape(model.ToHostVersion ?? string.Empty)}'\r\n");
-        sb.Append($"$toVer = '{PsEscape(model.ToVersion)}'\r\n");
-        sb.Append($"$startedAt = '{PsEscape(model.StartedAtUtc.ToString("O"))}'\r\n");
-        sb.Append("\r\n");
-        sb.Append("function Write-Log([string]$msg) {\r\n");
-        sb.Append("  $line = ('[{0:o}] {1}' -f (Get-Date).ToUniversalTime(), $msg)\r\n");
-        sb.Append("  $dir = Split-Path -Parent $logFile\r\n");
-        sb.Append("  if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }\r\n");
-        sb.Append("  Add-Content -Path $logFile -Value $line -Encoding UTF8\r\n");
-        sb.Append("}\r\n");
-        sb.Append("\r\n");
-        sb.Append("function Write-State([string]$stage, [bool]$rolledBack, [string]$errorCode, [string]$errorMessage, [bool]$completed) {\r\n");
-        sb.Append("  $obj = [ordered]@{\r\n");
-        sb.Append($"    schemaVersion = {MirrorUpdateConstants.StateSchemaVersion}\r\n");
-        sb.Append("    updateId = $updateId\r\n");
-        sb.Append("    fromHostVersion = if ($fromHostVer) { $fromHostVer } else { $null }\r\n");
-        sb.Append("    fromVersion = if ($fromVer) { $fromVer } else { $null }\r\n");
-        sb.Append("    toHostVersion = if ($toHostVer) { $toHostVer } else { $null }\r\n");
-        sb.Append("    toVersion = $toVer\r\n");
-        sb.Append("    installKind = $installKind\r\n");
-        sb.Append("    stage = $stage\r\n");
-        sb.Append("    rolledBack = $rolledBack\r\n");
-        sb.Append("    errorCode = if ($errorCode) { $errorCode } else { $null }\r\n");
-        sb.Append("    errorMessage = if ($errorMessage) { $errorMessage } else { $null }\r\n");
-        sb.Append("    logFilePath = $logFile\r\n");
-        sb.Append("    backupDirectory = $backupDir\r\n");
-        sb.Append("    startedAtUtc = $startedAt\r\n");
-        sb.Append("    updatedAtUtc = (Get-Date).ToUniversalTime().ToString('o')\r\n");
-        sb.Append("    completedAtUtc = if ($completed) { (Get-Date).ToUniversalTime().ToString('o') } else { $null }\r\n");
-        sb.Append("  }\r\n");
-        sb.Append("  $dir = Split-Path -Parent $stateFile\r\n");
-        sb.Append("  if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }\r\n");
-        sb.Append("  $tmp = \"$stateFile.tmp\"\r\n");
-        sb.Append("  $obj | ConvertTo-Json -Depth 4 | Set-Content -Path $tmp -Encoding UTF8\r\n");
-        sb.Append("  Move-Item -Path $tmp -Destination $stateFile -Force\r\n");
-        sb.Append("}\r\n");
-        sb.Append("\r\n");
-        sb.Append("function Wait-FileUnlocked([string]$path, [int]$timeoutSec) {\r\n");
-        sb.Append("  $deadline = (Get-Date).AddSeconds($timeoutSec)\r\n");
-        sb.Append("  while ((Get-Date) -lt $deadline) {\r\n");
-        sb.Append("    if (-not (Test-Path $path)) { return }\r\n");
-        sb.Append("    try {\r\n");
-        sb.Append("      $fs = [System.IO.File]::Open($path, 'Open', 'ReadWrite', 'None')\r\n");
-        sb.Append("      $fs.Close()\r\n");
-        sb.Append("      return\r\n");
-        sb.Append("    } catch {\r\n");
-        sb.Append("      Start-Sleep -Milliseconds 300\r\n");
-        sb.Append("    }\r\n");
-        sb.Append("  }\r\n");
-        sb.Append("  throw \"Timed out waiting for exclusive lock release on '$path'.\"\r\n");
-        sb.Append("}\r\n");
-        sb.Append("\r\n");
-        sb.Append("function Restore-Backup {\r\n");
-        sb.Append("  if (Test-Path (Join-Path $backupDir 'dotrack.exe')) {\r\n");
-        sb.Append("    Copy-Item -Path (Join-Path $backupDir 'dotrack.exe') -Destination $hostBin -Force\r\n");
-        sb.Append("  }\r\n");
-        sb.Append("  foreach ($sub in @('bundled-plugins', 'defaults')) {\r\n");
-        sb.Append("    $src = Join-Path $backupDir $sub\r\n");
-        sb.Append("    $dst = Join-Path $appDir $sub\r\n");
-        sb.Append("    if (Test-Path $src) {\r\n");
-        sb.Append("      if (Test-Path $dst) { Remove-Item -Path $dst -Recurse -Force }\r\n");
-        sb.Append("      Copy-Item -Path $src -Destination $dst -Recurse -Force\r\n");
-        sb.Append("    }\r\n");
-        sb.Append("  }\r\n");
-        sb.Append("}\r\n");
-        sb.Append("\r\n");
-        sb.Append("$swapped = $false\r\n");
-        sb.Append("$serviceStopped = $false\r\n");
-        sb.Append("try {\r\n");
-        sb.Append("  Write-Log \"Starting detached Windows self-update $updateId (pid=$callerPid, stopService=$stopService, restartService=$restartService).\"\r\n");
-        sb.Append("  Start-Sleep -Seconds 2\r\n");
-        sb.Append("  if ($stopService) {\r\n");
-        sb.Append("    Write-State 'stopping' $false $null $null $false\r\n");
-        sb.Append("    Write-Log \"Stopping service '$serviceName'.\"\r\n");
-        sb.Append("    $serviceStopped = $true\r\n");
-        sb.Append("    $ErrorActionPreference = 'Continue'\r\n");
-        sb.Append("    try { & $hostBin mirror disconnect --agent 2>&1 | Out-Null } catch { }\r\n");
-        sb.Append("    try { & schtasks /End /TN $serviceName 2>&1 | Out-Null } catch { }\r\n");
-        sb.Append("    $ErrorActionPreference = 'Stop'\r\n");
-        sb.Append("  }\r\n");
-        sb.Append("  $pidDeadline = (Get-Date).AddSeconds(60)\r\n");
-        sb.Append("  while ((Get-Date) -lt $pidDeadline) {\r\n");
-        sb.Append("    if (-not (Get-Process -Id $callerPid -ErrorAction SilentlyContinue)) { break }\r\n");
-        sb.Append("    Start-Sleep -Milliseconds 300\r\n");
-        sb.Append("  }\r\n");
-        sb.Append("  Wait-FileUnlocked $hostBin 60\r\n");
-        sb.Append("  $bundledRoot = Join-Path $appDir 'bundled-plugins'\r\n");
-        sb.Append("  if (Test-Path $bundledRoot) {\r\n");
-        sb.Append("    Get-ChildItem -Path $bundledRoot -Recurse -Filter '*.dll' | ForEach-Object { Wait-FileUnlocked $_.FullName 30 }\r\n");
-        sb.Append("  }\r\n");
-        sb.Append("  Write-State 'swapping' $false $null $null $false\r\n");
-        sb.Append("  New-Item -ItemType Directory -Path $backupDir -Force | Out-Null\r\n");
-        sb.Append("  if (Test-Path $hostBin) { Copy-Item -Path $hostBin -Destination (Join-Path $backupDir 'dotrack.exe') -Force }\r\n");
-        sb.Append("  foreach ($sub in @('bundled-plugins', 'defaults')) {\r\n");
-        sb.Append("    $src = Join-Path $appDir $sub\r\n");
-        sb.Append("    if (Test-Path $src) { Copy-Item -Path $src -Destination (Join-Path $backupDir $sub) -Recurse -Force }\r\n");
-        sb.Append("  }\r\n");
-        sb.Append("  $swapped = $true\r\n");
-        sb.Append("  Copy-Item -Path (Join-Path $stagedDir 'dotrack.exe') -Destination $hostBin -Force\r\n");
-        sb.Append("  foreach ($sub in @('bundled-plugins', 'defaults')) {\r\n");
-        sb.Append("    $src = Join-Path $stagedDir $sub\r\n");
-        sb.Append("    $dst = Join-Path $appDir $sub\r\n");
-        sb.Append("    if (Test-Path $src) {\r\n");
-        sb.Append("      if (Test-Path $dst) { Remove-Item -Path $dst -Recurse -Force }\r\n");
-        sb.Append("      Copy-Item -Path $src -Destination $dst -Recurse -Force\r\n");
-        sb.Append("    }\r\n");
-        sb.Append("  }\r\n");
-        sb.Append("  if ($restartService) {\r\n");
-        sb.Append("    Write-State 'restarting' $false $null $null $false\r\n");
-        sb.Append("    Write-Log \"Restarting service '$serviceName'.\"\r\n");
-        sb.Append("    $ErrorActionPreference = 'Continue'\r\n");
-        sb.Append("    $runOut = (& schtasks /Run /TN $serviceName 2>&1 | Out-String)\r\n");
-        sb.Append("    $runCode = $LASTEXITCODE\r\n");
-        sb.Append("    $ErrorActionPreference = 'Stop'\r\n");
-        sb.Append("    if ($runCode -ne 0) {\r\n");
-        sb.Append("      throw \"Failed to restart service '$serviceName' (exit $runCode): $($runOut.Trim())\"\r\n");
-        sb.Append("    }\r\n");
-        sb.Append("  }\r\n");
-        sb.Append("  Write-State 'completed' $false $null $null $true\r\n");
-        sb.Append("  Write-Log 'Self-update completed successfully.'\r\n");
-        sb.Append("  try { if (Test-Path $stagingRoot) { Remove-Item -Path $stagingRoot -Recurse -Force } } catch { }\r\n");
-        sb.Append("} catch {\r\n");
-        sb.Append("  $errMsg = $_.Exception.Message\r\n");
-        sb.Append("  Write-Log \"Self-update failed: $errMsg\"\r\n");
-        sb.Append("  if ($swapped) {\r\n");
-        sb.Append("    try {\r\n");
-        sb.Append("      Restore-Backup\r\n");
-        sb.Append("      if ($serviceStopped) {\r\n");
-        sb.Append("        $ErrorActionPreference = 'Continue'\r\n");
-        sb.Append("        $rbOut = (& schtasks /Run /TN $serviceName 2>&1 | Out-String)\r\n");
-        sb.Append("        $rbCode = $LASTEXITCODE\r\n");
-        sb.Append("        $ErrorActionPreference = 'Stop'\r\n");
-        sb.Append("        if ($rbCode -ne 0) {\r\n");
-        sb.Append("          throw \"Failed to revive service '$serviceName' during rollback (exit $rbCode): $($rbOut.Trim())\"\r\n");
-        sb.Append("        }\r\n");
-        sb.Append("      }\r\n");
-        sb.Append("      Write-State 'rolled_back' $true 'update_failed' $errMsg $true\r\n");
-        sb.Append("      Write-Log 'Rollback completed.'\r\n");
-        sb.Append("    } catch {\r\n");
-        sb.Append("      Write-State 'failed' $false 'update_rollback_failed' $_.Exception.Message $true\r\n");
-        sb.Append("      Write-Log \"Rollback failed: $($_.Exception.Message)\"\r\n");
-        sb.Append("    }\r\n");
-        sb.Append("  } else {\r\n");
-        sb.Append("    if ($serviceStopped) {\r\n");
-        sb.Append("      Write-Log \"Restoring service '$serviceName' after pre-swap failure.\"\r\n");
-        sb.Append("      try {\r\n");
-        sb.Append("        $ErrorActionPreference = 'Continue'\r\n");
-        sb.Append("        $preOut = (& schtasks /Run /TN $serviceName 2>&1 | Out-String)\r\n");
-        sb.Append("        $preCode = $LASTEXITCODE\r\n");
-        sb.Append("        $ErrorActionPreference = 'Stop'\r\n");
-        sb.Append("        if ($preCode -ne 0) { Write-Log \"Warning: restoring service '$serviceName' exited ${preCode}: $($preOut.Trim())\" }\r\n");
-        sb.Append("      } catch { }\r\n");
-        sb.Append("    }\r\n");
-        sb.Append("    Write-State 'failed' $false 'update_failed' $errMsg $true\r\n");
-        sb.Append("  }\r\n");
-        sb.Append("} finally {\r\n");
-        sb.Append("  $ErrorActionPreference = 'Continue'\r\n");
-        sb.Append("  try { & schtasks /Delete /F /TN $tempTaskName 2>&1 | Out-Null } catch { }\r\n");
-        sb.Append("  try { if (Test-Path $xmlPath) { Remove-Item -Path $xmlPath -Force } } catch { }\r\n");
-        sb.Append("  try { if (Test-Path $scriptPath) { Remove-Item -Path $scriptPath -Force } } catch { }\r\n");
-        sb.Append("}\r\n");
-        return sb.ToString();
+        var dotrackHomeBlock = string.IsNullOrWhiteSpace(model.DotrackHomeOverride)
+            ? string.Empty
+            : $"$env:DOTRACK_HOME = '{PsEscape(model.DotrackHomeOverride)}'\n";
+
+        return EmbeddedTemplateRenderer.Render(
+            "Update/Templates/windows-self-update.ps1",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["UPDATE_ID"] = PsEscape(model.UpdateId),
+                ["TEMP_TASK_NAME"] = PsEscape(model.TempTaskName),
+                ["SCRIPT_PATH"] = PsEscape(model.ScriptPath),
+                ["XML_PATH"] = PsEscape(model.XmlPath),
+                ["LOG_FILE_PATH"] = PsEscape(model.LogFilePath),
+                ["STATE_FILE_PATH"] = PsEscape(model.StateFilePath),
+                ["APP_DIR"] = PsEscape(model.AppDirectory),
+                ["HOST_BIN"] = PsEscape(model.HostBinaryPath),
+                ["STAGED_DIR"] = PsEscape(model.StagedBundleDirectory),
+                ["STAGING_ROOT"] = PsEscape(model.StagingDirectory),
+                ["BACKUP_DIR"] = PsEscape(model.BackupDirectory),
+                ["SERVICE_NAME"] = PsEscape(model.ServiceName),
+                ["STOP_SERVICE"] = model.StopService ? "$true" : "$false",
+                ["RESTART_SERVICE"] = model.RestartService ? "$true" : "$false",
+                ["CALLER_PID"] = model.CallerPid.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ["DOTRACK_HOME_BLOCK"] = dotrackHomeBlock,
+                ["INSTALL_KIND"] = PsEscape(model.InstallKind),
+                ["FROM_HOST_VERSION"] = PsEscape(model.FromHostVersion ?? string.Empty),
+                ["FROM_VERSION"] = PsEscape(model.FromVersion ?? string.Empty),
+                ["TO_HOST_VERSION"] = PsEscape(model.ToHostVersion ?? string.Empty),
+                ["TO_VERSION"] = PsEscape(model.ToVersion),
+                ["STARTED_AT_UTC"] = PsEscape(model.StartedAtUtc.ToString("O")),
+                ["STATE_SCHEMA_VERSION"] = MirrorUpdateConstants.StateSchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            },
+            TemplateLineEnding.CrLf);
     }
 
     internal static string RenderMacOsLaunchdRestartScript(
         AgentServiceSpec spec,
         string logFilePath,
         string scriptPath,
-        string stateFilePath)
-    {
-        var sb = new StringBuilder();
-        sb.Append("#!/bin/sh\n");
-        sb.Append("set -u\n");
-        sb.Append($"LOG={ShQuote(logFilePath)}\n");
-        sb.Append($"PLIST={ShQuote(spec.DefinitionPath)}\n");
-        sb.Append($"LABEL={ShQuote(spec.ServiceName)}\n");
-        sb.Append($"SELF={ShQuote(scriptPath)}\n");
-        sb.Append($"STATE={ShQuote(stateFilePath)}\n");
-        sb.Append("sleep 2\n");
-        sb.Append("UID_NUM=$(id -u)\n");
-        sb.Append("launchctl bootout \"gui/$UID_NUM\" \"$PLIST\" >>\"$LOG\" 2>&1 || true\n");
-        sb.Append("sleep 1\n");
-        sb.Append("if launchctl bootstrap \"gui/$UID_NUM\" \"$PLIST\" >>\"$LOG\" 2>&1; then\n");
-        sb.Append("  launchctl kickstart -k \"gui/$UID_NUM/$LABEL\" >>\"$LOG\" 2>&1 || true\n");
-        sb.Append("else\n");
-        sb.Append("  launchctl unload -w \"$PLIST\" >>\"$LOG\" 2>&1 || true\n");
-        sb.Append("  launchctl load -w \"$PLIST\" >>\"$LOG\" 2>&1 || true\n");
-        sb.Append("fi\n");
-        AppendPosixAtomicCompleteStateScript(sb);
-        sb.Append("rm -f \"$SELF\"\n");
-        return sb.ToString();
-    }
+        string stateFilePath) =>
+        EmbeddedTemplateRenderer.Render(
+            "Update/Templates/macos-launchd-restart.sh",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["LOG_PATH"] = ShQuote(logFilePath),
+                ["PLIST_PATH"] = ShQuote(spec.DefinitionPath),
+                ["SERVICE_LABEL"] = ShQuote(spec.ServiceName),
+                ["SCRIPT_PATH"] = ShQuote(scriptPath),
+                ["STATE_FILE_PATH"] = ShQuote(stateFilePath),
+            },
+            TemplateLineEnding.Lf);
 
     internal static string RenderLinuxSystemdRestartScript(
         string serviceName,
         string logFilePath,
         string scriptPath,
-        string stateFilePath)
-    {
-        var sb = new StringBuilder();
-        sb.Append("#!/bin/sh\n");
-        sb.Append("set -u\n");
-        sb.Append($"LOG={ShQuote(logFilePath)}\n");
-        sb.Append($"SVC={ShQuote(serviceName)}\n");
-        sb.Append($"SELF={ShQuote(scriptPath)}\n");
-        sb.Append($"STATE={ShQuote(stateFilePath)}\n");
-        sb.Append("sleep 2\n");
-        sb.Append("systemctl --user restart \"$SVC\" >>\"$LOG\" 2>&1\n");
-        AppendPosixAtomicCompleteStateScript(sb);
-        sb.Append("rm -f \"$SELF\"\n");
-        return sb.ToString();
-    }
+        string stateFilePath) =>
+        EmbeddedTemplateRenderer.Render(
+            "Update/Templates/linux-systemd-restart.sh",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["LOG_PATH"] = ShQuote(logFilePath),
+                ["SERVICE_NAME"] = ShQuote(serviceName),
+                ["SCRIPT_PATH"] = ShQuote(scriptPath),
+                ["STATE_FILE_PATH"] = ShQuote(stateFilePath),
+            },
+            TemplateLineEnding.Lf);
 
     internal static string RenderUnixDetachedRestartScript(
         string hostBinaryPath,
@@ -1880,50 +1688,33 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
         string stateFilePath,
         string? dotrackHomeOverride = null)
     {
-        var sb = new StringBuilder();
-        sb.Append("#!/bin/sh\n");
-        sb.Append("set -u\n");
-        sb.Append($"LOG={ShQuote(logFilePath)}\n");
-        sb.Append($"BIN={ShQuote(hostBinaryPath)}\n");
-        sb.Append($"PROFILE={ShQuote(profile)}\n");
-        sb.Append($"SELF={ShQuote(scriptPath)}\n");
-        sb.Append($"STATE={ShQuote(stateFilePath)}\n");
-        if (!string.IsNullOrWhiteSpace(dotrackHomeOverride))
-        {
-            sb.Append($"export DOTRACK_HOME={ShQuote(dotrackHomeOverride)}\n");
-        }
+        var dotrackHomeBlock = string.IsNullOrWhiteSpace(dotrackHomeOverride)
+            ? string.Empty
+            : $"export DOTRACK_HOME={ShQuote(dotrackHomeOverride)}\n";
 
-        sb.Append("sleep 2\n");
-        if (oldPid is > 0)
-        {
-            sb.Append($"kill -TERM {oldPid.Value} >>\"$LOG\" 2>&1 || true\n");
-            sb.Append("sleep 1\n");
-        }
+        var killOldPidBlock = oldPid is > 0
+            ? $"kill -TERM {oldPid.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)} >>\"$LOG\" 2>&1 || true\nsleep 1\n"
+            : string.Empty;
 
-        sb.Append("\"$BIN\" --profile \"$PROFILE\" mirror up -b --no-join-code --skip-probe >>\"$LOG\" 2>&1\n");
-        AppendPosixAtomicCompleteStateScript(sb);
-        sb.Append("rm -f \"$SELF\"\n");
-        return sb.ToString();
+        return EmbeddedTemplateRenderer.Render(
+            "Update/Templates/unix-detached-restart.sh",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["LOG_PATH"] = ShQuote(logFilePath),
+                ["HOST_BIN"] = ShQuote(hostBinaryPath),
+                ["PROFILE"] = ShQuote(profile),
+                ["SCRIPT_PATH"] = ShQuote(scriptPath),
+                ["STATE_FILE_PATH"] = ShQuote(stateFilePath),
+                ["DOTRACK_HOME_BLOCK"] = dotrackHomeBlock,
+                ["KILL_OLD_PID_BLOCK"] = killOldPidBlock,
+            },
+            TemplateLineEnding.Lf);
     }
 
-    private static void AppendPosixAtomicCompleteStateScript(StringBuilder sb)
-    {
-        sb.Append("if [ -f \"$STATE\" ] && command -v python3 >/dev/null 2>&1; then\n");
-        sb.Append("  python3 -c 'import datetime,json,os,sys; p=sys.argv[1]; tmp=p+\".tmp\"; f=open(p,encoding=\"utf-8\"); d=json.load(f); f.close(); now=datetime.datetime.now(datetime.timezone.utc).isoformat().replace(\"+00:00\",\"Z\"); d[\"stage\"]=\"completed\"; d[\"updatedAtUtc\"]=now; d[\"completedAtUtc\"]=now; o=open(tmp,\"w\",encoding=\"utf-8\"); json.dump(d,o,indent=2); o.close(); os.replace(tmp,p)' \"$STATE\" >>\"$LOG\" 2>&1 || true\n");
-        sb.Append("fi\n");
-    }
-
-    private const string DetachedPosixLauncherScript =
-        "script=\"$1\"\n" +
-        "if command -v setsid >/dev/null 2>&1; then\n" +
-        "  setsid /bin/sh \"$script\" </dev/null >/dev/null 2>&1 &\n" +
-        "elif command -v python3 >/dev/null 2>&1; then\n" +
-        "  python3 -c 'import subprocess,sys; subprocess.Popen([\"/bin/sh\", sys.argv[1]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)' \"$script\"\n" +
-        "elif command -v perl >/dev/null 2>&1; then\n" +
-        "  perl -MPOSIX -e 'my $s=shift; my $pid=fork(); exit 0 if $pid; POSIX::setsid(); open(STDIN,\"</dev/null\"); open(STDOUT,\">/dev/null\"); open(STDERR,\">/dev/null\"); exec(\"/bin/sh\", $s);' \"$script\"\n" +
-        "else\n" +
-        "  nohup /bin/sh \"$script\" </dev/null >/dev/null 2>&1 &\n" +
-        "fi\n";
+    private static string LoadDetachedPosixLauncherScript() =>
+        EmbeddedTemplateRenderer.LoadRaw("Update/Templates/posix-detached-launcher.sh")
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace("\r", "\n", StringComparison.Ordinal);
 
     private static async Task LaunchDetachedPosixScriptAsync(
         DetachedUpdaterLaunchRequest request,
@@ -1945,7 +1736,7 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
         }
 
         startInfo.ArgumentList.Add("-c");
-        startInfo.ArgumentList.Add(DetachedPosixLauncherScript);
+        startInfo.ArgumentList.Add(LoadDetachedPosixLauncherScript());
         startInfo.ArgumentList.Add("_");
         startInfo.ArgumentList.Add(request.ScriptPath);
 

@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Dotrack.Abstractions.Commands;
 using Dotrack.Plugin.Mirror.ControlPlane;
 using Dotrack.Plugin.Mirror.Service;
+using Dotrack.Plugin.Mirror.Templates;
 
 namespace Dotrack.Plugin.Mirror.Shortcuts;
 
@@ -209,53 +210,15 @@ public sealed partial class MirrorShortcutManager
         var escapedExe = dotrackExecutable.Replace("\"", "\"\"", StringComparison.Ordinal);
         var subcommands = string.Join(' ', KnownSubcommands);
 
-        var sb = new StringBuilder();
-        sb.Append("@echo off\r\n");
-        sb.Append($"rem {ManagedMarker}\r\n");
-        sb.Append("setlocal EnableExtensions\r\n");
-        sb.Append($"set \"DOTRACK_BIN={escapedExe}\"\r\n");
-        sb.Append("if \"%~1\"==\"\" goto :show_help\r\n");
-        sb.Append("if /I \"%~1\"==\"-h\" goto :show_help\r\n");
-        sb.Append("if /I \"%~1\"==\"--help\" goto :show_help\r\n");
-        sb.Append($"for %%S in ({subcommands}) do (\r\n");
-        sb.Append("  if /I \"%~1\"==\"%%S\" goto :subcmd\r\n");
-        sb.Append(")\r\n");
-        sb.Append("set \"FIRST=%~1\"\r\n");
-        sb.Append("if \"%FIRST:~0,1%\"==\"@\" (\r\n");
-        sb.Append("  if not \"%FIRST:~1%\"==\"\" goto :at_target\r\n");
-        sb.Append(")\r\n");
-        sb.Append("\"%DOTRACK_BIN%\" mirror exec -- %*\r\n");
-        sb.Append("exit /b %ERRORLEVEL%\r\n");
-        sb.Append("\r\n");
-        sb.Append(":show_help\r\n");
-        sb.Append("\"%DOTRACK_BIN%\" mirror --help\r\n");
-        sb.Append("exit /b %ERRORLEVEL%\r\n");
-        sb.Append("\r\n");
-        sb.Append(":subcmd\r\n");
-        sb.Append("\"%DOTRACK_BIN%\" mirror %*\r\n");
-        sb.Append("exit /b %ERRORLEVEL%\r\n");
-        sb.Append("\r\n");
-        sb.Append(":at_target\r\n");
-        sb.Append("set \"TARGET=%FIRST:~1%\"\r\n");
-        sb.Append("set \"REST=\"\r\n");
-        sb.Append("shift\r\n");
-        sb.Append(":collect_rest\r\n");
-        sb.Append("if \"%~1\"==\"\" goto :run_at_target\r\n");
-        sb.Append("if defined REST (\r\n");
-        sb.Append("  set \"REST=%REST% %1\"\r\n");
-        sb.Append(") else (\r\n");
-        sb.Append("  set \"REST=%1\"\r\n");
-        sb.Append(")\r\n");
-        sb.Append("shift\r\n");
-        sb.Append("goto :collect_rest\r\n");
-        sb.Append(":run_at_target\r\n");
-        sb.Append("if defined REST (\r\n");
-        sb.Append("  \"%DOTRACK_BIN%\" mirror exec -t \"%TARGET%\" -- %REST%\r\n");
-        sb.Append(") else (\r\n");
-        sb.Append("  \"%DOTRACK_BIN%\" mirror exec -t \"%TARGET%\"\r\n");
-        sb.Append(")\r\n");
-        sb.Append("exit /b %ERRORLEVEL%\r\n");
-        return sb.ToString();
+        return EmbeddedTemplateRenderer.Render(
+            "Shortcuts/Templates/shortcut.cmd",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["MANAGED_MARKER"] = ManagedMarker,
+                ["DOTRACK_EXE"] = escapedExe,
+                ["SUBCOMMANDS"] = subcommands,
+            },
+            TemplateLineEnding.CrLf);
     }
 
     /// <summary>
@@ -267,33 +230,15 @@ public sealed partial class MirrorShortcutManager
         var singleQuotedExe = "'" + dotrackExecutable.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
         var subcommandsPattern = string.Join('|', KnownSubcommands);
 
-        var sb = new StringBuilder();
-        sb.Append("#!/bin/sh\n");
-        sb.Append($"# {ManagedMarker}\n");
-        sb.Append("set -eu\n");
-        sb.Append($"DOTRACK_BIN={singleQuotedExe}\n");
-        sb.Append("if [ \"$#\" -eq 0 ] || [ \"$1\" = \"-h\" ] || [ \"$1\" = \"--help\" ]; then\n");
-        sb.Append("  exec \"$DOTRACK_BIN\" mirror --help\n");
-        sb.Append("fi\n");
-        sb.Append("first=\"$1\"\n");
-        sb.Append("case \"$first\" in\n");
-        sb.Append($"  {subcommandsPattern})\n");
-        sb.Append("    exec \"$DOTRACK_BIN\" mirror \"$@\"\n");
-        sb.Append("    ;;\n");
-        sb.Append("  @?*)\n");
-        sb.Append("    target=\"${first#@}\"\n");
-        sb.Append("    shift\n");
-        sb.Append("    if [ \"$#\" -eq 0 ]; then\n");
-        sb.Append("      exec \"$DOTRACK_BIN\" mirror exec -t \"$target\"\n");
-        sb.Append("    else\n");
-        sb.Append("      exec \"$DOTRACK_BIN\" mirror exec -t \"$target\" -- \"$@\"\n");
-        sb.Append("    fi\n");
-        sb.Append("    ;;\n");
-        sb.Append("  *)\n");
-        sb.Append("    exec \"$DOTRACK_BIN\" mirror exec -- \"$@\"\n");
-        sb.Append("    ;;\n");
-        sb.Append("esac\n");
-        return sb.ToString();
+        return EmbeddedTemplateRenderer.Render(
+            "Shortcuts/Templates/shortcut.sh",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["MANAGED_MARKER"] = ManagedMarker,
+                ["DOTRACK_EXE"] = singleQuotedExe,
+                ["SUBCOMMANDS_PATTERN"] = subcommandsPattern,
+            },
+            TemplateLineEnding.Lf);
     }
 
     /// <summary>

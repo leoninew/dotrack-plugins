@@ -3,6 +3,7 @@ using System.Security;
 using System.Text;
 using Dotrack.Plugin.Mirror.Configuration;
 using Dotrack.Plugin.Mirror.ControlPlane;
+using Dotrack.Plugin.Mirror.Templates;
 
 namespace Dotrack.Plugin.Mirror.Service;
 
@@ -210,63 +211,19 @@ public sealed class AgentServiceManager
         ArgumentNullException.ThrowIfNull(spec);
 
         var trimmedUserId = string.IsNullOrWhiteSpace(windowsUserId) ? null : windowsUserId.Trim();
-        var escapedProfile = XmlEscape(spec.Profile);
-        var escapedLauncherPath = XmlEscape(spec.DefinitionPath);
+        var userIdBlock = string.IsNullOrEmpty(trimmedUserId)
+            ? string.Empty
+            : $"      <UserId>{XmlEscape(trimmedUserId)}</UserId>\n";
 
-        var sb = new StringBuilder();
-        sb.Append("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n");
-        sb.Append("<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n");
-        sb.Append("  <RegistrationInfo>\r\n");
-        sb.Append($"    <Description>Dotrack Mirror Agent ({escapedProfile})</Description>\r\n");
-        sb.Append("  </RegistrationInfo>\r\n");
-        sb.Append("  <Triggers>\r\n");
-        sb.Append("    <LogonTrigger>\r\n");
-        sb.Append("      <Enabled>true</Enabled>\r\n");
-        if (!string.IsNullOrEmpty(trimmedUserId))
-        {
-            sb.Append($"      <UserId>{XmlEscape(trimmedUserId)}</UserId>\r\n");
-        }
-
-        sb.Append("    </LogonTrigger>\r\n");
-        sb.Append("  </Triggers>\r\n");
-        sb.Append("  <Principals>\r\n");
-        sb.Append("    <Principal id=\"Author\">\r\n");
-        if (!string.IsNullOrEmpty(trimmedUserId))
-        {
-            sb.Append($"      <UserId>{XmlEscape(trimmedUserId)}</UserId>\r\n");
-        }
-
-        sb.Append("      <LogonType>InteractiveToken</LogonType>\r\n");
-        sb.Append("      <RunLevel>LeastPrivilege</RunLevel>\r\n");
-        sb.Append("    </Principal>\r\n");
-        sb.Append("  </Principals>\r\n");
-        sb.Append("  <Settings>\r\n");
-        sb.Append("    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n");
-        sb.Append("    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n");
-        sb.Append("    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n");
-        sb.Append("    <AllowHardTerminate>true</AllowHardTerminate>\r\n");
-        sb.Append("    <StartWhenAvailable>true</StartWhenAvailable>\r\n");
-        sb.Append("    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n");
-        sb.Append("    <IdleSettings>\r\n");
-        sb.Append("      <StopOnIdleEnd>false</StopOnIdleEnd>\r\n");
-        sb.Append("      <RestartOnIdle>false</RestartOnIdle>\r\n");
-        sb.Append("    </IdleSettings>\r\n");
-        sb.Append("    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n");
-        sb.Append("    <Enabled>true</Enabled>\r\n");
-        sb.Append("    <Hidden>true</Hidden>\r\n");
-        sb.Append("    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n");
-        sb.Append("    <WakeToRun>false</WakeToRun>\r\n");
-        sb.Append("    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n");
-        sb.Append("    <Priority>7</Priority>\r\n");
-        sb.Append("  </Settings>\r\n");
-        sb.Append("  <Actions Context=\"Author\">\r\n");
-        sb.Append("    <Exec>\r\n");
-        sb.Append("      <Command>conhost.exe</Command>\r\n");
-        sb.Append($"      <Arguments>--headless cmd.exe /d /c &quot;{escapedLauncherPath}&quot;</Arguments>\r\n");
-        sb.Append("    </Exec>\r\n");
-        sb.Append("  </Actions>\r\n");
-        sb.Append("</Task>\r\n");
-        return sb.ToString();
+        return EmbeddedTemplateRenderer.Render(
+            "Service/Templates/windows-agent-task.xml",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["PROFILE"] = XmlEscape(spec.Profile),
+                ["USER_ID_BLOCK"] = userIdBlock,
+                ["LAUNCHER_PATH"] = XmlEscape(spec.DefinitionPath),
+            },
+            TemplateLineEnding.CrLf);
     }
 
     /// <summary>
@@ -1371,29 +1328,25 @@ public sealed class AgentServiceManager
         IReadOnlyDictionary<string, string> environment)
     {
         var logDir = Path.GetDirectoryName(spec.LogFilePath) ?? string.Empty;
-        var sb = new StringBuilder();
-        sb.Append("@echo off\r\n");
-        sb.Append("rem Managed by Dotrack Mirror service (schemaVersion=1)\r\n");
-        sb.Append("setlocal\r\n");
-        if (!string.IsNullOrWhiteSpace(logDir))
-        {
-            sb.Append($"if not exist \"{EscapeCmdDoubleQuoted(logDir)}\" mkdir \"{EscapeCmdDoubleQuoted(logDir)}\"\r\n");
-        }
+        var mkdirBlock = string.IsNullOrWhiteSpace(logDir)
+            ? string.Empty
+            : $"if not exist \"{EscapeCmdDoubleQuoted(logDir)}\" mkdir \"{EscapeCmdDoubleQuoted(logDir)}\"\n";
+        var envBlock = string.Concat(environment.Select(
+            static kv => $"set \"{EscapeCmdEnvValue(kv.Key)}={EscapeCmdEnvValue(kv.Value)}\"\n"));
+        var commandLine = args.Count == 0
+            ? $"\"{EscapeCmdDoubleQuoted(spec.DotrackExecutable)}\""
+            : $"\"{EscapeCmdDoubleQuoted(spec.DotrackExecutable)}\" {string.Join(' ', args.Select(FormatCmdArg))}";
 
-        foreach (var (key, value) in environment)
-        {
-            sb.Append($"set \"{EscapeCmdEnvValue(key)}={EscapeCmdEnvValue(value)}\"\r\n");
-        }
-
-        sb.Append($"\"{EscapeCmdDoubleQuoted(spec.DotrackExecutable)}\"");
-        foreach (var arg in args)
-        {
-            sb.Append(' ');
-            sb.Append(FormatCmdArg(arg));
-        }
-
-        sb.Append($" >> \"{EscapeCmdDoubleQuoted(spec.LogFilePath)}\" 2>&1\r\n");
-        return sb.ToString();
+        return EmbeddedTemplateRenderer.Render(
+            "Service/Templates/windows-agent-launcher.cmd",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["MKDIR_BLOCK"] = mkdirBlock,
+                ["ENV_BLOCK"] = envBlock,
+                ["COMMAND_LINE"] = commandLine,
+                ["LOG_FILE_PATH"] = EscapeCmdDoubleQuoted(spec.LogFilePath),
+            },
+            TemplateLineEnding.CrLf);
     }
 
     private static string RenderLinuxSystemdUnit(
@@ -1401,33 +1354,22 @@ public sealed class AgentServiceManager
         IReadOnlyList<string> args,
         IReadOnlyDictionary<string, string> environment)
     {
-        var sb = new StringBuilder();
-        sb.Append("[Unit]\n");
-        sb.Append($"Description=Dotrack Mirror Agent ({spec.Profile})\n");
-        sb.Append("After=network-online.target\n");
-        sb.Append("Wants=network-online.target\n\n");
-        sb.Append("[Service]\n");
-        sb.Append("Type=simple\n");
-        foreach (var (key, value) in environment)
-        {
-            sb.Append($"Environment=\"{EscapeSystemdValue(key)}={EscapeSystemdValue(value)}\"\n");
-        }
+        var envBlock = string.Concat(environment.Select(
+            static kv => $"Environment=\"{EscapeSystemdValue(kv.Key)}={EscapeSystemdValue(kv.Value)}\"\n"));
+        var execStart = args.Count == 0
+            ? $"\"{EscapeSystemdValue(spec.DotrackExecutable)}\""
+            : $"\"{EscapeSystemdValue(spec.DotrackExecutable)}\" {string.Join(' ', args.Select(static arg => $"\"{EscapeSystemdValue(arg)}\""))}";
 
-        sb.Append($"ExecStart=\"{EscapeSystemdValue(spec.DotrackExecutable)}\"");
-        foreach (var arg in args)
-        {
-            sb.Append(' ');
-            sb.Append($"\"{EscapeSystemdValue(arg)}\"");
-        }
-
-        sb.Append('\n');
-        sb.Append("Restart=on-failure\n");
-        sb.Append("RestartSec=5\n");
-        sb.Append($"StandardOutput=append:{spec.LogFilePath}\n");
-        sb.Append($"StandardError=append:{spec.LogFilePath}\n\n");
-        sb.Append("[Install]\n");
-        sb.Append("WantedBy=default.target\n");
-        return sb.ToString();
+        return EmbeddedTemplateRenderer.Render(
+            "Service/Templates/linux-agent.service",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["PROFILE"] = spec.Profile,
+                ["ENV_BLOCK"] = envBlock,
+                ["EXEC_START"] = execStart,
+                ["LOG_FILE_PATH"] = spec.LogFilePath,
+            },
+            TemplateLineEnding.Lf);
     }
 
     private static string RenderMacOsPlist(
@@ -1435,43 +1377,22 @@ public sealed class AgentServiceManager
         IReadOnlyList<string> args,
         IReadOnlyDictionary<string, string> environment)
     {
-        var sb = new StringBuilder();
-        sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-        sb.Append("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n");
-        sb.Append("<plist version=\"1.0\">\n");
-        sb.Append("<dict>\n");
-        sb.Append("  <key>Label</key>\n");
-        sb.Append($"  <string>{XmlEscape(spec.ServiceName)}</string>\n");
-        sb.Append("  <key>ProgramArguments</key>\n");
-        sb.Append("  <array>\n");
-        sb.Append($"    <string>{XmlEscape(spec.DotrackExecutable)}</string>\n");
-        foreach (var arg in args)
-        {
-            sb.Append($"    <string>{XmlEscape(arg)}</string>\n");
-        }
+        var programArgsBlock = string.Concat(
+            new[] { spec.DotrackExecutable }.Concat(args)
+                .Select(static arg => $"    <string>{XmlEscape(arg)}</string>\n"));
+        var envVarsBlock = string.Concat(environment.Select(
+            static kv => $"    <key>{XmlEscape(kv.Key)}</key>\n    <string>{XmlEscape(kv.Value)}</string>\n"));
 
-        sb.Append("  </array>\n");
-        sb.Append("  <key>EnvironmentVariables</key>\n");
-        sb.Append("  <dict>\n");
-        foreach (var (key, value) in environment)
-        {
-            sb.Append($"    <key>{XmlEscape(key)}</key>\n");
-            sb.Append($"    <string>{XmlEscape(value)}</string>\n");
-        }
-
-        sb.Append("  </dict>\n");
-
-        sb.Append("  <key>RunAtLoad</key>\n");
-        sb.Append("  <true/>\n");
-        sb.Append("  <key>KeepAlive</key>\n");
-        sb.Append("  <true/>\n");
-        sb.Append("  <key>StandardOutPath</key>\n");
-        sb.Append($"  <string>{XmlEscape(spec.LogFilePath)}</string>\n");
-        sb.Append("  <key>StandardErrorPath</key>\n");
-        sb.Append($"  <string>{XmlEscape(spec.LogFilePath)}</string>\n");
-        sb.Append("</dict>\n");
-        sb.Append("</plist>\n");
-        return sb.ToString();
+        return EmbeddedTemplateRenderer.Render(
+            "Service/Templates/macos-agent.plist",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["SERVICE_NAME"] = XmlEscape(spec.ServiceName),
+                ["PROGRAM_ARGS_BLOCK"] = programArgsBlock,
+                ["ENV_VARS_BLOCK"] = envVarsBlock,
+                ["LOG_FILE_PATH"] = XmlEscape(spec.LogFilePath),
+            },
+            TemplateLineEnding.Lf);
     }
 
     private static void WriteTextAtomic(string path, string content) =>

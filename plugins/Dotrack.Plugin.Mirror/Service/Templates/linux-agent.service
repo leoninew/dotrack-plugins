@@ -1,0 +1,15 @@
+[Unit]
+Description=Dotrack Mirror Agent ({{PROFILE}})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+{{ENV_BLOCK}}ExecStart={{EXEC_START}}
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:{{LOG_FILE_PATH}}
+StandardError=append:{{LOG_FILE_PATH}}
+
+[Install]
+WantedBy=default.target

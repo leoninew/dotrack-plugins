@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Dotrack.Abstractions.Commands;
 using Dotrack.Plugin.Mirror.Device;
+using Dotrack.Plugin.Mirror.Templates;
 
 namespace Dotrack.Plugin.Mirror.Aliases;
 
@@ -242,7 +243,13 @@ public sealed class AliasStore
             }
             else
             {
-                var posixScript = $"#!/usr/bin/env sh\nexec dotrack mirror run \"{validatedName}\" -- \"$@\"\n";
+                var posixScript = EmbeddedTemplateRenderer.Render(
+                    "Aliases/Templates/alias-shim.sh",
+                    new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["ALIAS_NAME"] = validatedName,
+                    },
+                    TemplateLineEnding.Lf);
                 File.WriteAllText(posixPath, posixScript, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
                 if (!OperatingSystem.IsWindows())
@@ -265,7 +272,13 @@ public sealed class AliasStore
             }
             else
             {
-                var cmdScript = $"@echo off\r\ndotrack mirror run \"{validatedName}\" -- %*\r\n";
+                var cmdScript = EmbeddedTemplateRenderer.Render(
+                    "Aliases/Templates/alias-shim.cmd",
+                    new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["ALIAS_NAME"] = validatedName,
+                    },
+                    TemplateLineEnding.CrLf);
                 File.WriteAllText(cmdPath, cmdScript, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
                 written.Add(cmdPath);
             }
