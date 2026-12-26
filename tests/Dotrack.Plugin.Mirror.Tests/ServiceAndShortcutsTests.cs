@@ -551,6 +551,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         {
             Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal(MirrorUpCommand.ResolveCurrentPluginVersion(), doc.RootElement.GetProperty("version").GetString());
             Assert.True(doc.RootElement.GetProperty("background").GetBoolean());
             Assert.False(doc.RootElement.GetProperty("alreadyRunning").GetBoolean());
             Assert.Equal(ControlPlaneSchema.HostingModeService, doc.RootElement.GetProperty("hostingMode").GetString());

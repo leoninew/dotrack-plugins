@@ -98,6 +98,7 @@ public static class LegacyRemoteUpdateScriptBuilder
 
         var sb = new StringBuilder();
         sb.Append("$ErrorActionPreference = 'Stop'\r\n");
+        sb.Append("$PSNativeCommandUseErrorActionPreference = $false\r\n");
         sb.Append($"$updateId = '{PsEscape(request.UpdateId)}'\r\n");
         sb.Append($"$tempTaskName = '{PsEscape(tempTaskName)}'\r\n");
         sb.Append($"$scriptPath = '{PsEscape(remoteScriptPath)}'\r\n");
@@ -274,7 +275,11 @@ public static class LegacyRemoteUpdateScriptBuilder
     /// <summary>
     /// Generates a UTF-16 Windows Task Scheduler 1.2 XML definition running the legacy updater script headlessly.
     /// </summary>
-    public static string BuildWindowsTaskXml(string updateId, string remoteScriptPath, string? workingDirectory = null)
+    public static string BuildWindowsTaskXml(
+        string updateId,
+        string remoteScriptPath,
+        string? workingDirectory = null,
+        string? powerShellExecutable = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(updateId);
         ArgumentException.ThrowIfNullOrWhiteSpace(remoteScriptPath);
@@ -284,6 +289,8 @@ public static class LegacyRemoteUpdateScriptBuilder
         var escapedWorkDir = string.IsNullOrWhiteSpace(workingDirectory)
             ? null
             : SecurityElement.Escape(workingDirectory) ?? workingDirectory;
+        var rawPsExe = string.IsNullOrWhiteSpace(powerShellExecutable) ? "powershell.exe" : powerShellExecutable.Trim();
+        var escapedPsExe = SecurityElement.Escape(rawPsExe) ?? rawPsExe;
 
         var sb = new StringBuilder();
         sb.Append("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n");
@@ -313,7 +320,7 @@ public static class LegacyRemoteUpdateScriptBuilder
         sb.Append("  <Actions Context=\"Author\">\r\n");
         sb.Append("    <Exec>\r\n");
         sb.Append("      <Command>conhost.exe</Command>\r\n");
-        sb.Append($"      <Arguments>--headless powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;{escapedScript}&quot;</Arguments>\r\n");
+        sb.Append($"      <Arguments>--headless {escapedPsExe} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;{escapedScript}&quot;</Arguments>\r\n");
         if (!string.IsNullOrWhiteSpace(escapedWorkDir))
         {
             sb.Append($"      <WorkingDirectory>{escapedWorkDir}</WorkingDirectory>\r\n");
@@ -580,6 +587,7 @@ public static class LegacyRemoteUpdateScriptBuilder
 
         var sb = new StringBuilder();
         sb.Append("$ErrorActionPreference = 'Stop'\r\n");
+        sb.Append("$PSNativeCommandUseErrorActionPreference = $false\r\n");
         sb.Append($"$tempTaskName = '{PsEscape(tempTaskName)}'\r\n");
         sb.Append($"$scriptPath = '{PsEscape(remoteScriptPath)}'\r\n");
         sb.Append($"$xmlPath = '{PsEscape(remoteXmlPath)}'\r\n");

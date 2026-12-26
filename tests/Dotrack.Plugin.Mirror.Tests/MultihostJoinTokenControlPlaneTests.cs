@@ -238,6 +238,7 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         using var doc = JsonDocument.Parse(ctx.OutputWriter.StdoutText);
         Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
         Assert.True(doc.RootElement.GetProperty("alreadyRunning").GetBoolean());
+        Assert.Equal(MirrorUpCommand.ResolveCurrentPluginVersion(), doc.RootElement.GetProperty("version").GetString());
         Assert.Equal(4242, doc.RootElement.GetProperty("pid").GetInt32());
         Assert.Equal(7, doc.RootElement.GetProperty("generation").GetInt64());
         var token = doc.RootElement.GetProperty("joinToken").GetString();
@@ -246,6 +247,13 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         Assert.Equal("dev-workstation", parsed!.AgentId);
         Assert.Equal("https://relay.example.com", parsed.RelayUrl);
         Assert.Equal(identity.Fingerprint, parsed.AgentFingerprint);
+
+        // Text output must include plugin version and omit the redundant 'Join Token :' line above 'dotrack mirror join ...'
+        var textCtx = new FakeCommandContext(OutputFormat.Text, secretStore: ctx.SecretStore, tempRoot: _tempRoot);
+        Assert.Equal(ExitCodes.Success, await cmd.ExecuteAsync(textCtx));
+        Assert.Contains($"(v{MirrorUpCommand.ResolveCurrentPluginVersion()})", textCtx.OutputWriter.StdoutText, StringComparison.Ordinal);
+        Assert.DoesNotContain("Join Token", textCtx.OutputWriter.StdoutText, StringComparison.Ordinal);
+        Assert.Contains("dotrack mirror join dmj1_", textCtx.OutputWriter.StdoutText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -291,8 +299,11 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
 
         var exitCode = await upCmd.ExecuteAsync(hotkeyCtx);
         Assert.Equal(ExitCodes.Success, exitCode);
+        Assert.Contains($"(v{MirrorUpCommand.ResolveCurrentPluginVersion()})", hotkeyCtx.OutputWriter.StderrText, StringComparison.Ordinal);
+        Assert.DoesNotContain("Join Token :", hotkeyCtx.OutputWriter.StderrText, StringComparison.Ordinal);
         Assert.Contains("[mirror:invite] New join token", hotkeyCtx.OutputWriter.StderrText, StringComparison.Ordinal);
         Assert.Contains("[mirror:status] agentId=hotkey-box", hotkeyCtx.OutputWriter.StderrText, StringComparison.Ordinal);
+        Assert.Contains($"version={MirrorUpCommand.ResolveCurrentPluginVersion()}", hotkeyCtx.OutputWriter.StderrText, StringComparison.Ordinal);
         Assert.Contains("Stopping mirror agent gracefully", hotkeyCtx.OutputWriter.StderrText, StringComparison.Ordinal);
 
         // 2. Empty stdin EOF MUST exit hotkey loop silently without killing the tunnel

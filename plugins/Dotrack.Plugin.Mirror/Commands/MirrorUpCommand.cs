@@ -201,6 +201,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         }
 
         var settings = MirrorSettings.FromContext(context, _profileStore);
+        var pluginVersion = ResolveCurrentPluginVersion();
         var existingIdentity = _identityStore.TryGet(context.Paths.DataDirectory);
         string? preResolvedAgentId = !string.IsNullOrWhiteSpace(AgentId)
             ? AgentIdValidator.ValidateOrThrow(AgentId, "mirror up", "--agent-id")
@@ -243,6 +244,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                 {
                     SchemaVersion = ControlPlaneSchema.CurrentVersion,
                     Ok = true,
+                    Version = pluginVersion,
                     Background = Background,
                     AlreadyRunning = true,
                     existingState.Pid,
@@ -262,10 +264,9 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             else
             {
                 context.Output.WriteResultLine(
-                    $"Mirror agent '{preResolvedAgentId}' is already running (pid={existingState.Pid}, state={existingState.State}, generation={existingState.Generation}). Reusing existing tunnel.");
+                    $"Mirror agent '{preResolvedAgentId}' (v{pluginVersion}) is already running (pid={existingState.Pid}, state={existingState.State}, generation={existingState.Generation}). Reusing existing tunnel.");
                 if (freshToken is not null)
                 {
-                    context.Output.WriteResultLine($"  Join Token : {freshToken.JoinToken}");
                     context.Output.WriteResultLine($"  Expires At : {freshToken.ExpiresAt} ({JoinCodeTtlSeconds}s, uses={JoinCodeUses})");
                     context.Output.WriteResultLine("Run on client host:");
                     context.Output.WriteResultLine($"  {freshToken.JoinCommand}");
@@ -434,6 +435,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                     {
                         SchemaVersion = ControlPlaneSchema.CurrentVersion,
                         Ok = false,
+                        Version = pluginVersion,
                         Background = true,
                         AlreadyRunning = false,
                         AgentId = validatedAgentId,
@@ -473,6 +475,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                 {
                     SchemaVersion = ControlPlaneSchema.CurrentVersion,
                     Ok = true,
+                    Version = pluginVersion,
                     Background = true,
                     AlreadyRunning = false,
                     AgentId = validatedAgentId,
@@ -506,6 +509,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                         $"Mirror agent started in background ({serviceResult.Platform}, hostingMode={effectiveHostingMode}, service '{serviceResult.ServiceName}').");
                 }
 
+                context.Output.WriteResultLine($"  Version     : {pluginVersion}");
                 context.Output.WriteResultLine($"  Agent ID    : {validatedAgentId}");
                 context.Output.WriteResultLine($"  Relay       : {normalizedRelayUrl}");
                 context.Output.WriteResultLine($"  Fingerprint : {identity.Fingerprint}");
@@ -517,7 +521,6 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
 
                 if (bgToken is not null)
                 {
-                    context.Output.WriteResultLine($"  Join Token  : {bgToken.JoinToken}");
                     context.Output.WriteResultLine($"  Expires At  : {bgToken.ExpiresAt} ({JoinCodeTtlSeconds}s, uses={JoinCodeUses})");
                     context.Output.WriteResultLine("Run on client host:");
                     context.Output.WriteResultLine($"  {bgToken.JoinCommand}");
@@ -542,10 +545,9 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         }
 
         var stderr = context.Output.StandardError;
-        stderr.WriteLine($"Mirror agent starting in foreground: agentId={validatedAgentId} relay={normalizedRelayUrl} fingerprint={identity.Fingerprint}");
+        stderr.WriteLine($"Mirror agent starting in foreground (v{pluginVersion}): agentId={validatedAgentId} relay={normalizedRelayUrl} fingerprint={identity.Fingerprint}");
         if (initialToken is not null)
         {
-            stderr.WriteLine($"  Join Token : {initialToken.JoinToken}");
             stderr.WriteLine($"  Expires At : {initialToken.ExpiresAt} ({JoinCodeTtlSeconds}s, uses={JoinCodeUses})");
             stderr.WriteLine("  Join on client host:");
             stderr.WriteLine($"    {initialToken.JoinCommand}");
@@ -781,7 +783,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                         var stateName = status.RuntimeState?.State ?? "unknown";
                         var gen = status.RuntimeState?.Generation ?? 0;
                         stderr.WriteLine(
-                            $"[mirror:status] agentId={agentId} state={stateName} generation={gen} activeSessions={status.ActiveSessions.Count} trustedDevices={status.TrustedDeviceCount} activeJoinCodes={status.ActiveJoinCodeCount}");
+                            $"[mirror:status] agentId={agentId} version={ResolveCurrentPluginVersion()} state={stateName} generation={gen} activeSessions={status.ActiveSessions.Count} trustedDevices={status.TrustedDeviceCount} activeJoinCodes={status.ActiveJoinCodeCount}");
                         stderr.Flush();
                     }
                     catch (Exception ex)

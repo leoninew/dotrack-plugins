@@ -85,6 +85,13 @@ public sealed class RemoteUpdateOrchestratorTests : IDisposable
         Assert.Contains("--headless", xml, StringComparison.Ordinal);
         Assert.Contains("<ExecutionTimeLimit>PT10M</ExecutionTimeLimit>", xml, StringComparison.Ordinal);
         Assert.Contains("<WorkingDirectory>C:\\Users\\alice\\.dotrack-mirror-update-u1</WorkingDirectory>", xml, StringComparison.Ordinal);
+        var xmlPwsh = LegacyRemoteUpdateScriptBuilder.BuildWindowsTaskXml(
+            "u1",
+            @"C:\Users\alice\.dotrack-mirror-update-u1\update-u1.ps1",
+            @"C:\Users\alice\.dotrack-mirror-update-u1",
+            "pwsh.exe");
+        Assert.Contains("--headless pwsh.exe -NoProfile", xmlPwsh, StringComparison.Ordinal);
+        Assert.Contains("$PSNativeCommandUseErrorActionPreference = $false", ps, StringComparison.Ordinal);
         Assert.Contains("defaults\\config.json", ps, StringComparison.Ordinal);
         Assert.Contains("$completed = $true", ps, StringComparison.Ordinal);
 

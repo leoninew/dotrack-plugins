@@ -950,22 +950,24 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
         var isWindowsHint = string.Equals(osFromService, "windows", StringComparison.OrdinalIgnoreCase);
         string detectedOs;
         string? detectedArch;
+        string? windowsPowerShellExe = null;
 
         if (isWindowsHint)
         {
             detectedOs = "windows";
-            var psRes = await _transport.ExecAsync(
+            var (psRes, psExe) = await ExecWindowsPowerShellAsync(
                 target,
                 context,
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture"],
+                "[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture",
                 timeoutSeconds: 20,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken).ConfigureAwait(false);
             if (!psRes.TransportOk && IsPolicyError(psRes.ErrorCode))
             {
-                return (null, FailedResult(target, psRes.ErrorCode!, FormatPolicyOrTransportError(psRes.ErrorCode, psRes.ErrorMessage, "powershell.exe OSArchitecture probe")));
+                return (null, FailedResult(target, psRes.ErrorCode!, FormatPolicyOrTransportError(psRes.ErrorCode, psRes.ErrorMessage, "PowerShell OSArchitecture probe")));
             }
 
             detectedArch = NormalizeArch(psRes.Stdout);
+            windowsPowerShellExe = psExe;
         }
         else
         {
@@ -982,16 +984,17 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
             else
             {
                 // Fallback if service status omitted platform and uname is unavailable (likely Windows)
-                var psRes = await _transport.ExecAsync(
+                var (psRes, psExe) = await ExecWindowsPowerShellAsync(
                     target,
                     context,
-                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture"],
+                    "[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture",
                     timeoutSeconds: 20,
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                    cancellationToken).ConfigureAwait(false);
                 if (psRes.TransportOk && psRes.RemoteExitCode == 0)
                 {
                     detectedOs = "windows";
                     detectedArch = NormalizeArch(psRes.Stdout);
+                    windowsPowerShellExe = psExe;
                 }
                 else
                 {
@@ -1029,7 +1032,8 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
             SupportsMirrorUpdate: supportsMirrorUpdate,
             ShadowKind: shadowKind,
             GenerationBefore: generationBefore,
-            Warnings: warnings), null);
+            Warnings: warnings,
+            WindowsPowerShellExecutable: windowsPowerShellExe), null);
     }
 
     private async Task<string> ResolveTargetVersionAsync(
@@ -1160,7 +1164,7 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
 
             File.WriteAllText(
                 localXmlPath,
-                LegacyRemoteUpdateScriptBuilder.BuildWindowsTaskXml(updateId, canonicalScriptPath, canonicalStageDir),
+                LegacyRemoteUpdateScriptBuilder.BuildWindowsTaskXml(updateId, canonicalScriptPath, canonicalStageDir, probe.WindowsPowerShellExecutable),
                 Encoding.Unicode);
 
             var pushXml = await _transport.PushFileAsync(target, context, localXmlPath, relativeXmlPath, overwrite: true, cancellationToken).ConfigureAwait(false);
@@ -1266,7 +1270,7 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
             var localXmlPath = Path.Combine(localTempRoot, $"task-update-{updateId}.xml");
 
             File.WriteAllText(localScriptPath, LegacyRemoteUpdateScriptBuilder.BuildWindowsUpdaterScript(scriptRequest, tempTaskName, canonicalScriptPath, canonicalXmlPath), new UTF8Encoding(true));
-            File.WriteAllText(localXmlPath, LegacyRemoteUpdateScriptBuilder.BuildWindowsTaskXml(updateId, canonicalScriptPath, effectiveRemoteStageDir), Encoding.Unicode);
+            File.WriteAllText(localXmlPath, LegacyRemoteUpdateScriptBuilder.BuildWindowsTaskXml(updateId, canonicalScriptPath, effectiveRemoteStageDir, probe.WindowsPowerShellExecutable), Encoding.Unicode);
 
             var pushScript = await _transport.PushFileAsync(target, context, localScriptPath, relativeScriptPath, overwrite: true, cancellationToken).ConfigureAwait(false);
             if (!pushScript.TransportOk)
@@ -1409,6 +1413,39 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
         return new PostVerifyOutcome(true, hostVersion, actualPluginVersion ?? expectedVersion, doctorHealthy, null, null);
     }
 
+    private async Task<(RemoteExecOutcome Outcome, string ShellExecutable)> ExecWindowsPowerShellAsync(
+        RemoteTargetDescriptor target,
+        ICommandContext context,
+        string command,
+        int timeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        var winPs = await _transport.ExecAsync(
+            target,
+            context,
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+            timeoutSeconds,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        if ((winPs.TransportOk && winPs.RemoteExitCode == 0) ||
+            (!winPs.TransportOk && IsPolicyError(winPs.ErrorCode)))
+        {
+            return (winPs, "powershell.exe");
+        }
+
+        // Fall back to PowerShell 7.x (pwsh.exe) when Windows PowerShell 5.1 is unavailable.
+        var pwsh = await _transport.ExecAsync(
+            target,
+            context,
+            ["pwsh.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+            timeoutSeconds,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        return pwsh.TransportOk && pwsh.RemoteExitCode == 0
+            ? (pwsh, "pwsh.exe")
+            : (winPs, "powershell.exe");
+    }
+
     private async Task<MirrorUpdateStateRecord?> TryReadRemoteUpdateStateAsync(
         RemoteTargetDescriptor target,
         ICommandContext context,
@@ -1417,21 +1454,25 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
     {
         try
         {
-            IReadOnlyList<string> argv = string.Equals(os, "windows", StringComparison.OrdinalIgnoreCase)
-                ? [
-                    "powershell.exe",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "$cands = @(); if ($env:DOTRACK_HOME) { $cands += (Join-Path $env:DOTRACK_HOME 'data\\mirror\\update-state.json') }; if ($env:LOCALAPPDATA) { $cands += (Join-Path $env:LOCALAPPDATA 'dotrack\\data\\mirror\\update-state.json') }; foreach ($p in $cands) { if (Test-Path $p) { Get-Content -Raw -Path $p; break } }",
-                ]
-                : [
+            RemoteExecOutcome res;
+            if (string.Equals(os, "windows", StringComparison.OrdinalIgnoreCase))
+            {
+                const string psCommand =
+                    "$cands = @(); if ($env:DOTRACK_HOME) { $cands += (Join-Path $env:DOTRACK_HOME 'data\\mirror\\update-state.json') }; if ($env:LOCALAPPDATA) { $cands += (Join-Path $env:LOCALAPPDATA 'dotrack\\data\\mirror\\update-state.json') }; foreach ($p in $cands) { if (Test-Path $p) { Get-Content -Raw -Path $p; break } }";
+                (res, _) = await ExecWindowsPowerShellAsync(target, context, psCommand, timeoutSeconds: 15, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                IReadOnlyList<string> argv =
+                [
                     "/bin/sh",
                     "-c",
                     "for p in \"${DOTRACK_HOME:+$DOTRACK_HOME/data/mirror/update-state.json}\" \"$HOME/Library/Application Support/dotrack/data/mirror/update-state.json\" \"${XDG_DATA_HOME:-$HOME/.local/share}/dotrack/mirror/update-state.json\"; do [ -n \"$p\" ] && [ -f \"$p\" ] && { cat \"$p\"; break; }; done",
                 ];
+                res = await _transport.ExecAsync(target, context, argv, timeoutSeconds: 15, cancellationToken: cancellationToken).ConfigureAwait(false);
+            }
 
-            var res = await _transport.ExecAsync(target, context, argv, timeoutSeconds: 15, cancellationToken: cancellationToken).ConfigureAwait(false);
             if (res.TransportOk && !string.IsNullOrWhiteSpace(res.Stdout))
             {
                 return JsonSerializer.Deserialize<MirrorUpdateStateRecord>(res.Stdout.Trim(), new JsonSerializerOptions(JsonSerializerDefaults.Web)
@@ -1458,11 +1499,19 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
     {
         try
         {
-            IReadOnlyList<string> argv = string.Equals(os, "windows", StringComparison.OrdinalIgnoreCase)
-                ? ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", $"if (Test-Path '{remoteStageDir.Replace("'", "''", StringComparison.Ordinal)}') {{ Remove-Item -Recurse -Force '{remoteStageDir.Replace("'", "''", StringComparison.Ordinal)}' }}"]
-                : ["rm", "-rf", remoteStageDir];
+            RemoteExecOutcome cleanup;
+            if (string.Equals(os, "windows", StringComparison.OrdinalIgnoreCase))
+            {
+                var escaped = remoteStageDir.Replace("'", "''", StringComparison.Ordinal);
+                var psCommand = $"if (Test-Path '{escaped}') {{ Remove-Item -Recurse -Force '{escaped}' }}";
+                (cleanup, _) = await ExecWindowsPowerShellAsync(target, context, psCommand, timeoutSeconds: 20, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                cleanup = await _transport.ExecAsync(target, context, ["rm", "-rf", remoteStageDir], timeoutSeconds: 20, cancellationToken: cancellationToken).ConfigureAwait(false);
+            }
 
-            var cleanup = await _transport.ExecAsync(target, context, argv, timeoutSeconds: 20, cancellationToken: cancellationToken).ConfigureAwait(false);
             if (!cleanup.TransportOk || cleanup.RemoteExitCode != 0)
             {
                 warnings.Add($"Could not clean up remote temp directory '{remoteStageDir}'.");

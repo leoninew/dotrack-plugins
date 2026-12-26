@@ -721,7 +721,8 @@ public sealed record RemoteProbeInfo(
     bool SupportsMirrorUpdate,
     MirrorPluginShadowKind ShadowKind,
     long GenerationBefore,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    string? WindowsPowerShellExecutable = null);
 
 /// <summary>
 /// Request parameters for remote single-host (<c>-t</c>) or fleet (<c>--all</c>) updates.

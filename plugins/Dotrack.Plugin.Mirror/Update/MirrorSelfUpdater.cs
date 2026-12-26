@@ -1544,11 +1544,18 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
         return null;
     }
 
-    internal static string RenderWindowsUpdaterTaskXml(string updateId, string scriptPath, string? windowsUserId = null)
+    internal static string RenderWindowsUpdaterTaskXml(
+        string updateId,
+        string scriptPath,
+        string? windowsUserId = null,
+        string? powerShellExecutable = null)
     {
         var escapedId = XmlEscape(updateId);
         var escapedScriptPath = XmlEscape(scriptPath);
         var trimmedUserId = string.IsNullOrWhiteSpace(windowsUserId) ? null : windowsUserId.Trim();
+        var psExe = XmlEscape(string.IsNullOrWhiteSpace(powerShellExecutable)
+            ? ResolveWindowsPowerShellExecutable()
+            : powerShellExecutable.Trim());
 
         var sb = new StringBuilder();
         sb.Append("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n");
@@ -1583,17 +1590,52 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
         sb.Append("  <Actions Context=\"Author\">\r\n");
         sb.Append("    <Exec>\r\n");
         sb.Append("      <Command>conhost.exe</Command>\r\n");
-        sb.Append($"      <Arguments>--headless powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;{escapedScriptPath}&quot;</Arguments>\r\n");
+        sb.Append($"      <Arguments>--headless {psExe} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;{escapedScriptPath}&quot;</Arguments>\r\n");
         sb.Append("    </Exec>\r\n");
         sb.Append("  </Actions>\r\n");
         sb.Append("</Task>\r\n");
         return sb.ToString();
     }
 
+    internal static string ResolveWindowsPowerShellExecutable()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var systemRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (!string.IsNullOrWhiteSpace(systemRoot))
+            {
+                var winPs = Path.Combine(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+                if (File.Exists(winPs))
+                {
+                    return "powershell.exe";
+                }
+            }
+
+            var pathVar = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+            foreach (var dir in pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                try
+                {
+                    if (File.Exists(Path.Combine(dir, "pwsh.exe")))
+                    {
+                        return "pwsh.exe";
+                    }
+                }
+                catch
+                {
+                    // Ignore malformed PATH segments.
+                }
+            }
+        }
+
+        return "powershell.exe";
+    }
+
     internal static string RenderWindowsUpdaterScript(WindowsUpdaterScriptModel model)
     {
         var sb = new StringBuilder();
         sb.Append("$ErrorActionPreference = 'Stop'\r\n");
+        sb.Append("$PSNativeCommandUseErrorActionPreference = $false\r\n");
         sb.Append($"$updateId = '{PsEscape(model.UpdateId)}'\r\n");
         sb.Append($"$tempTaskName = '{PsEscape(model.TempTaskName)}'\r\n");
         sb.Append($"$scriptPath = '{PsEscape(model.ScriptPath)}'\r\n");
