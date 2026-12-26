@@ -1327,7 +1327,7 @@ public sealed class AgentServiceManager
         IReadOnlyList<string> args,
         IReadOnlyDictionary<string, string> environment)
     {
-        var logDir = Path.GetDirectoryName(spec.LogFilePath) ?? string.Empty;
+        var logDir = GetWindowsDirectoryName(spec.LogFilePath);
         var mkdirBlock = string.IsNullOrWhiteSpace(logDir)
             ? string.Empty
             : $"if not exist \"{EscapeCmdDoubleQuoted(logDir)}\" mkdir \"{EscapeCmdDoubleQuoted(logDir)}\"\n";
@@ -1347,6 +1347,38 @@ public sealed class AgentServiceManager
                 ["LOG_FILE_PATH"] = EscapeCmdDoubleQuoted(spec.LogFilePath),
             },
             TemplateLineEnding.CrLf);
+    }
+
+    internal static string GetWindowsDirectoryName(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return string.Empty;
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            return Path.GetDirectoryName(path) ?? string.Empty;
+        }
+
+        // On Unix hosts (such as cross-platform CI unit tests), '\' is not recognized by Path.GetDirectoryName.
+        var lastSep = path.LastIndexOfAny(['\\', '/']);
+        if (lastSep < 0)
+        {
+            return string.Empty;
+        }
+
+        if (lastSep == 2 && path[1] == ':')
+        {
+            return path.Length == 3 ? string.Empty : path[..3];
+        }
+
+        if (lastSep == 0)
+        {
+            return path.Length == 1 ? string.Empty : path[..1];
+        }
+
+        return path[..lastSep];
     }
 
     private static string RenderLinuxSystemdUnit(

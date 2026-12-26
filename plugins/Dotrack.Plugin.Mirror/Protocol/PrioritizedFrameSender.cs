@@ -18,6 +18,7 @@ public sealed class PrioritizedFrameSender : IAsyncDisposable
     private readonly Task _writerTask;
     private int _disposed;
     private int _completed;
+    private int _dropDataFrames;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PrioritizedFrameSender"/> class and starts the writer loop.
@@ -151,6 +152,30 @@ public sealed class PrioritizedFrameSender : IAsyncDisposable
     }
 
     /// <summary>
+    /// Signals that no further frames will be enqueued, skips any remaining data frames, and drains
+    /// all pending control frames (such as <c>EXEC_SIGNAL</c> and <c>STREAM_RESET</c>) in FIFO order.
+    /// </summary>
+    public async Task CompleteControlOnlyAndDrainAsync(CancellationToken cancellationToken = default)
+    {
+        Volatile.Write(ref _dropDataFrames, 1);
+        if (Interlocked.Exchange(ref _completed, 1) == 0)
+        {
+            _controlQueue.Writer.TryComplete();
+            _dataQueue.Writer.TryComplete();
+            ReleaseSignalSafe();
+        }
+
+        try
+        {
+            await _writerTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Writer loop terminated due to internal cancellation.
+        }
+    }
+
+    /// <summary>
     /// Immediately aborts the writer loop without waiting for pending queued frames.
     /// </summary>
     public void Abort()
@@ -182,13 +207,14 @@ public sealed class PrioritizedFrameSender : IAsyncDisposable
                     continue;
                 }
 
-                if (_dataQueue.Reader.TryRead(out var dataFrame))
+                if (Volatile.Read(ref _dropDataFrames) == 0 && _dataQueue.Reader.TryRead(out var dataFrame))
                 {
                     await SendWithTimeoutAsync(dataFrame, token).ConfigureAwait(false);
                     continue;
                 }
 
-                if (_controlQueue.Reader.Completion.IsCompleted && _dataQueue.Reader.Completion.IsCompleted)
+                if (_controlQueue.Reader.Completion.IsCompleted &&
+                    (Volatile.Read(ref _dropDataFrames) != 0 || _dataQueue.Reader.Completion.IsCompleted))
                 {
                     break;
                 }

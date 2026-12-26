@@ -454,7 +454,7 @@ public sealed class MirrorExecRunner
         {
             using var sessionCts = new CancellationTokenSource();
             using var stdinCts = new CancellationTokenSource();
-            await using var sender = new PrioritizedFrameSender(channel, cancellationToken: sessionCts.Token);
+            await using var sender = new PrioritizedFrameSender(channel);
 
             var sendWindow = new StreamSendWindow(options.StreamWindowBytes);
             var receiveWindow = new StreamReceiveWindow(options.WindowReplenishThresholdBytes);
@@ -574,8 +574,9 @@ public sealed class MirrorExecRunner
 
                 try
                 {
-                    while (!sessionCts.Token.IsCancellationRequested)
+                    while (true)
                     {
+                        sessionCts.Token.ThrowIfCancellationRequested();
                         var incoming = await channel.ReceiveFrameAsync(sessionCts.Token).ConfigureAwait(false);
                         if (incoming is null)
                         {
@@ -772,26 +773,30 @@ public sealed class MirrorExecRunner
                 }
                 catch (OperationCanceledException) when (Volatile.Read(ref localCancelTriggered) != 0)
                 {
+                    var resetFrame = MirrorFrame.CreateJson(
+                        MirrorFrameType.StreamReset,
+                        CallerStreamId,
+                        MirrorFrameFlags.Fin,
+                        new StreamResetPayload
+                        {
+                            Code = "cancelled",
+                            Reason = "Local cancellation grace period expired.",
+                        });
+
+                    // Enqueue STREAM_RESET after any pending EXEC_SIGNAL on the control queue and drain
+                    // control frames through the single writer loop so SIGINT is never dropped or overtaken.
+                    sender.TryEnqueueControl(resetFrame);
                     try
                     {
-                        var resetFrame = MirrorFrame.CreateJson(
-                            MirrorFrameType.StreamReset,
-                            CallerStreamId,
-                            MirrorFrameFlags.Fin,
-                            new StreamResetPayload
-                            {
-                                Code = "cancelled",
-                                Reason = "Local cancellation grace period expired.",
-                            });
-                        using var resetCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
-                        await channel.SendFrameAsync(resetFrame, resetCts.Token).ConfigureAwait(false);
+                        using var drainCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+                        await sender.CompleteControlOnlyAndDrainAsync(drainCts.Token).ConfigureAwait(false);
                     }
                     catch
                     {
-                        // Best-effort reset frame.
+                        // Best-effort control drain; CleanupUplinkAsync aborts any remaining uplink work.
                     }
 
-                    await CleanupUplinkAsync(stdinCts, sendWindow, stdinTask, sender, channel, pendingClientResetFrame).ConfigureAwait(false);
+                    await CleanupUplinkAsync(stdinCts, sendWindow, stdinTask, sender, channel, finalResetFrame: null).ConfigureAwait(false);
                     return ExecAttemptOutcome.Completed(
                         EmitLocalCancel(
                             context,
