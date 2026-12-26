@@ -962,40 +962,54 @@ public sealed partial class MirrorBundleUpdateManager : IMirrorBundleUpdateManag
         CancellationToken cancellationToken)
     {
         var tag = $"{MirrorUpdateConstants.DefaultReleaseTagPrefix}{version}";
-        var versionedBaseUrl = $"{baseUrl}/{tag}";
-        var versionedChecksumsUrl = $"{versionedBaseUrl}/{MirrorUpdateConstants.ChecksumsFileName}";
+        var tagVersionedBaseUrl = $"{baseUrl}/{tag}";
+        var tagVersionedChecksumsUrl = $"{tagVersionedBaseUrl}/{MirrorUpdateConstants.ChecksumsFileName}";
+        var bareVersionedBaseUrl = $"{baseUrl}/{version}";
+        var bareVersionedChecksumsUrl = $"{bareVersionedBaseUrl}/{MirrorUpdateConstants.ChecksumsFileName}";
         var assetName = GetAssetFileName(version, rid);
 
-        var versionedManifest = await TryDownloadTextAllowNotFoundAsync(versionedChecksumsUrl, cancellationToken)
+        var tagVersionedManifest = await TryDownloadTextAllowNotFoundAsync(tagVersionedChecksumsUrl, cancellationToken)
             .ConfigureAwait(false);
 
         string effectiveBaseUrl;
         string checksumsUrl;
         string manifestText;
 
-        if (versionedManifest is not null)
+        if (tagVersionedManifest is not null)
         {
-            effectiveBaseUrl = versionedBaseUrl;
-            checksumsUrl = versionedChecksumsUrl;
-            manifestText = versionedManifest;
+            effectiveBaseUrl = tagVersionedBaseUrl;
+            checksumsUrl = tagVersionedChecksumsUrl;
+            manifestText = tagVersionedManifest;
         }
         else
         {
-            var flatChecksumsUrl = $"{baseUrl}/{MirrorUpdateConstants.ChecksumsFileName}";
-            var flatManifest = await TryDownloadTextAllowNotFoundAsync(flatChecksumsUrl, cancellationToken)
+            var bareVersionedManifest = await TryDownloadTextAllowNotFoundAsync(bareVersionedChecksumsUrl, cancellationToken)
                 .ConfigureAwait(false);
 
-            if (flatManifest is null)
+            if (bareVersionedManifest is not null)
             {
-                throw new MirrorUpdateException(
-                    MirrorErrorCodes.DownloadFailed,
-                    $"Could not find checksums manifest for version '{version}' at '{versionedChecksumsUrl}' or '{flatChecksumsUrl}'.",
-                    isTransportError: true);
+                effectiveBaseUrl = bareVersionedBaseUrl;
+                checksumsUrl = bareVersionedChecksumsUrl;
+                manifestText = bareVersionedManifest;
             }
+            else
+            {
+                var flatChecksumsUrl = $"{baseUrl}/{MirrorUpdateConstants.ChecksumsFileName}";
+                var flatManifest = await TryDownloadTextAllowNotFoundAsync(flatChecksumsUrl, cancellationToken)
+                    .ConfigureAwait(false);
 
-            effectiveBaseUrl = baseUrl;
-            checksumsUrl = flatChecksumsUrl;
-            manifestText = flatManifest;
+                if (flatManifest is null)
+                {
+                    throw new MirrorUpdateException(
+                        MirrorErrorCodes.DownloadFailed,
+                        $"Could not find checksums manifest for version '{version}' at '{tagVersionedChecksumsUrl}', '{bareVersionedChecksumsUrl}', or '{flatChecksumsUrl}'.",
+                        isTransportError: true);
+                }
+
+                effectiveBaseUrl = baseUrl;
+                checksumsUrl = flatChecksumsUrl;
+                manifestText = flatManifest;
+            }
         }
 
         var checksums = ParseChecksumsOrThrow(manifestText, checksumsUrl);
@@ -1009,7 +1023,7 @@ public sealed partial class MirrorBundleUpdateManager : IMirrorBundleUpdateManag
         return new ResolvedRelease(
             SourceKind: MirrorUpdateSourceKind.Custom,
             Version: version,
-            ReleaseTag: string.Equals(effectiveBaseUrl, versionedBaseUrl, StringComparison.Ordinal) ? tag : null,
+            ReleaseTag: string.Equals(effectiveBaseUrl, tagVersionedBaseUrl, StringComparison.Ordinal) ? tag : null,
             AssetName: assetName,
             AssetUrl: $"{effectiveBaseUrl}/{assetName}",
             ChecksumsUrl: checksumsUrl,

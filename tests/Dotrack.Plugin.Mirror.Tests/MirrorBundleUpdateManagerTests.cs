@@ -323,6 +323,32 @@ public sealed class MirrorBundleUpdateManagerTests : IDisposable
         Assert.Single(probedPaths);
 
         probedPaths.Clear();
+        using var bareVersionedHandler = new InMemoryHttpMessageHandler(req =>
+        {
+            probedPaths.Add(req.Path);
+            return req.Path switch
+            {
+                "/0.2.7/checksums.txt" => MockHttpResponse.Text(200, $"{sha}  {assetName}\n"),
+                _ => MockHttpResponse.Text(404, "not found"),
+            };
+        }, baseUrl: "https://custom.test.local");
+
+        using var bareVersionedClient = bareVersionedHandler.CreateHttpClient();
+        var bareVersionedManager = new MirrorBundleUpdateManager(bareVersionedClient);
+        var bResult = await bareVersionedManager.CheckForUpdateAsync(new MirrorUpdateCheckRequest
+        {
+            Version = "0.2.7",
+            Source = "https://custom.test.local",
+            RidOverride = "win-x64",
+        });
+
+        Assert.Equal("https://custom.test.local/0.2.7/" + assetName, bResult.ResolvedSourceUrl);
+        Assert.Null(bResult.ReleaseTag);
+        Assert.Equal(
+            ["/dotrack-plugin-mirror-v0.2.7/checksums.txt", "/0.2.7/checksums.txt"],
+            probedPaths);
+
+        probedPaths.Clear();
         using var flatHandler = new InMemoryHttpMessageHandler(req =>
         {
             probedPaths.Add(req.Path);
@@ -345,7 +371,7 @@ public sealed class MirrorBundleUpdateManagerTests : IDisposable
         Assert.Equal("https://custom.test.local/" + assetName, fResult.ResolvedSourceUrl);
         Assert.Null(fResult.ReleaseTag);
         Assert.Equal(
-            ["/dotrack-plugin-mirror-v0.2.7/checksums.txt", "/checksums.txt"],
+            ["/dotrack-plugin-mirror-v0.2.7/checksums.txt", "/0.2.7/checksums.txt", "/checksums.txt"],
             probedPaths);
     }
 

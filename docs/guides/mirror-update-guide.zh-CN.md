@@ -147,7 +147,7 @@ dotrack mirror update --all [--tag <tag>] [--version <semver|latest>] [--source 
 6. 默认源：GitHub Releases（`leoninew/dotrack-plugins`，按 `dotrack-plugin-mirror-v*` 前缀筛选非草稿、非预发布的最高 SemVer；仅在 API `403`/`429` 限流时降级请求 `/releases/latest` 并核对标签前缀）
 
 自定义 `--source <baseUrl>` 布局契约：
-- 显式 `--version <ver>`：优先探测 `<baseUrl>/dotrack-plugin-mirror-v<ver>/checksums.txt`，`404` 时回退扁平 `<baseUrl>/checksums.txt`（必须包含目标 RID 归档）。
+- 显式 `--version <ver>`：依次探测 `<baseUrl>/dotrack-plugin-mirror-v<ver>/checksums.txt` → `<baseUrl>/<ver>/checksums.txt` → 扁平 `<baseUrl>/checksums.txt`（遇 `404` 逐级回退，清单必须包含目标 RID 归档）。
 - `--version latest`：优先探测 `<baseUrl>/latest.json`（`{"version":"..."}`），`404` 时回退解析扁平 `<baseUrl>/checksums.txt` 中对应 `<rid>` 的最高非预发布 SemVer；均不可解析时抛 `[mirror:update_source_invalid]` 并提示显式传 `--version`。
 - 仅放行 `https://`（仅在测试环境显式传 `--allow-insecure-http` 时允许 `http://`）；在线下载强制校验 `checksums.txt` SHA-256。
 

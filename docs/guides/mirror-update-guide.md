@@ -146,7 +146,7 @@ Non-secret key `mirror:updateBaseUrl` (env `DOTRACK_MIRROR__UPDATEBASEURL`), res
 6. Code default: GitHub Releases (`leoninew/dotrack-plugins`, selecting the highest non-draft, non-prerelease SemVer matching prefix `dotrack-plugin-mirror-v*`; falling back to `/releases/latest` redirect prefix verification only on API `403`/`429` rate limits)
 
 Custom `--source <baseUrl>` layout contract:
-- Explicit `--version <ver>`: probes `<baseUrl>/dotrack-plugin-mirror-v<ver>/checksums.txt`, falling back to flat `<baseUrl>/checksums.txt` on `404` (must list the target RID archive).
+- Explicit `--version <ver>`: probes `<baseUrl>/dotrack-plugin-mirror-v<ver>/checksums.txt` -> `<baseUrl>/<ver>/checksums.txt` -> flat `<baseUrl>/checksums.txt` on `404` (must list the target RID archive).
 - `--version latest`: probes `<baseUrl>/latest.json` (`{"version":"..."}`), falling back to the highest stable SemVer for `<rid>` in flat `<baseUrl>/checksums.txt` on `404`; otherwise fails with `[mirror:update_source_invalid]` advising explicit `--version`.
 - Enforces `https://` (`http://` allowed only with explicit `--allow-insecure-http`) and mandatory `checksums.txt` SHA-256 verification on online downloads.
 
