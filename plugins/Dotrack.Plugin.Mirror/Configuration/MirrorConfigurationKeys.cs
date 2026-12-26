@@ -41,4 +41,7 @@ public static class MirrorConfigurationKeys
 
     /// <summary>Whether headless Unix systems without a keyring may fall back to <c>0600</c> secret files.</summary>
     public const string AllowCleartextSecretFallback = "mirror:allowCleartextSecretFallback";
+
+    /// <summary>Optional custom base URL overriding GitHub Releases when checking or downloading mirror self-updates.</summary>
+    public const string UpdateBaseUrl = "mirror:updateBaseUrl";
 }

@@ -46,6 +46,9 @@ public sealed record MirrorProfileSettings
     /// <summary>Persisted <c>mirror-relay</c> version.</summary>
     public string? RelayVersion { get; init; }
 
+    /// <summary>Persisted custom base URL override for <c>dotrack mirror update</c>.</summary>
+    public string? UpdateBaseUrl { get; init; }
+
     /// <summary>ISO-8601 UTC timestamp when this profile file was last updated.</summary>
     public string? UpdatedAt { get; init; }
 }

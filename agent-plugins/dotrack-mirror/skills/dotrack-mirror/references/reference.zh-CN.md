@@ -41,6 +41,7 @@
 - 加密与策略：`e2ee_required`、`e2ee_handshake_failed`、`policy_denied`（详见被控端 `audit.jsonl` 的 `policyReason`）。
 - 文件与作业：`file_not_found`、`file_exists`、`is_directory`、`path_denied`、`file_too_large`、`insufficient_space`、`checksum_mismatch`、`transfer_aborted`、`transfer_timeout`、`job_not_found`。
 - 基础设施：`relay_unreachable`、`agent_offline`、`service_install_failed`、`service_start_failed`、`secret_store_error`。
+- 本机自升级：`update_source_invalid`、`update_version_invalid`、`unsupported_platform`、`download_failed`、`checksum_not_found`、`invalid_checksum_manifest`、`archive_invalid`、`update_precheck_failed`、`foreground_agent_running`、`linked_plugin_blocked`、`update_rollback_failed`、`update_failed`。
 
 ## 3. 被控端策略文件与安全规则
 
@@ -79,7 +80,7 @@
 ### 非机密配置优先级（高 → 低）
 
 1. CLI 选项（`-r`、`-t`、`--workdir` 等）
-2. 环境变量（`DOTRACK_MIRROR__RELAYURL`、`DOTRACK_MIRROR__DEFAULTTARGET`、`DOTRACK_MIRROR__AGENTID`、`DOTRACK_MIRROR__ALLOWCLEARTEXTSECRETFALLBACK`）
+2. 环境变量（`DOTRACK_MIRROR__RELAYURL`、`DOTRACK_MIRROR__DEFAULTTARGET`、`DOTRACK_MIRROR__AGENTID`、`DOTRACK_MIRROR__ALLOWCLEARTEXTSECRETFALLBACK`、`DOTRACK_MIRROR__UPDATEBASEURL`）
 3. 已配对目标清册（`<DataDir>/mirror/paired-targets.json`，逐主机独立 `relayUrl` 与钉扎公钥）
 4. 插件 Profile（`<DataDir>/mirror/profiles/<profile>.json`）
 5. 宿主 `IConfiguration`（用户 `config.json` > 压缩包 `<AppDir>/defaults/config.json`）
@@ -99,7 +100,7 @@
 | Linux | `~/.local/share/dotrack` | `~/.config/dotrack` |
 | macOS | `~/Library/Application Support/dotrack/data` | `~/Library/Application Support/dotrack/config` |
 
-`<DataDir>/mirror/` 下核心文件：`device.json`、`profiles/<profile>.json`、`paired-targets.json`、`aliases.json`、`trusted-devices.json`、`join-codes.json`（`0600`）、`runtime-state.json`、`control-commands.json`、`audit.jsonl`（`0600`）、`logs/agent-<profile>.log`。
+`<DataDir>/mirror/` 下核心文件：`device.json`、`profiles/<profile>.json`、`paired-targets.json`、`aliases.json`、`trusted-devices.json`、`join-codes.json`（`0600`）、`runtime-state.json`、`control-commands.json`、`update-state.json`、`audit.jsonl`（`0600`）、`logs/agent-<profile>.log`、`logs/update-<updateId>.log`。
 
 ### 标识符约束
 

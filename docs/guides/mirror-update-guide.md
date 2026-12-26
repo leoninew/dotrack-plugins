@@ -3,8 +3,8 @@ English | [简体中文](mirror-update-guide.zh-CN.md)
 # Dotrack Mirror Self-Update Principles & `mirror update` Design Guide
 
 > **Document Status & Scope Notice**:
-> - **Sections 1–3** document the empirically verified cross-network zero-lockout upgrade principles and operational checklist validated on `Dotrack 0.0.4` and `dotrack-plugin-mirror 0.2.7`.
-> - **Sections 4–6** define the **planned design contract for `dotrack mirror update`** (not yet implemented in `0.2.7`; see the SpecFlow [Intent](../intent/20261225-mirror-update.md) and [Plan](../plan/20261225-mirror-update.md)). Do not treat Section 4–6 flags as currently available CLI commands.
+> - **Sections 1–3** document the empirically verified cross-network zero-lockout upgrade principles and operational checklist.
+> - **Sections 4–5** describe **`dotrack mirror update`**: **Phase 1 (local `--check` and local decoupled self-update) is implemented**; **Phase 2 (remote `-t` / `--all` fleet orchestration) is planned and not yet implemented**. See the SpecFlow [Intent](../intent/20261225-mirror-update.md) and [Plan](../plan/20261225-mirror-update.md).
 
 ---
 
@@ -73,9 +73,9 @@ After 5–15 seconds, verify from the controller:
 
 ---
 
-## 3. Manual Operational Guardrails (Current `0.2.7`)
+## 3. Manual Remote Operational Guardrails (Until Phase 2 Remote Orchestration)
 
-Until `dotrack mirror update` is implemented, follow these guardrails when upgrading hosts remotely:
+Until Phase 2 remote orchestration (`dotrack mirror update -t / --all`) is implemented (local `dotrack mirror update` is already available on the target host itself), follow these guardrails when upgrading hosts remotely:
 
 1. **Windows `schtasks /TR` 261-Character Limit**: Passing long command lines to `/TR` fails; invoke a short wrapper `.cmd` or use `schtasks /Create /XML`.
 2. **Avoid Nested Shell Quoting**: Upload standalone scripts via `dotrack mirror push` (LF line endings for Unix) instead of deeply nested inline shell strings.
@@ -84,72 +84,93 @@ Until `dotrack mirror update` is implemented, follow these guardrails when upgra
 
 ---
 
-## 4. Planned `dotrack mirror update` Design (Not Yet Implemented)
+## 4. `dotrack mirror update` Contract & Module Boundaries
 
-This section summarizes the planned contract tracked by `20261225-mirror-update`.
+### 4.1 CLI Surface
 
-### 4.1 Planned CLI Surface
+**Phase 1 implemented (local check & self-update)**:
 
 ```bash
 # Check only (read-only, no disk writes or restarts)
-dotrack mirror update --check [--source <baseUrl|github>] [--output json]
+dotrack mirror update --check [--version <semver|latest>] [--source <baseUrl|github>] [--allow-insecure-http] [--output json]
 
 # Local self-update (auto-detects [bundled] archive vs [enabled] plugin)
 dotrack mirror update \
+  [--local] \
   [--version <semver|latest>] \
   [--source <baseUrl|github>] \
   [--archive <local-archive-or-nupkg>] \
   [--sha256 <expected-hex>] \
   [--no-restart] \
   [--allow-foreground-stop] \
+  [--allow-insecure-http] \
+  [--prune] \
   [--force] \
   [--output json]
+```
 
-# Remote single-host update
+**Mutual-exclusion rules** (exit code `2`):
+- `--check` cannot be combined with `--archive`, `--sha256`, `--no-restart`, `--allow-foreground-stop`, or `--prune`;
+- `--sha256` requires `--archive`;
+- `--archive` and `--source` are mutually exclusive.
+
+**Phase 2 planned (not yet implemented: remote single-host & fleet orchestration)**:
+
+```bash
+# Planned: remote single-host update
 dotrack mirror update -t <alias|agentId> [--version <semver|latest>] [--source <baseUrl|github>] [--archive <path>] [--output json]
 
-# Remote fleet update (tag filter, dry-run, bounded concurrency)
+# Planned: remote fleet update (tag filter, dry-run, bounded concurrency)
 dotrack mirror update --all [--tag <tag>] [--version <semver|latest>] [--source <baseUrl|github>] [--dry-run] [--concurrency 2] [--output json]
 ```
 
-### 4.2 Update Source Precedence (Zero Hardcoded Private Infrastructure)
+### 4.2 Update Source Precedence & Custom `--source` Layout (Zero Hardcoded Private Infrastructure)
 
-Planned non-secret key `mirror:updateBaseUrl` (env `DOTRACK_MIRROR__UPDATEBASEURL`), resolved highest to lowest:
+Non-secret key `mirror:updateBaseUrl` (env `DOTRACK_MIRROR__UPDATEBASEURL`), resolved highest to lowest:
 
-1. CLI `--archive <path>` (offline local archive or `.nupkg`)
+1. CLI `--archive <path>` (offline local `.zip`, `.tar.gz`, `.tgz`, or `.nupkg`)
 2. CLI `--source <baseUrl|github>`
 3. Environment variable `DOTRACK_MIRROR__UPDATEBASEURL`
-4. Plugin profile / host `IConfiguration` (`dotrack config set mirror:updateBaseUrl https://releases.internal.example.com/dotrack/bundles --base`)
-5. Code default: GitHub Releases (`https://github.com/leoninew/dotrack-plugins/releases`)
+4. Plugin profile (`<DataDir>/mirror/profiles/<profile>.json`)
+5. Host `IConfiguration` (`dotrack config set mirror:updateBaseUrl https://releases.example.com/dotrack/bundles --base`)
+6. Code default: GitHub Releases (`leoninew/dotrack-plugins`, selecting the highest non-draft, non-prerelease SemVer matching prefix `dotrack-plugin-mirror-v*`; falling back to `/releases/latest` redirect prefix verification only on API `403`/`429` rate limits)
 
-Online downloads enforce `https://` (unless explicitly permitted via `--allow-insecure-http` for local testing) and strictly verify `checksums.txt` SHA-256 digests before extraction.
+Custom `--source <baseUrl>` layout contract:
+- Explicit `--version <ver>`: probes `<baseUrl>/dotrack-plugin-mirror-v<ver>/checksums.txt`, falling back to flat `<baseUrl>/checksums.txt` on `404` (must list the target RID archive).
+- `--version latest`: probes `<baseUrl>/latest.json` (`{"version":"..."}`), falling back to the highest stable SemVer for `<rid>` in flat `<baseUrl>/checksums.txt` on `404`; otherwise fails with `[mirror:update_source_invalid]` advising explicit `--version`.
+- Enforces `https://` (`http://` allowed only with explicit `--allow-insecure-http`) and mandatory `checksums.txt` SHA-256 verification on online downloads.
 
-### 4.3 Planned Module Boundaries
+### 4.3 Module Boundaries
 
-| Planned Component | Responsibility | Existing Foundations Reused |
+| Component | Status | Responsibility |
 | --- | --- | --- |
-| `Update/MirrorBundleUpdateManager.cs` | Version resolution (`latest` / SemVer), RID detection, download + mandatory `checksums.txt` SHA-256 verification, safe extraction (Zip/Tar Slip protection), staged binary precheck | Mirrors `Relay/RelayBinaryManager.cs` |
-| `Update/MirrorSelfUpdater.cs` | Install-kind detection (`bundled_fixed`, `bundled_versioned_symlink`, `installed_plugin`), `relayUrl` migration to `--base`, platform-specific detached updater execution, `<DataDir>/mirror/update-state.json` and rollback | Reuses `Service/AgentServiceManager.cs`, `IServiceProcessRunner`, `IAgentControlPlane` |
-| `Update/RemoteUpdateOrchestrator.cs` | Remote `-t` / `--all` orchestration: remote metadata probe, version skip, direct-pull with `mirror push` fallback, legacy agent script fallback, concurrency throttling, post-restart `generation` + `doctor` verification | Reuses `IClientControlPlane`, `MirrorExecRunner`, `MirrorFileTransferClient` |
-| `Commands/MirrorUpdateCommand.cs` | CLI validation, mutually exclusive options, `text`/`json` rendering, exit codes (`0`/`2`/`255`) | Registered in `MirrorPlugin.cs` |
+| `Update/MirrorUpdateModels.cs` | Implemented | Shared constants, enums, strict SemVer 2.0.0 comparator `MirrorSemVer`, `MirrorUpdateException`, and request/result/state contracts |
+| `Update/MirrorBundleUpdateManager.cs` | Implemented | Release resolution (GitHub prefix filter / custom `--source`), mandatory constant-time `checksums.txt` SHA-256 verification, safe extraction (Zip/Tar Slip & link rejection), isolated temporary `DOTRACK_HOME` precheck (`--version` + `plugin list`) |
+| `Update/MirrorInstallInspector.cs` | Implemented | Detects `bundled_fixed` / `bundled_versioned_symlink` / `installed_plugin`, `[linked]` and `[enabled]`/`[disabled]` shadowing, and `defaults/config.json` `relayUrl` migration needs |
+| `Update/UpdateStateStore.cs` | Implemented | Atomic `<DataDir>/mirror/update-state.json` persistence via `AtomicJsonFileStore` |
+| `Update/MirrorSelfUpdater.cs` | Implemented | `relayUrl` migration guard, foreground agent protection, cross-platform detached swap/rollback (including pure-client hosts without services), macOS 2-version retention + `--prune`, Route B plugin delegation & host upgrade hint |
+| `Commands/MirrorUpdateCommand.cs` | Implemented (local) | CLI validation, mutual-exclusion rules, `text`/`json` rendering (`schemaVersion: 1`, `ok`, `mode`, `targetVersion`, `installKind`, `results[]`), exit codes `0`/`2`/`130`/`255` |
+| `Update/RemoteUpdateOrchestrator.cs` | Planned (Phase 2) | Remote `-t` / `--all` orchestration, direct-pull + `mirror push` fallback, legacy agent script fallback, concurrency throttling, post-restart `generation` + `doctor` verification |
 
 ---
 
-## 5. Planned State Machine & Safety Contracts
+## 5. State Machine, JSON Output & Safety Contracts
 
-- **State File (`<DataDir>/mirror/update-state.json`)**: Atomically persists non-secret metadata (`schemaVersion`, `updateId`, versions, `installKind`, `stage`: `staged` -> `prechecked` -> `stopping` -> `swapping` -> `restarting` -> `completed` | `rolled_back` | `failed`, `rolledBack`, `errorCode`, `errorMessage`, `logFilePath`).
+- **State File (`<DataDir>/mirror/update-state.json`)**: Atomically persists non-secret metadata (`schemaVersion`, `updateId`, `fromHostVersion`, `fromVersion`, `toHostVersion`, `toVersion`, `installKind`, `stage`: `staged` -> `prechecked` -> `stopping` -> `swapping` -> `restarting` -> `completed` | `rolled_back` | `failed`, `rolledBack`, `errorCode`, `errorMessage`, `logFilePath`, `backupDirectory`, `startedAtUtc`, `updatedAtUtc`, `completedAtUtc`).
+- **JSON Output (`--output json`)**: Emits a single JSON document on `stdout` (`schemaVersion: 1`, `ok`, `mode`: `"check"` | `"local"`, `targetVersion`, `installKind`, full details, and `results[]`), routing warnings/diagnostics strictly to `stderr`. Failures return exit code `255` with `ok: false`, `errorCode`, `message`, and `results: []`.
 - **Foreground Protection**: Refuses to terminate an unmanaged `hostingMode=foreground` process without `--allow-foreground-stop` (`[mirror:foreground_agent_running]`, exit `255`).
-- **Archive Safety**: Rejects path traversal (`..`), rooted entries, drive-letter prefixes, and symlink escapes during extraction.
+- **Linked Development Plugin Protection**: Refuses to overwrite a locally `[linked]` plugin (`[mirror:linked_plugin_blocked]`).
+- **Archive Safety**: Rejects path traversal (`..`), rooted entries, drive-letter prefixes, path escapes, and symlink/hardlink entries during extraction.
 - **Explicit Trigger Only**: No background auto-update daemon; all updates are operator-initiated.
 
 ---
 
 ## 6. Related SpecFlow Records
 
-- Intent (`Draft`): [20261225-mirror-update.md](../intent/20261225-mirror-update.md)
-- Plan (`Draft`): [20261225-mirror-update.md](../plan/20261225-mirror-update.md)
-- Sub-Tasks (`Draft`):
-  - [T01: MirrorBundleUpdateManager](../task/20261225-mirror-update/T01-bundle-update-manager.md)
-  - [T02: MirrorSelfUpdater Core & Platform Helpers](../task/20261225-mirror-update/T02-self-updater-core.md)
-  - [T03: Remote Update Orchestrator & Legacy Fallback](../task/20261225-mirror-update/T03-remote-update-orchestrator.md)
-  - [T04: CLI Wiring, Bilingual Docs & Skill Sync](../task/20261225-mirror-update/T04-cli-wiring-and-docs.md)
+- Intent (`Accepted`): [20261225-mirror-update.md](../intent/20261225-mirror-update.md)
+- Plan (`Accepted`): [20261225-mirror-update.md](../plan/20261225-mirror-update.md)
+- Sub-Tasks:
+  - [T01: MirrorBundleUpdateManager](../task/20261225-mirror-update/T01-bundle-update-manager.md) (Phase 1)
+  - [T02: MirrorSelfUpdater Core & Platform Helpers](../task/20261225-mirror-update/T02-self-updater-core.md) (Phase 1)
+  - [T03: Remote Update Orchestrator & Legacy Fallback](../task/20261225-mirror-update/T03-remote-update-orchestrator.md) (Phase 2 planned)
+  - [T04: CLI Wiring, Bilingual Docs & Skill Sync](../task/20261225-mirror-update/T04-cli-wiring-and-docs.md) (Phase 1)

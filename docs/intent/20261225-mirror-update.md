@@ -1,10 +1,10 @@
 # Intent / 意图：mirror-update
 
-最后修改时间: 2026-12-25 14:16:00
+最后修改时间: 2026-12-26 18:28:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Background and goals / 背景与目标
 
@@ -58,20 +58,29 @@ Draft
 - **A06（CLI 契约、双语文档与 Skill 同步）**：`--output json` 仅在 `stdout` 输出单条结构化 JSON（含 `schemaVersion`、`mode`、`results[]`、`fromVersion`、`toVersion`、`generationBefore/After`），诊断日志仅走 `stderr`；错误退出码符合 `0`/`2`/`255` 契约；不硬编码私服地址；中英双语手册、`docs/guides/` 与 `agent-plugins/dotrack-mirror/` 同步对齐。
 - **A07（质量门禁）**：所有新增逻辑具备纯内存单元测试（遵循 `testing-policy`，零真实网络端口、零未标记子进程、0 警告），双目标 `net8.0;net10.0` 构建与全量测试通过，`python scripts/agent.py check` 零漂移。
 
+- **验收标准补充（r2 评审加固）**：
+  - **多插件仓 Release 解析**：`--version latest` 在 GitHub 源上必须按 `dotrack-plugin-mirror-v*` 前缀筛选非预发布 Release 中的最高 SemVer，不得依赖仓级 `/releases/latest`（避免同仓其他插件或中继发版导致误命中）；自定义 `--source <baseUrl>` 须支持 `<baseUrl>/dotrack-plugin-mirror-v<ver>/checksums.txt`、扁平 `<baseUrl>/checksums.txt` 与可选 `<baseUrl>/latest.json`。
+  - **隔离预检**：暂存新二进制预检必须在临时隔离的 `DOTRACK_HOME` 下执行 `--version` 与 `plugin list`，避免被宿主机已有用户插件或历史配置污染。
+  - **遮蔽与纯客户端主机处理**：识别安装形态时须核对实际加载插件路径与 `plugins.json`（拦截 `[linked]` 本地调试插件被误覆写，对存在更高/同版本 `[enabled]` 遮蔽给出明确告警）；纯客户端/无后台服务主机在 Windows 上仍须走进程外等待自身 PID 退出后替换，在 Unix 上可直接同步原子替换。
+  - **快捷方式与版本上报**：`MirrorShortcutManager.KnownSubcommands` 补充 `"update"`，macOS 版本目录切换时同步刷新指向旧版本路径的受管 `dm` 快捷方式；顺带修正 `MirrorUpCommand` 上报给中继的 `AgentVersion` 为真实插件版本。
+
 ## Workload and decomposition / 工作量与拆分
 
-- 本变更横跨下载源/校验、三平台操作系统服务脱钩替换、控制机远端编排与 CLI/文档集成 4 个职责清晰且文件边界正交的模块，适合拆分为 4 个有序子任务（`docs/task/20261225-mirror-update/`）：
-  - **T01（`bundle-update-manager`）**：下载源解析、GitHub Releases / `--source` / `--archive`、强制 `checksums.txt` 校验、解压与新二进制预检；
-  - **T02（`self-updater-core`）**：依赖 T01；安装形态探测、`relayUrl` 迁移、`MirrorSelfUpdater` 三平台脱钩执行器、`update-state.json` 与自动回滚；
-  - **T03（`remote-update-orchestrator`）**：依赖 T01、T02；远端 `-t` / `--all` 编排、直拉与 `mirror push` 回退、旧版远端兼容脚本、`generation` 递增探活验收与并发控制；
-  - **T04（`cli-wiring-and-docs`）**：依赖 T01、T02、T03；`MirrorUpdateCommand` CLI/DI 装配、`mirror:updateBaseUrl` 配置项、双语文档与 `dotrack-mirror` Skill 同步及全量验收。
+- 按两阶段渐进兑现（降低单次交付风险，确保本机原语稳固后再做远端批量编排）：
+  - **第一阶段（本机自升级闭环，当前推进）**：
+    - **T01（`bundle-update-manager`）**：下载源解析（GitHub Releases 前缀筛选 / 自定义 `--source` 契约 / 本地 `--archive`）、强制 `checksums.txt` SHA-256 校验、防 Slip 安全解压与隔离 `DOTRACK_HOME` 预检；
+    - **T02（`self-updater-core`）**：依赖 T01；安装形态与遮蔽探测、`relayUrl` 迁移保底、前台进程保护、`MirrorSelfUpdater` 三平台脱钩执行器（含无服务纯控制机路径）、`update-state.json` 与自动回滚、路线 B 插件层委托；
+    - **T04-Phase1（`cli-wiring-and-docs` 第一阶段）**：依赖 T01、T02；`MirrorUpdateCommand` 本机命令（`--check` / 本机自升级全部参数）与 DI/配置键 `mirror:updateBaseUrl` 装配、`dm` 快捷方式子命令同步、`AgentVersion` 修正、双语文档与 `dotrack-mirror` Skill 同步及全量验收；
+  - **第二阶段（远端单机与批量编排，后续推进）**：
+    - **T03（`remote-update-orchestrator`）**：远端 `-t` / `--all` 编排、直拉与 `mirror push` 回退、旧版远端兼容脚本、`generation` 递增探活验收、并发控制与策略受限诊断，以及对应 CLI/文档补齐。
 
 ## Questions and decisions / 未决问题与决定
 
-- **已确认决定 1（零硬编码私服地址）**：默认源为 GitHub Releases（`leoninew/dotrack-plugins`），私有 R2 或内网制品库必须通过 `--source`、`DOTRACK_MIRROR__UPDATEBASEURL` 或 `dotrack config set mirror:updateBaseUrl <url> --base` 显式配置。
-- **已确认决定 2（强制 `checksums.txt` 校验）**：在线下载路径不提供跳过校验的静默降级；离线 `--archive` 允许传 `--sha256 <hex>` 可选校验，并在替换前强制运行新二进制预检。
-- **待用户确认问题 Q1（路线 B 宿主自动升级边界）**：当本机为 `dotnet tool` 独立宿主（路线 B）且仅 `dotrack` 宿主落后时，`dotrack mirror update` 是仅升级插件并给出 `dotnet tool update -g Dotrack.Host` 提示（默认推荐，避免插件越权改全局工具），还是增加 `--include-host` 自动调用 `dotnet tool update`？
-- **待用户确认问题 Q2（macOS 历史版本目录保留策略）**：macOS 按版本目录安装升级后，是否默认保留上一个版本目录作为回滚兜底（如保留最近 2 个版本），仅在加 `--prune` 时清理更早旧目录？
+- **已确认决定 1（零硬编码私服地址）**：默认源为 GitHub Releases（`leoninew/dotrack-plugins`，按 `dotrack-plugin-mirror-v*` 前缀筛选），私有 R2 或内网制品库必须通过 `--source`、`DOTRACK_MIRROR__UPDATEBASEURL` 或 `dotrack config set mirror:updateBaseUrl <url> --base` 显式配置。
+- **已确认决定 2（强制 `checksums.txt` 校验）**：在线下载路径不提供跳过校验的静默降级；离线 `--archive` 允许传 `--sha256 <hex>` 可选校验，并在替换前强制运行隔离环境下的新二进制预检。
+- **已确认决定 3（Q1 — 路线 B 宿主升级边界）**：采用默认推荐方案——当本机为路线 B（`installed_plugin`）时，`dotrack mirror update` 仅升级插件层（调用 `dotrack plugin upgrade` 或本地 `.nupkg` 安装），若宿主版本落后于目标或 `minHostVersion`，仅输出明确的宿主升级指令提示（如 `dotnet tool update -g Dotrack.Host`），不越权自动修改全局工具。
+- **已确认决定 4（Q2 — macOS 历史版本目录保留策略）**：macOS `bundled_versioned_symlink` 升级后默认保留最近 2 个版本目录（当前 + 上一个回滚兜底），仅在用户显式传入 `--prune` 时清理更早旧版本目录。
+- **已确认决定 5（分阶段推进）**：第一阶段先完整兑现本机自升级闭环（T01 + T02 + 本机 CLI/配置/文档验收），第二阶段再推进 T03 远端 `-t`/`--all` 编排。
 
 ## Risks and review / 风险与审查记录
 
@@ -81,4 +90,6 @@ Draft
   3. 替换前完整备份旧目录，任意异常自动回滚旧文件并重新拉起原服务；
   4. 批量 `--all` 默认低并发（`2`）且支持 `--dry-run`，避免单次失误扩大故障面或打满中继带宽。
 - **安全边界**：下载 URL 仅允许 `https://`（本地/测试显式允许 `--allow-insecure-http` 时才放行 `http://`）；解压强制校验 Zip Slip / Tar Slip 路径穿越，拒绝越界路径与符号链接逃逸。
-- **授权来源**：用户于 `2026-12-25` 在 Conflua 频道 `0SJ8N5QFG024Q`（`messageSeq: 37`）授权按 `/conflua:flow` 沉淀原理指引、意图、计划与任务文档。
+- **授权来源**：
+  - `2026-12-25` Conflua 频道 `0SJ8N5QFG024Q`（`messageSeq: 37`）授权按 `/conflua:flow` 沉淀初稿；
+  - `2026-12-26` Conflua 频道 `0SN6XTRKC07TZ`（`messageSeq: 1–2`）授权由主责统筹拉起开发与验收成员推进第一阶段（本机自升级闭环）兑现，并将意图/计划置为 `Accepted`。

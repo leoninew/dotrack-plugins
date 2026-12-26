@@ -15,6 +15,7 @@ using Dotrack.Plugin.Mirror.Security;
 using Dotrack.Plugin.Mirror.Service;
 using Dotrack.Plugin.Mirror.Shortcuts;
 using Dotrack.Plugin.Mirror.Transfer;
+using Dotrack.Plugin.Mirror.Update;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -60,6 +61,23 @@ public sealed class MirrorPlugin : IDotrackPlugin
             new SystemServicePlatformProvider(sp.GetRequiredService<IEnvironmentVariableProvider>()));
         builder.Services.TryAddSingleton<AgentServiceManager>();
         builder.Services.TryAddSingleton<MirrorShortcutManager>();
+        builder.Services.TryAddSingleton<IUpdatePrecheckProcessRunner, SystemUpdatePrecheckProcessRunner>();
+        builder.Services.TryAddSingleton<IMirrorBundleUpdateManager>(static sp =>
+            new MirrorBundleUpdateManager(
+                sp.GetRequiredService<HttpClient>(),
+                sp.GetRequiredService<IUpdatePrecheckProcessRunner>()));
+        builder.Services.TryAddSingleton<MirrorInstallInspector>(static sp =>
+            new MirrorInstallInspector(sp.GetRequiredService<IServicePlatformProvider>()));
+        builder.Services.TryAddSingleton<UpdateStateStore>();
+        builder.Services.TryAddSingleton<IMirrorSelfUpdater>(static sp =>
+            new MirrorSelfUpdater(
+                sp.GetRequiredService<IMirrorBundleUpdateManager>(),
+                sp.GetRequiredService<MirrorInstallInspector>(),
+                sp.GetRequiredService<UpdateStateStore>(),
+                sp.GetRequiredService<IServiceProcessRunner>(),
+                sp.GetRequiredService<IServicePlatformProvider>(),
+                sp.GetRequiredService<IAgentControlPlane>(),
+                sp.GetRequiredService<MirrorShortcutManager>()));
         builder.Services.TryAddSingleton<MirrorAgentRunner>(static sp =>
             new MirrorAgentRunner(
                 sp.GetRequiredService<IMirrorWebSocketConnector>(),
@@ -100,6 +118,8 @@ public sealed class MirrorPlugin : IDotrackPlugin
         builder.AddCommand<MirrorShortcutInstallCommand>();
         builder.AddCommand<MirrorShortcutUninstallCommand>();
         builder.AddCommand<MirrorShortcutStatusCommand>();
+
+        builder.AddCommand<MirrorUpdateCommand>();
 
         builder.AddCommand<MirrorRelayCommand>();
         builder.AddCommand<MirrorRelayDownloadCommand>();

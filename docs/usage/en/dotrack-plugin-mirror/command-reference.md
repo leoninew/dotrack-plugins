@@ -36,6 +36,7 @@ Regardless of installation route, `dotrack` is always the primary entry point:
 | | `trust` | Manage agent trust store: `list`, `revoke <deviceId>` |
 | | `device` | Manage local Ed25519 identity: `init`, `show`, `rotate` |
 | | `shortcut` | Manage optional `dm` shim: `install`, `uninstall`, `status` |
+| | `update` | Local update check (`--check`) and decoupled self-update (bundles & plugins) |
 | Relay & Discovery | `relay` | Self-hosted relay helper: `download`, `path`, `start`, `status` |
 | | `auth` | Manage optional relay API Bearer token: `set`, `show`, `clear` |
 | | `targets` | Query currently online agents from the relay (authenticated) |
@@ -143,6 +144,7 @@ Regardless of installation route, `dotrack` is always the primary entry point:
 | `dotrack mirror trust` | `list [--include-revoked]`, `revoke <deviceId>` | Inspect or permanently revoke trusted controllers |
 | `dotrack mirror device` | `init`, `show`, `rotate [--label <name>]` | Manage local Ed25519 device identity |
 | `dotrack mirror shortcut` | `install [--dir <dir>]`, `uninstall`, `status` | Manage optional `dm` shortcut shim |
+| `dotrack mirror update` | `--check`, `--local`, `--version <ver\|latest>`, `--source <url\|github>`, `--archive <path> [--sha256 <hex>]`, `--no-restart`, `--allow-foreground-stop`, `--allow-insecure-http`, `--prune`, `--force` | Phase 1 local check & decoupled self-update (`--check` conflicts with mutating flags; `--sha256` requires `--archive`; `--archive` conflicts with `--source`); remote `-t`/`--all` planned for Phase 2 |
 | `dotrack mirror relay` | `download`, `path`, `start`, `status` | Self-hosted relay binary helper & health check |
 | `dotrack mirror auth` | `set relay-api-token`, `show`, `clear relay-api-token` | Manage optional relay API Bearer token via secret store |
 

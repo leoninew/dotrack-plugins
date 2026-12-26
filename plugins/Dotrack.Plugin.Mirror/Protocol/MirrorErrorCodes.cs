@@ -125,6 +125,42 @@ public static class MirrorErrorCodes
     /// <summary>Relay endpoint could not be reached or timed out.</summary>
     public const string RelayUnreachable = "relay_unreachable";
 
+    /// <summary>Configured update source URL or release layout is invalid or unresolvable.</summary>
+    public const string UpdateSourceInvalid = "update_source_invalid";
+
+    /// <summary>Requested update version string is invalid.</summary>
+    public const string UpdateVersionInvalid = "update_version_invalid";
+
+    /// <summary>Current or specified target platform RID is not supported for self-update bundles.</summary>
+    public const string UnsupportedPlatform = "unsupported_platform";
+
+    /// <summary>Downloading an update manifest or archive failed.</summary>
+    public const string DownloadFailed = "download_failed";
+
+    /// <summary>Expected asset entry was not found in the <c>checksums.txt</c> manifest.</summary>
+    public const string ChecksumNotFound = "checksum_not_found";
+
+    /// <summary>The downloaded <c>checksums.txt</c> manifest could not be parsed.</summary>
+    public const string InvalidChecksumManifest = "invalid_checksum_manifest";
+
+    /// <summary>Update archive format is unsupported, corrupted, or violates safe extraction rules.</summary>
+    public const string ArchiveInvalid = "archive_invalid";
+
+    /// <summary>Isolated precheck of the staged new host binary failed.</summary>
+    public const string UpdatePrecheckFailed = "update_precheck_failed";
+
+    /// <summary>Self-update refused to stop a foreground unmanaged agent process without explicit consent.</summary>
+    public const string ForegroundAgentRunning = "foreground_agent_running";
+
+    /// <summary>Self-update refused to overwrite a locally <c>[linked]</c> development plugin.</summary>
+    public const string LinkedPluginBlocked = "linked_plugin_blocked";
+
+    /// <summary>Automatic rollback after a failed self-update swap did not succeed.</summary>
+    public const string UpdateRollbackFailed = "update_rollback_failed";
+
+    /// <summary>Self-update operation failed.</summary>
+    public const string UpdateFailed = "update_failed";
+
     /// <summary>
     /// All standard runtime error codes specified in <c>protocol/mirror-v1/SPEC.md</c> Section 5.
     /// </summary>

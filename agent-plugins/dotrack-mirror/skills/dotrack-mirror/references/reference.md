@@ -41,6 +41,7 @@ Supported platform RIDs (`6` targets):
 - **Encryption & policy**: `e2ee_required`, `e2ee_handshake_failed`, `policy_denied` (see `policyReason` in agent `audit.jsonl`).
 - **Transfer & jobs**: `file_not_found`, `file_exists`, `is_directory`, `path_denied`, `file_too_large`, `insufficient_space`, `checksum_mismatch`, `transfer_aborted`, `transfer_timeout`, `job_not_found`.
 - **Infrastructure**: `relay_unreachable`, `agent_offline`, `service_install_failed`, `service_start_failed`, `secret_store_error`.
+- **Self-update**: `update_source_invalid`, `update_version_invalid`, `unsupported_platform`, `download_failed`, `checksum_not_found`, `invalid_checksum_manifest`, `archive_invalid`, `update_precheck_failed`, `foreground_agent_running`, `linked_plugin_blocked`, `update_rollback_failed`, `update_failed`.
 
 ## 3. Agent Policy JSON & Security Rules
 
@@ -79,7 +80,7 @@ Load via `dotrack mirror up --policy-file <path>` (CLI flags `--allow`/`--deny`/
 ### Non-Secret Precedence (Highest → Lowest)
 
 1. CLI options (`-r`, `-t`, `--workdir`, etc.)
-2. Environment variables (`DOTRACK_MIRROR__RELAYURL`, `DOTRACK_MIRROR__DEFAULTTARGET`, `DOTRACK_MIRROR__AGENTID`, `DOTRACK_MIRROR__ALLOWCLEARTEXTSECRETFALLBACK`)
+2. Environment variables (`DOTRACK_MIRROR__RELAYURL`, `DOTRACK_MIRROR__DEFAULTTARGET`, `DOTRACK_MIRROR__AGENTID`, `DOTRACK_MIRROR__ALLOWCLEARTEXTSECRETFALLBACK`, `DOTRACK_MIRROR__UPDATEBASEURL`)
 3. Paired host inventory (`<DataDir>/mirror/paired-targets.json`, per-host `relayUrl` and pinned public key)
 4. Plugin profile (`<DataDir>/mirror/profiles/<profile>.json`)
 5. Host `IConfiguration` (user `config.json` > archive `<AppDir>/defaults/config.json`)
@@ -99,7 +100,7 @@ Load via `dotrack mirror up --policy-file <path>` (CLI flags `--allow`/`--deny`/
 | Linux | `~/.local/share/dotrack` | `~/.config/dotrack` |
 | macOS | `~/Library/Application Support/dotrack/data` | `~/Library/Application Support/dotrack/config` |
 
-Key files under `<DataDir>/mirror/`: `device.json`, `profiles/<profile>.json`, `paired-targets.json`, `aliases.json`, `trusted-devices.json`, `join-codes.json` (`0600`), `runtime-state.json`, `control-commands.json`, `audit.jsonl` (`0600`), `logs/agent-<profile>.log`.
+Key files under `<DataDir>/mirror/`: `device.json`, `profiles/<profile>.json`, `paired-targets.json`, `aliases.json`, `trusted-devices.json`, `join-codes.json` (`0600`), `runtime-state.json`, `control-commands.json`, `update-state.json`, `audit.jsonl` (`0600`), `logs/agent-<profile>.log`, `logs/update-<updateId>.log`.
 
 ### Identifier Constraints
 

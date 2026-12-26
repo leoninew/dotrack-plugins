@@ -53,6 +53,9 @@ public sealed record MirrorSettings
     /// <summary>Whether cleartext <c>0600</c> fallback is permitted on headless Unix without a keyring.</summary>
     public bool AllowCleartextSecretFallback { get; init; }
 
+    /// <summary>Optional custom base URL overriding GitHub Releases for <c>dotrack mirror update</c>.</summary>
+    public string? UpdateBaseUrl { get; init; }
+
     /// <summary>
     /// Returns the canonical <c>DOTRACK_*</c> environment variable name for a Dotrack configuration key
     /// (for example, <c>mirror:relayUrl</c> -&gt; <c>DOTRACK_MIRROR__RELAYURL</c>).
@@ -161,6 +164,9 @@ public sealed record MirrorSettings
             ?? NormalizeOptional(profileSettings?.RelayVersion)
             ?? NormalizeOptional(configuration[MirrorConfigurationKeys.RelayVersion])
             ?? MirrorProtocolConstants.DefaultRelayVersion;
+        var updateBaseUrl = TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.UpdateBaseUrl)
+            ?? NormalizeOptional(profileSettings?.UpdateBaseUrl)
+            ?? NormalizeOptional(configuration[MirrorConfigurationKeys.UpdateBaseUrl]);
 
         var allowCleartext = ResolveBool(
             TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.AllowCleartextSecretFallback),
@@ -192,6 +198,7 @@ public sealed record MirrorSettings
             RelayBaseUrl = relayBaseUrl,
             RelayVersion = relayVersion,
             AllowCleartextSecretFallback = allowCleartext,
+            UpdateBaseUrl = updateBaseUrl,
         };
     }
 

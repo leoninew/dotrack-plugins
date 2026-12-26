@@ -1,3 +1,4 @@
+using System.Reflection;
 using Dotrack.Abstractions.Commands;
 using Dotrack.Abstractions.Output;
 using Dotrack.Abstractions.Security;
@@ -588,7 +589,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                 AgentFingerprint = identity.Fingerprint,
                 AgentPrivateKeySeed = agentSeed,
                 WorkDir = effectiveWorkDir,
-                AgentVersion = MirrorProtocolConstants.DefaultRelayVersion,
+                AgentVersion = ResolveCurrentPluginVersion(),
                 DataDirectory = context.Paths.DataDirectory,
                 Tags = effectiveTags,
                 Policy = mergedPolicy,
@@ -819,5 +820,23 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
 
         var normalized = MirrorSettings.NormalizeList(values);
         return normalized.Count == 0 ? null : normalized;
+    }
+
+    internal static string ResolveCurrentPluginVersion()
+    {
+        var assembly = typeof(MirrorPlugin).Assembly;
+        var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(informational))
+        {
+            var trimmed = informational.Trim();
+            var plusIndex = trimmed.IndexOf('+', StringComparison.Ordinal);
+            var core = plusIndex >= 0 ? trimmed[..plusIndex] : trimmed;
+            if (!string.IsNullOrWhiteSpace(core))
+            {
+                return core;
+            }
+        }
+
+        return assembly.GetName().Version?.ToString(3) ?? MirrorProtocolConstants.DefaultRelayVersion;
     }
 }

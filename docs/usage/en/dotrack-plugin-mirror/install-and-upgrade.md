@@ -169,24 +169,26 @@ Your device identity, paired host inventory, and settings live in your user data
 
 ### Upgrading
 
-- **Route 1 (Self-Contained Archive)**:
-  - **Overwrite directory (works across all versions, recommended)**:
-    1. Stop any running background service or foreground agent first (required on Windows to release file locks):
-       ```bash
-       dotrack mirror service stop
-       dotrack mirror disconnect --agent
-       ```
-    2. Extract the new archive over your fixed directory (if you moved directories, update `PATH` and re-run `dotrack mirror service install`).
-    3. Restart the service if you run in background mode: `dotrack mirror service start`.
-  - **Upgrade only the plugin layer (`0.2.5+` archives)**:
-    ```bash
-    dotrack plugin upgrade dotrack-plugin-mirror
-    # or offline: dotrack plugin install ./dotrack-plugin-mirror.<ver>.nupkg
-    ```
+Use the built-in local self-update command `dotrack mirror update` (auto-detects Route 1 portable bundles vs Route 2 installed plugins, enforces `checksums.txt` SHA-256 verification, runs an isolated `DOTRACK_HOME` precheck, and rolls back automatically on swap failure; see the [Self-Update Guide](../../../guides/mirror-update-guide.md)):
 
+```bash
+# Check only (no disk writes or restarts)
+dotrack mirror update --check [--source <baseUrl|github>] [--output json]
+
+# Local self-update (defaults to GitHub Releases; configure mirror:updateBaseUrl or --source for custom endpoints)
+dotrack mirror update [--version <semver|latest>] [--source <baseUrl|github>]
+
+# Offline bundle archive or .nupkg upgrade (optional --sha256 verification)
+dotrack mirror update --archive ./dotrack-plugin-mirror-<ver>-<rid>.zip [--sha256 <hex>]
+```
+
+- **Manual fallback (Route 1 archive)**:
+  - Stop any running service or foreground agent (`dotrack mirror service stop` / `dotrack mirror disconnect --agent`), extract the new archive over your fixed directory, then run `dotrack mirror service start`.
+  - Plugin-layer only: `dotrack plugin upgrade dotrack-plugin-mirror` (or offline `dotrack plugin install ./dotrack-plugin-mirror.<ver>.nupkg`).
 - **Route 2 (Host + Plugin)**:
-  - Upgrade plugin: `dotrack plugin upgrade dotrack-plugin-mirror` (or offline `dotrack plugin install ./dotrack-plugin-mirror.<ver>.nupkg`).
-  - Upgrade host: use your original host install method (`dotnet tool update -g Dotrack.Host`, re-run installer script, or replace standalone host archive).
+  - `dotrack mirror update` delegates the plugin-layer update (`dotrack plugin upgrade` or offline `.nupkg`) and prints the host upgrade hint (e.g. `dotnet tool update -g Dotrack.Host`) without modifying global tools automatically.
+- **Custom source configuration (no hardcoded private endpoints)**: `dotrack config set mirror:updateBaseUrl https://releases.example.com/dotrack/bundles --base` (or env `DOTRACK_MIRROR__UPDATEBASEURL`).
+- Remote `-t` / `--all` fleet orchestration is planned for Phase 2; in Phase 1 run `dotrack mirror update` locally on each host.
 
 ### Uninstalling
 

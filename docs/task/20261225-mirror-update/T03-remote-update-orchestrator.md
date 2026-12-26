@@ -1,17 +1,17 @@
 # Task / 子任务 T03：remote-update-orchestrator
 
-最后修改时间: 2026-12-25 14:16:00
+最后修改时间: 2026-12-26 18:28:00
 
 ## Review status / 审查状态
 
-Draft
+Draft（第二阶段，待第一阶段本机自升级闭环验收完成后推进）
 
 ## Scope and plan / 范围与方案
 
 - **总意图与总计划**：
-  - 总意图：`docs/intent/20261225-mirror-update.md`（`Draft`）
-  - 总计划：`docs/plan/20261225-mirror-update.md`（`Draft`，修订 `r1`）
-  - 对应频道任务：`T4`（父任务 `T1`）
+  - 总意图：`docs/intent/20261225-mirror-update.md`（`Accepted`）
+  - 总计划：`docs/plan/20261225-mirror-update.md`（`Accepted`，修订 `r2`）
+  - 对应阶段：第二阶段（远端单机与批量升级编排）
 - **交付目标与验收**：
   - 实现控制机远端单机（`-t <alias|agentId>`）与批量主机（`--all [--tag] [--dry-run] [--concurrency]`）升级编排器 `RemoteUpdateOrchestrator`，对应验收标准 **`A05`**。
 - **可写范围与前置依赖**：
@@ -20,8 +20,8 @@ Draft
     - `plugins/Dotrack.Plugin.Mirror/Update/RemoteUpdateOrchestrator.cs`（新建：目标筛选、远端元数据探测、分发路径选择、新旧远端命令调度、升级后 `generation` 递增轮询与 `doctor` 复核、并发度限流）
     - `plugins/Dotrack.Plugin.Mirror/Update/LegacyRemoteUpdateScriptBuilder.cs`（新建：面向尚无 `mirror update` 子命令的旧版远端 Agent，生成经验证的 Windows/macOS/Linux 外部脱钩自升级脚本，由控制机 `mirror push` 分发并触发）
   - 可写测试文件边界：
-    - `tests/Dotrack.Plugin.Mirror.Tests/RemoteUpdateOrchestratorTests.cs`（新建：基于内存桩模拟 `IClientControlPlane` / `MirrorExecRunner` / `MirrorFileTransferClient` 的单元测试）
-  - 共享约束：不得阻塞于单个离线主机导致整批失败（每台主机独立记录 `status: updated | skipped | failed | dry_run`）；中继分发并发度默认 `2`（范围 `1–8`），防止多台同时推 10 MiB 大包触发 `transfer_timeout`。
+    - `tests/Dotrack.Plugin.Mirror.Tests/RemoteUpdateOrchestratorTests.cs`（新建：基于内存桩模拟 `IClientControlPlane` / `MirrorExecRunner` / `MirrorFileTransferRunner` 的单元测试；注意在编排层使用静默缓冲 `ICommandContext` 适配器，避免内部探测/推送输出污染外层 `--output json` 标准输出）
+  - 共享约束：不得阻塞于单个离线主机导致整批失败（每台主机独立记录 `status: updated | skipped | failed | dry_run`）；中继分发并发度默认 `2`（范围 `1–8`），防止多台同时推 10 MiB 大包触发 `transfer_timeout`；对启用了 `--allow` / `--no-shell` / `allowedTransferRoots` 策略限制的远端主机返回清晰的 `policy_denied` / `path_denied` 可操作诊断。
 - **实施步骤与检查入口**：
   1. 实现目标解析与预检：
      - `-t <selector>` 解析单机，`--all` 结合可选 `--tag` 从 `IClientControlPlane.ListHosts` 读取清册并先并发 `ProbeHostsAsync` 筛选在线目标（离线主机在结果中明确标为 `skipped_offline` 或按策略报告，不阻塞在线主机）。
