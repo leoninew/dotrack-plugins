@@ -243,7 +243,9 @@ public sealed class MirrorSelfUpdaterTests : IDisposable
         Assert.Contains("Write-State 'stopping'", scriptText, StringComparison.Ordinal);
         Assert.Contains("Restoring service '$serviceName' after pre-swap failure", scriptText, StringComparison.Ordinal);
         Assert.Contains("$callerPid = 9999", scriptText, StringComparison.Ordinal);
-        Assert.Contains("if ($LASTEXITCODE -ne 0)", scriptText, StringComparison.Ordinal);
+        Assert.Contains("$runCode = $LASTEXITCODE", scriptText, StringComparison.Ordinal);
+        Assert.Contains("if ($runCode -ne 0)", scriptText, StringComparison.Ordinal);
+        Assert.DoesNotContain("$LASTEXITCODE:", scriptText, StringComparison.Ordinal);
         Assert.Contains("Failed to restart service '$serviceName'", scriptText, StringComparison.Ordinal);
         Assert.Contains("Restore-Backup", scriptText, StringComparison.Ordinal);
         Assert.Contains("schtasks /Delete /F /TN", scriptText, StringComparison.Ordinal);

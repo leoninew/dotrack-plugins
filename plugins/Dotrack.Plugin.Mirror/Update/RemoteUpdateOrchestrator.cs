@@ -944,7 +944,7 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
             return (null, FailedResult(target, updateHelpRes.ErrorCode!, FormatPolicyOrTransportError(updateHelpRes.ErrorCode, updateHelpRes.ErrorMessage, "dotrack mirror update --help")));
         }
 
-        var supportsMirrorUpdate = updateHelpRes.TransportOk && updateHelpRes.RemoteExitCode == 0;
+        var supportsMirrorUpdate = ParseSupportsMirrorUpdateHelp(updateHelpRes);
 
         // 5. Architecture probe (Windows powershell vs Unix uname -sm)
         var isWindowsHint = string.Equals(osFromService, "windows", StringComparison.OrdinalIgnoreCase);
@@ -1704,6 +1704,19 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
         }
 
         return exitCode.HasValue ? exitCode.Value == 0 : null;
+    }
+
+    internal static bool ParseSupportsMirrorUpdateHelp(RemoteExecOutcome outcome)
+    {
+        if (!outcome.TransportOk || outcome.RemoteExitCode != 0)
+        {
+            return false;
+        }
+
+        var stdout = outcome.Stdout ?? string.Empty;
+        return stdout.Contains("mirror update", StringComparison.OrdinalIgnoreCase) ||
+               (stdout.Contains("--local", StringComparison.OrdinalIgnoreCase) &&
+                stdout.Contains("--archive", StringComparison.OrdinalIgnoreCase));
     }
 
     internal static string? GetRemoteParentDirectory(string? path, string os)

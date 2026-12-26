@@ -395,6 +395,12 @@ public sealed class RemoteUpdateOrchestratorTests : IDisposable
         Assert.Equal(@"C:\Users\a\update.ps1", RemoteUpdateOrchestrator.CombineRemotePath(@"C:\Users\a\", "update.ps1", "windows"));
         Assert.Equal("/tmp/stage/update.sh", RemoteUpdateOrchestrator.CombineRemotePath("/tmp/stage/", "update.sh", "linux"));
 
+        // System.CommandLine parent-help fallback on older versions (< 0.2.8) exits 0 with 'dotrack mirror [command]'
+        Assert.False(RemoteUpdateOrchestrator.ParseSupportsMirrorUpdateHelp(
+            new RemoteExecOutcome(true, 0, "Usage:\r\n  dotrack mirror [command] [options]\r\nCommands:\r\n  up\r\n", string.Empty, null, null)));
+        Assert.True(RemoteUpdateOrchestrator.ParseSupportsMirrorUpdateHelp(
+            new RemoteExecOutcome(true, 0, "Usage:\r\n  dotrack mirror update [options]\r\n  --local\r\n  --archive\r\n", string.Empty, null, null)));
+
         var (ctx, trustStore) = SetupControllerWithHosts(("win-1", "winbox", "https://relay.example.invalid", []));
         var transport = new FakeRemoteTransport
         {
