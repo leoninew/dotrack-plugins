@@ -463,12 +463,22 @@ jobs:
             EXTRA_ARGS+=("--prerelease")
           fi
 
+          NOTES_ARGS=("--generate-notes")
+          RELEASE_DOC="docs/releases/${TAG_NAME}.md"
+          if [[ -f "${RELEASE_DOC}" ]]; then
+            echo "==> Using release notes file '${RELEASE_DOC}'."
+            NOTES_ARGS=("--notes-file" "${RELEASE_DOC}")
+          fi
+
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
             echo "==> GitHub Release ${TAG_NAME} already exists; uploading release assets with --clobber..."
             gh release upload "${TAG_NAME}" "${ASSETS[@]}" --clobber
+            if [[ -f "${RELEASE_DOC}" ]]; then
+              gh release edit "${TAG_NAME}" --notes-file "${RELEASE_DOC}"
+            fi
           else
             gh release create "${TAG_NAME}" "${ASSETS[@]}" \
               --title "dotrack-plugin-mirror v${RELEASE_VERSION}" \
-              --generate-notes \
+              "${NOTES_ARGS[@]}" \
               ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
           fi

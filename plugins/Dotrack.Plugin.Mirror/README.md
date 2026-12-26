@@ -2,6 +2,9 @@ English | [简体中文](README.zh-CN.md)
 
 # dotrack-plugin-mirror
 
+[![CI](https://github.com/leoninew/dotrack-plugins/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/leoninew/dotrack-plugins/actions/workflows/ci.yml)
+[![Release Mirror Plugin](https://github.com/leoninew/dotrack-plugins/actions/workflows/release-mirror-plugin.yml/badge.svg)](https://github.com/leoninew/dotrack-plugins/actions/workflows/release-mirror-plugin.yml)
+
 Cross-network CLI command mirroring plugin for [Dotrack](https://github.com/leoninew/dotrack) (`HostApiVersion 0.2`, dual-target `net8.0` / `net10.0`).
 
 Execute CLI tools and stream files/directories across NAT and firewalls via your own lightweight Go relay (`dotrack-plugin-mirror-relay`) with unified Ed25519 device identity, self-contained one-time `dmj1_...` join tokens, instant revocation, command allowlist policies, end-to-end encryption (`--e2ee`, enabled by default after `join`), 1-to-N multi-host inventory (`hosts`/`use`), user-level background services (`service`), cross-platform `dm` shortcuts (`shortcut`), and detached background jobs.
@@ -60,7 +63,7 @@ dotrack m shortcut install   # installs dm / dm.cmd -> dm uname -a | dm @prod ho
 ## Command Groups (`dotrack mirror` / `dotrack m`)
 
 - **Core**: `up` (`-r|--relay`, `-b|--background`, `--no-join-code`, `--list-codes`, `--clear-codes`, `--events-json`) / `join` / `hosts` (`ls`, `rename`, `remove`/`rm`) / `use` / `exec` (`x`) / `cp` / `push` / `pull` / `ping`
-- **Control Plane & Operations**: `status` / `disconnect` / `service <install|uninstall|start|stop|status|logs>` / `shortcut <install|uninstall|status>`
+- **Control Plane & Operations**: `status` / `disconnect` / `update` (`--check`, `--local`, `-t|--target`, `--all`, `--source`, `--archive`) / `service <install|uninstall|start|stop|status|logs>` / `shortcut <install|uninstall|status>`
 - **Security & Administration**: `trust <list|revoke>` / `device <init|show|rotate>` / `auth <set|show|clear>` (`relay-api-token`) / `alias <set|list|show|remove|export-shims>` / `run` / `jobs <list|status|logs|cancel>` / `targets` / `capabilities` (`caps`) / `relay <download|path|start|status>`
 
 ## Source & Documentation

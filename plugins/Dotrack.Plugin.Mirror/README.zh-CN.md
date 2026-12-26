@@ -2,6 +2,9 @@
 
 # dotrack-plugin-mirror
 
+[![CI](https://github.com/leoninew/dotrack-plugins/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/leoninew/dotrack-plugins/actions/workflows/ci.yml)
+[![Mirror 制品构建与发布](https://github.com/leoninew/dotrack-plugins/actions/workflows/release-mirror-plugin.yml/badge.svg)](https://github.com/leoninew/dotrack-plugins/actions/workflows/release-mirror-plugin.yml)
+
 面向 [Dotrack](https://github.com/leoninew/dotrack)（`HostApiVersion 0.2`，双目标 `net8.0` / `net10.0`）的跨网段命令行镜像插件。
 
 配合自建轻量 Go 中继（`dotrack-plugin-mirror-relay`），在不暴露公网 IP 与入站端口的前提下实现跨 NAT / 防火墙远程命令执行与文件/目录流式传输；内置统一 Ed25519 设备身份、自包含一次性 `dmj1_...` 配对口令、即时撤销、命令白名单策略、防 MITM 端到端加密（`--e2ee`，`join` 后默认开启）、一控多多机管理（`hosts`/`use`）、用户级后台服务（`service`）、跨平台 `dm` 快捷垫片（`shortcut`）及后台异步作业（`--detach` / `jobs`）。
@@ -60,7 +63,7 @@ dotrack m shortcut install   # 安装 dm / dm.cmd -> dm uname -a | dm @prod host
 ## 命令分组（`dotrack mirror` / `dotrack m`）
 
 - **核心**：`up`（`-r|--relay`、`-b|--background`、`--no-join-code`、`--list-codes`、`--clear-codes`、`--events-json`）/ `join` / `hosts`（`ls`、`rename`、`remove`/`rm`）/ `use` / `exec`（`x`）/ `cp` / `push` / `pull` / `ping`
-- **控制面与运维**：`status` / `disconnect` / `service <install|uninstall|start|stop|status|logs>` / `shortcut <install|uninstall|status>`
+- **控制面与运维**：`status` / `disconnect` / `update`（`--check`、`--local`、`-t|--target`、`--all`、`--source`、`--archive`）/ `service <install|uninstall|start|stop|status|logs>` / `shortcut <install|uninstall|status>`
 - **安全与管理**：`trust <list|revoke>` / `device <init|show|rotate>` / `auth <set|show|clear>`（`relay-api-token`）/ `alias <set|list|show|remove|export-shims>` / `run` / `jobs <list|status|logs|cancel>` / `targets` / `capabilities`（`caps`）/ `relay <download|path|start|status>`
 
 ## 源码与文档

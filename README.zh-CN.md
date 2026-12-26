@@ -2,6 +2,9 @@
 
 # Dotrack Plugins
 
+[![CI](https://github.com/leoninew/dotrack-plugins/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/leoninew/dotrack-plugins/actions/workflows/ci.yml)
+[![Mirror 制品构建与发布](https://github.com/leoninew/dotrack-plugins/actions/workflows/release-mirror-plugin.yml/badge.svg)](https://github.com/leoninew/dotrack-plugins/actions/workflows/release-mirror-plugin.yml)
+
 [Dotrack](https://github.com/leoninew/dotrack)（`v0.0.4` / `HostApiVersion 0.2`，支持 `net8.0` 与 `net10.0`）官方多插件仓库，支持在同一仓库平级扩展与逐插件独立发版。
 
 ## 插件列表
@@ -71,6 +74,7 @@ dm @prod whoami
 | 执行与作业 | `mirror exec`（别名 `x`，支持 `--shell` / `--detach` / `--raw`）、`mirror jobs <list\|status\|logs\|cancel>` |
 | 文件传输 | `mirror push` / `pull` / `cp [-R] [-z] [--overwrite] [--exclude]` |
 | 服务与安全 | `mirror service <install\|start\|stop\|status\|logs\|uninstall>`、`mirror status`、`mirror disconnect`、`mirror trust <list\|revoke>`、`mirror device <init\|show\|rotate>` |
+| 自升级与批量升级 | `mirror update [--check] [--local\|-t <host>\|--all] [--version <ver>] [--source <url>] [--archive <path>]` |
 
 ## 能力边界
 
@@ -95,6 +99,8 @@ bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle
 ## 更多文档与社区
 
 - [使用手册（`docs/usage/`）](docs/usage/README.zh-CN.md) — [Dotrack Mirror 日常使用手册](docs/usage/zh-CN/dotrack-plugin-mirror/README.md)
+- [发布说明（`dotrack-plugin-mirror v0.2.8`）](docs/releases/dotrack-plugin-mirror-v0.2.8.zh-CN.md)
+- [自升级与远端批量升级指南](docs/guides/mirror-update-guide.zh-CN.md)
 - [自建 Go 中继部署指南](relays/dotrack-plugin-mirror-relay/README.zh-CN.md)
 - [完整使用、多机管理、安全策略与中继运维指南](docs/guides/mirror-usage.zh-CN.md)
 - [Mirror 插件包说明](plugins/Dotrack.Plugin.Mirror/README.zh-CN.md)

@@ -2,6 +2,9 @@ English | [简体中文](README.zh-CN.md)
 
 # Dotrack Plugins
 
+[![CI](https://github.com/leoninew/dotrack-plugins/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/leoninew/dotrack-plugins/actions/workflows/ci.yml)
+[![Release Mirror Plugin](https://github.com/leoninew/dotrack-plugins/actions/workflows/release-mirror-plugin.yml/badge.svg)](https://github.com/leoninew/dotrack-plugins/actions/workflows/release-mirror-plugin.yml)
+
 Official multi-plugin repository for [Dotrack](https://github.com/leoninew/dotrack) (`v0.0.4` / `HostApiVersion 0.2`, dual-target `net8.0` and `net10.0`), structured for side-by-side expansion and independent per-plugin versioning and releases.
 
 ## Plugins
@@ -73,6 +76,7 @@ dm @prod whoami
 | Execution & Jobs | `mirror exec` (alias `x`, supports `--shell` / `--detach` / `--raw`), `mirror jobs <list\|status\|logs\|cancel>` |
 | File Transfer | `mirror push` / `pull` / `cp [-R] [-z] [--overwrite] [--exclude]` |
 | Service & Security | `mirror service <install\|start\|stop\|status\|logs\|uninstall>`, `mirror status`, `mirror disconnect`, `mirror trust <list\|revoke>`, `mirror device <init\|show\|rotate>` |
+| Self-Update & Fleet | `mirror update [--check] [--local\|-t <host>\|--all] [--version <ver>] [--source <url>] [--archive <path>]` |
 
 ## Boundaries & Constraints
 
@@ -97,6 +101,8 @@ bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle
 ## Documentation & Community
 
 - [User Manuals (`docs/usage/`)](docs/usage/README.md) — task-oriented guides for [Dotrack Mirror](docs/usage/en/dotrack-plugin-mirror/README.md)
+- [Release Notes (`dotrack-plugin-mirror v0.2.8`)](docs/releases/dotrack-plugin-mirror-v0.2.8.md)
+- [Self-Update Guide](docs/guides/mirror-update-guide.md)
 - [Self-Hosting the Go Relay](relays/dotrack-plugin-mirror-relay/README.md)
 - [Full Usage, Policy & Relay Operations Guide](docs/guides/mirror-usage.md)
 - [Mirror Plugin Package README](plugins/Dotrack.Plugin.Mirror/README.md)
