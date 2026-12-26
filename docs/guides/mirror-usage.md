@@ -29,13 +29,13 @@ bash scripts/build-bundle.sh --rid win-x64,linux-x64 --output ./artifacts/bundle
 
 # Verify SHA-256, extract, and run directly (no `plugin install` needed; --overwrite replaces existing files)
 sha256sum -c ./artifacts/bundle-dist/checksums.txt
-tar --overwrite -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-0.2.7-linux-x64.tar.gz
-./dotrack-plugin-mirror-0.2.7-linux-x64/dotrack plugin list
+tar --overwrite -xzf ./artifacts/bundle-dist/dotrack-plugin-mirror-0.2.8-linux-x64.tar.gz
+./dotrack-plugin-mirror-0.2.8-linux-x64/dotrack plugin list
 # Bundled plugins appear as [bundled] ("installKind": "bundled" in JSON)
 
 # Advanced: installing a newer plugin from NuGet or local .nupkg overrides the bundled copy; uninstalling falls back to bundled
-./dotrack-plugin-mirror-0.2.7-linux-x64/dotrack plugin install dotrack-plugin-mirror
-./dotrack-plugin-mirror-0.2.7-linux-x64/dotrack plugin uninstall dotrack-plugin-mirror
+./dotrack-plugin-mirror-0.2.8-linux-x64/dotrack plugin install dotrack-plugin-mirror
+./dotrack-plugin-mirror-0.2.8-linux-x64/dotrack plugin uninstall dotrack-plugin-mirror
 # Note: when only the bundled copy exists, plugin uninstall/enable/disable/unlink protects the read-only directory (exit 1)
 ```
 

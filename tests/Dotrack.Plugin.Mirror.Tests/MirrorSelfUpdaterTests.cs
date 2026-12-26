@@ -470,24 +470,24 @@ public sealed class MirrorSelfUpdaterTests : IDisposable
         var updater = CreateUpdater(platform, routeBDir, bundleMgr, runner, controlPlane);
 
         // 1. Online Route B delegates to `plugin upgrade` with explicit --version and provides host upgrade hint
-        var online = await updater.UpdateAsync(new MirrorSelfUpdateRequest { Version = "0.2.8" }, DataDir, ConfigDir, "default");
+        var online = await updater.UpdateAsync(new MirrorSelfUpdateRequest { Version = "9.9.8" }, DataDir, ConfigDir, "default");
         Assert.Equal("delegated", online.Status);
         Assert.True(online.Changed);
         Assert.True(online.RestartTriggered);
         Assert.NotNull(online.HostUpgradeHint);
         Assert.Contains("dotnet tool update", online.HostUpgradeHint, StringComparison.Ordinal);
-        Assert.Contains(runner.Commands, c => c.Args is ["plugin", "upgrade", "dotrack-plugin-mirror", "--version", "0.2.8"]);
+        Assert.Contains(runner.Commands, c => c.Args is ["plugin", "upgrade", "dotrack-plugin-mirror", "--version", "9.9.8"]);
         Assert.Contains(runner.Commands, c => c.FileName == "systemctl" && c.Args is ["--user", "restart", _]);
 
         // 2. Offline .nupkg delegates to `plugin install` and cleans temp staging without deleting original nupkg
         runner.Commands.Clear();
-        var nupkgPath = Path.Combine(_tempRoot, "dotrack-plugin-mirror.0.2.9.nupkg");
+        var nupkgPath = Path.Combine(_tempRoot, "dotrack-plugin-mirror.9.9.9.nupkg");
         File.WriteAllText(nupkgPath, "fake-nupkg");
         var nupkgStageDir = Path.Combine(_tempRoot, "nupkg-stage");
         Directory.CreateDirectory(nupkgStageDir);
         bundleMgr.StagedResult = new MirrorStagedBundleResult(
-            "0.2.9", "linux-x64", MirrorUpdateSourceKind.LocalArchive, MirrorUpdateArchiveKind.Nupkg,
-            nupkgPath, "dotrack-plugin-mirror.0.2.9.nupkg", "sha", true, null, null, nupkgStageDir, null, null, null, null, false, []);
+            "9.9.9", "linux-x64", MirrorUpdateSourceKind.LocalArchive, MirrorUpdateArchiveKind.Nupkg,
+            nupkgPath, "dotrack-plugin-mirror.9.9.9.nupkg", "sha", true, null, null, nupkgStageDir, null, null, null, null, false, []);
         var offline = await updater.UpdateAsync(new MirrorSelfUpdateRequest { ArchivePath = nupkgPath }, DataDir, ConfigDir, "default");
         Assert.Equal("delegated", offline.Status);
         Assert.Contains(runner.Commands, c => c.Args is ["plugin", "install", _] && c.Args[2] == nupkgPath);
@@ -495,7 +495,7 @@ public sealed class MirrorSelfUpdaterTests : IDisposable
         Assert.True(File.Exists(nupkgPath));
 
         // 3. Offline .zip rejected on Route B
-        var zipPath = Path.Combine(_tempRoot, "dotrack-plugin-mirror-0.2.9-linux-x64.zip");
+        var zipPath = Path.Combine(_tempRoot, "dotrack-plugin-mirror-9.9.9-linux-x64.zip");
         var zipEx = await Assert.ThrowsAsync<MirrorUpdateException>(() =>
             updater.UpdateAsync(new MirrorSelfUpdateRequest { ArchivePath = zipPath }, DataDir, ConfigDir, "default"));
         Assert.Equal(MirrorErrorCodes.ArchiveInvalid, zipEx.ErrorCode);

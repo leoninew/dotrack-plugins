@@ -8,7 +8,7 @@
 
 | 插件包 | 当前版本 | 命令 | 说明 |
 | --- | --- | --- | --- |
-| [`dotrack-plugin-mirror`](plugins/Dotrack.Plugin.Mirror/README.zh-CN.md) | `0.2.7` | `dotrack mirror` / `dotrack m` | 跨网段命令行镜像与大文件/目录流式传输（无需公网 IP 与入站端口，默认 E2EE） |
+| [`dotrack-plugin-mirror`](plugins/Dotrack.Plugin.Mirror/README.zh-CN.md) | `0.2.8` | `dotrack mirror` / `dotrack m` | 跨网段命令行镜像与大文件/目录流式传输（无需公网 IP 与入站端口，默认 E2EE） |
 
 配套轻量 Go 中继服务位于 [`relays/dotrack-plugin-mirror-relay/`](relays/dotrack-plugin-mirror-relay/README.zh-CN.md)（仅依赖 `github.com/coder/websocket`），跨语言二进制帧协议规范位于 [`protocol/mirror-v1/SPEC.zh-CN.md`](protocol/mirror-v1/SPEC.zh-CN.md)。
 

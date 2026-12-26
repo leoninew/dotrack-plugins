@@ -8,7 +8,7 @@ Official multi-plugin repository for [Dotrack](https://github.com/leoninew/dotra
 
 | Package | Version | Commands | Description |
 | --- | --- | --- | --- |
-| [`dotrack-plugin-mirror`](plugins/Dotrack.Plugin.Mirror/README.md) | `0.2.7` | `dotrack mirror` / `dotrack m` | Cross-network CLI command mirroring and streaming file/directory transfer (no public IP or inbound ports required; E2EE enabled by default) |
+| [`dotrack-plugin-mirror`](plugins/Dotrack.Plugin.Mirror/README.md) | `0.2.8` | `dotrack mirror` / `dotrack m` | Cross-network CLI command mirroring and streaming file/directory transfer (no public IP or inbound ports required; E2EE enabled by default) |
 
 The companion lightweight Go relay lives in [`relays/dotrack-plugin-mirror-relay/`](relays/dotrack-plugin-mirror-relay/README.md) (only external dependency: `github.com/coder/websocket`), and the cross-language binary frame wire protocol is specified in [`protocol/mirror-v1/SPEC.md`](protocol/mirror-v1/SPEC.md).
 

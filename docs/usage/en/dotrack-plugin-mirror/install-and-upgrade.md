@@ -41,7 +41,7 @@ Download the latest release for your platform from [GitHub Releases (`dotrack-pl
 | Linux x64 (`uname -m` = `x86_64`) | `linux-x64` | `dotrack-plugin-mirror-<ver>-linux-x64.tar.gz` |
 | Linux ARM64 (`uname -m` = `aarch64`) | `linux-arm64` | `dotrack-plugin-mirror-<ver>-linux-arm64.tar.gz` |
 
-Download and extract example (replace `<ver>` with the release version, e.g. `0.2.7`):
+Download and extract example (replace `<ver>` with the release version, e.g. `0.2.8`):
 
 ```bash
 # Windows (replace win-x64 with win-arm64 for ARM64)
