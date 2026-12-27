@@ -46,101 +46,6 @@ public sealed class RemoteUpdateOrchestratorTests : IDisposable
     }
 
     [Fact]
-    public void LegacyRemoteUpdateScriptBuilder_GeneratesSafeScriptsAndFourTierLauncher()
-    {
-        var winReq = new LegacyRemoteUpdateScriptRequest
-        {
-            UpdateId = "u1",
-            Os = "windows",
-            Rid = "win-x64",
-            TargetVersion = "0.2.8",
-            RemoteArchivePath = ".dotrack-mirror-update-u1/dotrack-plugin-mirror-0.2.8-win-x64.zip",
-            ExpectedSha256 = "abcdef0123456789",
-            RemoteStageDir = ".dotrack-mirror-update-u1",
-            HostingMode = "service",
-            ServiceName = "DotrackMirrorAgent-default",
-            ServiceDefinitionPath = @"C:\Users\u\AppData\Local\dotrack\data\mirror\service\run-agent-default.cmd",
-            MigrateRelayUrl = "https://relay.example.invalid",
-        };
-        var ps = LegacyRemoteUpdateScriptBuilder.BuildWindowsUpdaterScript(
-            winReq,
-            "DotrackMirrorLegacyUpdate-u1",
-            ".dotrack-mirror-update-u1/update-u1.ps1",
-            ".dotrack-mirror-update-u1/task-update-u1.xml");
-        Assert.Contains("DOTRACK_HOME = $precheckHome", ps, StringComparison.Ordinal);
-        Assert.Contains("$LASTEXITCODE -ne 0", ps, StringComparison.Ordinal);
-        Assert.Contains("$serviceStopped = $true", ps, StringComparison.Ordinal);
-        Assert.Contains("Restore-Backup", ps, StringComparison.Ordinal);
-        Assert.Contains("schtasks /Delete /F /TN", ps, StringComparison.Ordinal);
-        Assert.Contains("mirror:relayUrl", ps, StringComparison.Ordinal);
-        Assert.Contains("$serviceDefPath", ps, StringComparison.Ordinal);
-        Assert.Contains("run-agent-default.cmd", ps, StringComparison.Ordinal);
-
-        var xml = LegacyRemoteUpdateScriptBuilder.BuildWindowsTaskXml(
-            "u1",
-            @"C:\Users\alice\.dotrack-mirror-update-u1\update-u1.ps1",
-            @"C:\Users\alice\.dotrack-mirror-update-u1");
-        Assert.Contains("encoding=\"UTF-16\"", xml, StringComparison.Ordinal);
-        Assert.Contains("conhost.exe", xml, StringComparison.Ordinal);
-        Assert.Contains("--headless", xml, StringComparison.Ordinal);
-        Assert.Contains("<ExecutionTimeLimit>PT10M</ExecutionTimeLimit>", xml, StringComparison.Ordinal);
-        Assert.Contains("<WorkingDirectory>C:\\Users\\alice\\.dotrack-mirror-update-u1</WorkingDirectory>", xml, StringComparison.Ordinal);
-        var xmlPwsh = LegacyRemoteUpdateScriptBuilder.BuildWindowsTaskXml(
-            "u1",
-            @"C:\Users\alice\.dotrack-mirror-update-u1\update-u1.ps1",
-            @"C:\Users\alice\.dotrack-mirror-update-u1",
-            "pwsh.exe");
-        Assert.Contains("--headless pwsh.exe -NoProfile", xmlPwsh, StringComparison.Ordinal);
-        Assert.Contains("$PSNativeCommandUseErrorActionPreference = $false", ps, StringComparison.Ordinal);
-        Assert.Contains("defaults\\config.json", ps, StringComparison.Ordinal);
-        Assert.Contains("$completed = $true", ps, StringComparison.Ordinal);
-
-        var macReq = winReq with { Os = "macos", Rid = "osx-arm64", InstallKind = "bundled_versioned_symlink", ServiceDefinitionPath = "/Users/u/Library/LaunchAgents/io.dotrack.mirror.agent.default.plist", Prune = true };
-        var macSh = LegacyRemoteUpdateScriptBuilder.BuildPosixUpdateScript(macReq);
-        Assert.DoesNotContain('\r', macSh);
-        Assert.Contains("com.apple.quarantine", macSh, StringComparison.Ordinal);
-        Assert.Contains("plutil -lint", macSh, StringComparison.Ordinal);
-        Assert.Contains("launchctl bootout", macSh, StringComparison.Ordinal);
-        Assert.Contains("launchctl kickstart -k", macSh, StringComparison.Ordinal);
-        Assert.Contains("launchctl load -w", macSh, StringComparison.Ordinal);
-        Assert.Contains("PRUNE=1", macSh, StringComparison.Ordinal);
-        Assert.Contains("defaults/config.json", macSh, StringComparison.Ordinal);
-        Assert.Contains("os.path.realpath", macSh, StringComparison.Ordinal);
-        Assert.Contains("readlink -f", macSh, StringComparison.Ordinal);
-        Assert.Contains("Cwd=abs_path", macSh, StringComparison.Ordinal);
-        Assert.Contains("\"$NEW_DIR\" != \"$OLD_APP_DIR\"", macSh, StringComparison.Ordinal);
-
-        var linuxReq = winReq with { Os = "linux", Rid = "linux-x64", InstallKind = "bundled_versioned_symlink", ServiceName = "dotrack-mirror-agent-default.service" };
-        var linuxSh = LegacyRemoteUpdateScriptBuilder.BuildPosixUpdateScript(linuxReq);
-        Assert.DoesNotContain('\r', linuxSh);
-        Assert.DoesNotContain("trap rollback ERR", linuxSh, StringComparison.Ordinal);
-        Assert.Contains("do_swap()", linuxSh, StringComparison.Ordinal);
-        Assert.Contains("os.path.realpath", linuxSh, StringComparison.Ordinal);
-        Assert.Contains("\"$NEW_DIR\" != \"$OLD_APP_DIR\"", linuxSh, StringComparison.Ordinal);
-        Assert.Contains("systemctl --user daemon-reload", linuxSh, StringComparison.Ordinal);
-        Assert.Contains("systemctl --user restart", linuxSh, StringComparison.Ordinal);
-
-        var winRestartPs = LegacyRemoteUpdateScriptBuilder.BuildWindowsDetachedRestartScript(
-            "u1", "DotrackMirrorLegacyRestart-u1", @"C:\tmp\restart-u1.ps1", @"C:\tmp\task-restart-u1.xml",
-            "DotrackMirrorAgent-default", @"C:\tmp", serviceDefinitionPath: @"C:\Users\u\run-agent-default.cmd");
-        Assert.Contains("$LASTEXITCODE -ne 0", winRestartPs, StringComparison.Ordinal);
-        Assert.Contains("run-agent-default.cmd", winRestartPs, StringComparison.Ordinal);
-
-        var posixRestartSh = LegacyRemoteUpdateScriptBuilder.BuildPosixDetachedRestartScript(
-            "u1", "linux", "service", "dotrack-mirror-agent-default.service", null, "default", ".dotrack-mirror-update-u1");
-        Assert.DoesNotContain('\r', posixRestartSh);
-        Assert.Contains("systemctl --user restart", posixRestartSh, StringComparison.Ordinal);
-
-        var launcher = LegacyRemoteUpdateScriptBuilder.BuildPosixDetachedLaunchArgv(".dotrack-mirror-update-u1/update-u1.sh");
-        Assert.Equal("/bin/sh", launcher[0]);
-        Assert.Equal("-c", launcher[1]);
-        Assert.Contains("setsid", launcher[2], StringComparison.Ordinal);
-        Assert.Contains("python3", launcher[2], StringComparison.Ordinal);
-        Assert.Contains("perl", launcher[2], StringComparison.Ordinal);
-        Assert.Contains("nohup", launcher[2], StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task RemoteUpdateTransport_BuffersOutputSilentlyAndRetriesOnE2eeRequired()
     {
         var ctx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
@@ -319,88 +224,12 @@ public sealed class RemoteUpdateOrchestratorTests : IDisposable
     }
 
     [Fact]
-    public async Task Orchestrator_LegacyHost_PushesArchiveAndScript_AndVerifiesReconnect()
+    public async Task Orchestrator_UnsupportedMirrorUpdateHost_WarnsOnCheck_AndFailsFastOnDryRunAndUpdate()
     {
-        var (ctx, trustStore) = SetupControllerWithHosts(("win-1", "winbox", "https://relay.example.invalid", []));
-        var bundleMgr = new FakeBundleManager();
-        var capturedXml = string.Empty;
-        var capturedPs = string.Empty;
-        var transport = new FakeRemoteTransport
-        {
-            OnPush = (_, localPath, relRemotePath) =>
-            {
-                if (relRemotePath.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-                {
-                    capturedXml = File.ReadAllText(localPath, Encoding.Unicode);
-                }
-                else if (relRemotePath.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase))
-                {
-                    capturedPs = File.ReadAllText(localPath, Encoding.UTF8);
-                }
-
-                var canonical = @"C:\Users\winbox\" + relRemotePath.Replace('/', '\\');
-                return new RemoteFilePushOutcome(true, 1024, "sha256hex", null, null, canonical);
-            },
-        };
-        var pingCount = 0;
-        transport.OnPing = (_, _) =>
-        {
-            pingCount++;
-            return new RemotePingOutcome(true, true, pingCount == 1 ? 1 : 2, null, null);
-        };
-        transport.OnExec = (_, argv) =>
-        {
-            if (argv is ["dotrack", "mirror", "update", "--help"])
-            {
-                return new RemoteExecOutcome(true, 2, string.Empty, "Unknown command 'update'", null, null);
-            }
-
-            if (argv is ["dotrack", "mirror", "service", "status", "--output", "json"])
-            {
-                return new RemoteExecOutcome(true, 0, """{"platform":"windows","hostingMode":"service","agentAlive":true,"installed":true,"serviceRunning":true,"serviceName":"DotrackMirrorAgent-default"}""", string.Empty, null, null);
-            }
-
-            if (argv is ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture"])
-            {
-                return new RemoteExecOutcome(true, 0, "X64\n", string.Empty, null, null);
-            }
-
-            if (argv is ["schtasks", ..])
-            {
-                return new RemoteExecOutcome(true, 0, "SUCCESS", string.Empty, null, null);
-            }
-
-            return HandleStandardModernHost(argv, "0.2.6", "0.2.8", pingCount > 1, directPullOk: false);
-        };
-
-        var orchestrator = CreateOrchestrator(transport, bundleMgr, new FakeClientControlPlane(trustStore, ctx.Paths.DataDirectory), trustStore);
-        var batch = await orchestrator.ExecuteAsync(new RemoteUpdateRequest { TargetSelector = "winbox", Version = "0.2.8" }, ctx);
-
-        Assert.True(batch.Ok);
-        var item = Assert.Single(batch.Results);
-        Assert.Equal("updated", item.Status);
-        Assert.Equal("legacy_push", item.DistributionMode);
-        Assert.False(item.SupportsMirrorUpdate);
-        Assert.True(bundleMgr.LastStageRequest!.SkipPrecheck);
-        Assert.Equal("win-x64", bundleMgr.LastStageRequest.RidOverride);
-        // Pushed archive + .ps1 + .xml, using canonical absolute Windows paths in XML/PS1/schtasks
-        Assert.Equal(3, transport.PushedFiles.Count);
-        Assert.Contains(@"C:\Users\winbox\.dotrack-mirror-update-", capturedXml, StringComparison.Ordinal);
-        Assert.Contains("<WorkingDirectory>C:\\Users\\winbox\\.dotrack-mirror-update-", capturedXml, StringComparison.Ordinal);
-        Assert.Contains(@"C:\Users\winbox\.dotrack-mirror-update-", capturedPs, StringComparison.Ordinal);
-        Assert.Contains(transport.ExecCalls, c => c.Argv is ["schtasks", "/Create", "/F", "/TN", _, "/XML", var xmlPath] && xmlPath.StartsWith(@"C:\Users\winbox\", StringComparison.Ordinal));
-        Assert.Contains(transport.ExecCalls, c => c.Argv is ["schtasks", "/Run", "/TN", _]);
-    }
-
-    [Fact]
-    public async Task Orchestrator_LegacyHost_NoRestart_DefersStageCleanup_AndCrossOsPathHelpersWork()
-    {
-        // Cross-OS remote path helper coverage
+        // Cross-OS remote parent helper + mirror update --help detection coverage
         Assert.Equal(@"C:\Tools\dotrack", RemoteUpdateOrchestrator.GetRemoteParentDirectory(@"C:\Tools\dotrack\dotrack.exe", "windows"));
         Assert.Equal(@"C:\", RemoteUpdateOrchestrator.GetRemoteParentDirectory(@"C:\dotrack.exe", "windows"));
         Assert.Equal("/opt/dotrack", RemoteUpdateOrchestrator.GetRemoteParentDirectory("/opt/dotrack/dotrack", "linux"));
-        Assert.Equal(@"C:\Users\a\update.ps1", RemoteUpdateOrchestrator.CombineRemotePath(@"C:\Users\a\", "update.ps1", "windows"));
-        Assert.Equal("/tmp/stage/update.sh", RemoteUpdateOrchestrator.CombineRemotePath("/tmp/stage/", "update.sh", "linux"));
 
         // System.CommandLine parent-help fallback on older versions (< 0.2.8) exits 0 with 'dotrack mirror [command]'
         Assert.False(RemoteUpdateOrchestrator.ParseSupportsMirrorUpdateHelp(
@@ -409,15 +238,15 @@ public sealed class RemoteUpdateOrchestratorTests : IDisposable
             new RemoteExecOutcome(true, 0, "Usage:\r\n  dotrack mirror update [options]\r\n  --local\r\n  --archive\r\n", string.Empty, null, null)));
 
         var (ctx, trustStore) = SetupControllerWithHosts(("win-1", "winbox", "https://relay.example.invalid", []));
+        var bundleMgr = new FakeBundleManager();
         var transport = new FakeRemoteTransport
         {
             OnPing = (_, _) => new RemotePingOutcome(true, true, 1, null, null),
-            OnPush = (_, _, rel) => new RemoteFilePushOutcome(true, 1024, "sha", null, null, @"C:\Users\winbox\" + rel.Replace('/', '\\')),
             OnExec = (_, argv) =>
             {
                 if (argv is ["dotrack", "mirror", "update", "--help"])
                 {
-                    return new RemoteExecOutcome(true, 2, string.Empty, "Unknown command", null, null);
+                    return new RemoteExecOutcome(true, 2, string.Empty, "Unknown command 'update'", null, null);
                 }
 
                 if (argv is ["dotrack", "mirror", "service", "status", "--output", "json"])
@@ -430,150 +259,45 @@ public sealed class RemoteUpdateOrchestratorTests : IDisposable
                     return new RemoteExecOutcome(true, 0, "X64\n", string.Empty, null, null);
                 }
 
-                if (argv is ["schtasks", ..])
-                {
-                    return new RemoteExecOutcome(true, 0, "SUCCESS", string.Empty, null, null);
-                }
-
                 return HandleStandardModernHost(argv, "0.2.6", "0.2.8", false, directPullOk: false);
             },
         };
 
-        var orchestrator = CreateOrchestrator(transport, new FakeBundleManager(), new FakeClientControlPlane(trustStore, ctx.Paths.DataDirectory), trustStore);
-        var batch = await orchestrator.ExecuteAsync(
-            new RemoteUpdateRequest { TargetSelector = "winbox", Version = "0.2.8", NoRestart = true },
+        var orchestrator = CreateOrchestrator(transport, bundleMgr, new FakeClientControlPlane(trustStore, ctx.Paths.DataDirectory), trustStore);
+
+        // 1. --check succeeds with warning instructing manual upgrade to 0.2.8+
+        var checkBatch = await orchestrator.ExecuteAsync(
+            new RemoteUpdateRequest { TargetSelector = "winbox", Check = true, Version = "0.2.8" },
             ctx);
+        Assert.True(checkBatch.Ok);
+        var checkItem = Assert.Single(checkBatch.Results);
+        Assert.Equal("update_available", checkItem.Status);
+        Assert.False(checkItem.SupportsMirrorUpdate);
+        Assert.Contains(checkItem.Warnings, w => w.Contains("0.2.8+", StringComparison.Ordinal));
+        Assert.Empty(transport.PushedFiles);
 
-        Assert.True(batch.Ok);
-        var item = Assert.Single(batch.Results);
-        Assert.Equal("scheduled", item.Status);
-        // MUST NOT prematurely delete the remote stage dir while the detached legacy task is running!
-        Assert.DoesNotContain(transport.ExecCalls, c => c.Argv.Any(a => a.Contains("Remove-Item", StringComparison.Ordinal)));
-    }
-
-    [Fact]
-    public async Task Orchestrator_LegacyInstalledPlugin_DelegatesOnlineAndNupkg_RejectsBundleArchive()
-    {
-        var (ctx, trustStore) = SetupControllerWithHosts(("lin-rb", "rb-host", "https://relay.example.invalid", []));
-
-        // 1. Online legacy Route B -> executes 'dotrack plugin upgrade' (NO bundle download!), schedules detached restart, verifies reconnect, returns HostUpgradeHint
-        var bundleMgr1 = new FakeBundleManager();
-        var pingCount = 0;
-        var transport1 = new FakeRemoteTransport
-        {
-            OnPing = (_, _) =>
-            {
-                pingCount++;
-                return new RemotePingOutcome(true, true, pingCount == 1 ? 4 : 5, null, null);
-            },
-            OnPush = (_, _, rel) => new RemoteFilePushOutcome(true, 256, "sha", null, null, "/home/user/" + rel),
-            OnExec = (_, argv) =>
-            {
-                if (argv is ["dotrack", "mirror", "update", "--help"])
-                {
-                    return new RemoteExecOutcome(true, 2, string.Empty, "Unknown command 'update'", null, null);
-                }
-
-                if (argv is ["dotrack", "plugin", "list", "--output", "json"])
-                {
-                    var ver = pingCount > 1 ? "0.2.8" : "0.2.6";
-                    return new RemoteExecOutcome(true, 0, $$"""{"plugins":[{"id":"dotrack-plugin-mirror","version":"{{ver}}","installKind":"installed","enabled":true}]}""", string.Empty, null, null);
-                }
-
-                if (argv is ["dotrack", "plugin", "upgrade", "dotrack-plugin-mirror", "--version", "0.2.8"])
-                {
-                    return new RemoteExecOutcome(true, 0, "Upgraded dotrack-plugin-mirror to 0.2.8", string.Empty, null, null);
-                }
-
-                return HandleStandardModernHost(argv, "0.2.6", "0.2.8", pingCount > 1, directPullOk: false);
-            },
-        };
-
-        var orch1 = CreateOrchestrator(transport1, bundleMgr1, new FakeClientControlPlane(trustStore, ctx.Paths.DataDirectory), trustStore);
-        var onlineBatch = await orch1.ExecuteAsync(new RemoteUpdateRequest { TargetSelector = "rb-host", Version = "0.2.8" }, ctx);
-
-        Assert.True(onlineBatch.Ok);
-        var onlineItem = Assert.Single(onlineBatch.Results);
-        Assert.Equal("updated", onlineItem.Status);
-        Assert.Equal("installed_plugin", onlineItem.InstallKind);
-        Assert.Equal("direct_pull", onlineItem.DistributionMode);
-        Assert.Equal(5, onlineItem.GenerationAfter);
-        Assert.Contains("dotnet tool update -g Dotrack.Host", onlineItem.HostUpgradeHint, StringComparison.Ordinal);
-        // MUST NOT download a portable bundle archive for Route B!
-        Assert.Null(bundleMgr1.LastStageRequest);
-        Assert.Contains(transport1.ExecCalls, c => c.Argv is ["dotrack", "plugin", "upgrade", "dotrack-plugin-mirror", "--version", "0.2.8"]);
-        // Detached POSIX restart script was pushed and launched
-        Assert.Contains(transport1.PushedFiles, p => p.RemotePath.Contains("restart-", StringComparison.Ordinal));
-        Assert.Contains(transport1.ExecCalls, c => c.Argv is ["/bin/sh", "-c", var s] && s.Contains("restart-", StringComparison.Ordinal));
-
-        // 2. Offline .nupkg on legacy Route B -> pushes .nupkg and runs 'dotrack plugin install <canonical-path>'
-        var nupkgPath = Path.Combine(_tempRoot, "dotrack-plugin-mirror.0.2.8.nupkg");
-        File.WriteAllText(nupkgPath, "nupkg-bytes");
-        var transport2 = new FakeRemoteTransport
-        {
-            OnPing = (_, _) => new RemotePingOutcome(true, true, 1, null, null),
-            OnPush = (_, _, rel) => new RemoteFilePushOutcome(true, 512, "sha", null, null, "/home/user/" + rel),
-            OnExec = (_, argv) =>
-            {
-                if (argv is ["dotrack", "mirror", "update", "--help"])
-                {
-                    return new RemoteExecOutcome(true, 2, string.Empty, "Unknown command 'update'", null, null);
-                }
-
-                if (argv is ["dotrack", "plugin", "list", "--output", "json"])
-                {
-                    return new RemoteExecOutcome(true, 0, """{"plugins":[{"id":"dotrack-plugin-mirror","version":"0.2.6","installKind":"installed","enabled":true}]}""", string.Empty, null, null);
-                }
-
-                if (argv is ["dotrack", "plugin", "install", var p] && p.EndsWith("dotrack-plugin-mirror.0.2.8.nupkg", StringComparison.Ordinal))
-                {
-                    return new RemoteExecOutcome(true, 0, "Installed", string.Empty, null, null);
-                }
-
-                return HandleStandardModernHost(argv, "0.2.6", "0.2.8", false, directPullOk: false);
-            },
-        };
-
-        var orch2 = CreateOrchestrator(transport2, new FakeBundleManager(), new FakeClientControlPlane(trustStore, ctx.Paths.DataDirectory), trustStore);
-        var nupkgBatch = await orch2.ExecuteAsync(
-            new RemoteUpdateRequest { TargetSelector = "rb-host", ArchivePath = nupkgPath, NoRestart = true },
+        // 2. --dry-run fails fast with update_failed
+        var dryBatch = await orchestrator.ExecuteAsync(
+            new RemoteUpdateRequest { TargetSelector = "winbox", DryRun = true, Version = "0.2.8" },
             ctx);
+        Assert.False(dryBatch.Ok);
+        var dryItem = Assert.Single(dryBatch.Results);
+        Assert.Equal("failed", dryItem.Status);
+        Assert.Equal(MirrorErrorCodes.UpdateFailed, dryItem.ErrorCode);
+        Assert.Contains("does not support 'dotrack mirror update'", dryItem.ErrorMessage, StringComparison.Ordinal);
+        Assert.Contains("0.2.8+", dryItem.ErrorMessage, StringComparison.Ordinal);
 
-        Assert.True(nupkgBatch.Ok);
-        var nupkgItem = Assert.Single(nupkgBatch.Results);
-        Assert.Equal("delegated", nupkgItem.Status);
-        Assert.Equal("legacy_push", nupkgItem.DistributionMode);
-        Assert.Contains("dotnet tool update -g Dotrack.Host", nupkgItem.HostUpgradeHint, StringComparison.Ordinal);
-        Assert.Contains(transport2.ExecCalls, c => c.Argv is ["dotrack", "plugin", "install", var p] && p.StartsWith("/home/user/.dotrack-mirror-update-", StringComparison.Ordinal));
-
-        // 3. Offline bundle .tar.gz on legacy Route B -> immediately rejected with archive_invalid without pushing
-        var bundleTarGz = Path.Combine(_tempRoot, "dotrack-plugin-mirror-0.2.8-linux-x64.tar.gz");
-        File.WriteAllText(bundleTarGz, "tar-bytes");
-        var transport3 = new FakeRemoteTransport
-        {
-            OnPing = (_, _) => new RemotePingOutcome(true, true, 1, null, null),
-            OnExec = (_, argv) =>
-            {
-                if (argv is ["dotrack", "mirror", "update", "--help"])
-                {
-                    return new RemoteExecOutcome(true, 2, string.Empty, "Unknown command 'update'", null, null);
-                }
-
-                if (argv is ["dotrack", "plugin", "list", "--output", "json"])
-                {
-                    return new RemoteExecOutcome(true, 0, """{"plugins":[{"id":"dotrack-plugin-mirror","version":"0.2.6","installKind":"installed","enabled":true}]}""", string.Empty, null, null);
-                }
-
-                return HandleStandardModernHost(argv, "0.2.6", "0.2.8", false, directPullOk: false);
-            },
-        };
-
-        var orch3 = CreateOrchestrator(transport3, new FakeBundleManager(), new FakeClientControlPlane(trustStore, ctx.Paths.DataDirectory), trustStore);
-        var rejectBatch = await orch3.ExecuteAsync(new RemoteUpdateRequest { TargetSelector = "rb-host", ArchivePath = bundleTarGz }, ctx);
-
-        Assert.False(rejectBatch.Ok);
-        Assert.Equal(MirrorErrorCodes.ArchiveInvalid, Assert.Single(rejectBatch.Results).ErrorCode);
-        Assert.Empty(transport3.PushedFiles);
+        // 3. Real update fails fast with update_failed without staging or pushing any files
+        var updateBatch = await orchestrator.ExecuteAsync(
+            new RemoteUpdateRequest { TargetSelector = "winbox", Version = "0.2.8" },
+            ctx);
+        Assert.False(updateBatch.Ok);
+        var updateItem = Assert.Single(updateBatch.Results);
+        Assert.Equal("failed", updateItem.Status);
+        Assert.Equal(MirrorErrorCodes.UpdateFailed, updateItem.ErrorCode);
+        Assert.Contains("0.2.8+", updateItem.ErrorMessage, StringComparison.Ordinal);
+        Assert.Null(bundleMgr.LastStageRequest);
+        Assert.Empty(transport.PushedFiles);
     }
 
     [Fact]

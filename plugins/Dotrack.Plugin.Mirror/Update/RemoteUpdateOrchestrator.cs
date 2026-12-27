@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Dotrack.Abstractions.Commands;
@@ -14,7 +13,7 @@ namespace Dotrack.Plugin.Mirror.Update;
 /// <summary>
 /// Orchestrates remote single-host (<c>-t</c>) and fleet (<c>--all</c>) updates over the existing
 /// <c>mirror</c> control plane with direct-pull preference, controller <c>mirror push</c> fallback,
-/// legacy agent compatibility, bounded concurrency, and post-restart <c>generation</c> verification.
+/// bounded concurrency, and post-restart <c>generation</c> verification.
 /// </summary>
 public interface IRemoteUpdateOrchestrator
 {
@@ -274,6 +273,22 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
                 probe);
         }
 
+        if (!probe.SupportsMirrorUpdate)
+        {
+            if (!request.Check)
+            {
+                return FailedResult(
+                    target,
+                    MirrorErrorCodes.UpdateFailed,
+                    $"Remote host '{display}' ({probe.PluginVersion ?? "unknown"}) does not support 'dotrack mirror update'. Upgrade it manually to dotrack-plugin-mirror 0.2.8+ first.",
+                    probe,
+                    warnings);
+            }
+
+            warnings.Add(
+                $"Remote host '{display}' ({probe.PluginVersion ?? "unknown"}) does not support 'dotrack mirror update'. Upgrade it manually to dotrack-plugin-mirror 0.2.8+ before running remote updates.");
+        }
+
         // 3. Determine target version (explicit / archive / latest cached per RID)
         string targetVersion;
         try
@@ -339,13 +354,7 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
         }
 
         var isOfflineArchive = !string.IsNullOrWhiteSpace(request.ArchivePath);
-        var isLegacyInstalledPlugin = !probe.SupportsMirrorUpdate &&
-                                      string.Equals(probe.InstallKind, "installed_plugin", StringComparison.OrdinalIgnoreCase);
-        var plannedDistribution = isLegacyInstalledPlugin
-            ? (isOfflineArchive ? "legacy_push" : "direct_pull")
-            : isOfflineArchive
-                ? (probe.SupportsMirrorUpdate ? "controller_push" : "legacy_push")
-                : (probe.SupportsMirrorUpdate ? "direct_pull" : "legacy_push");
+        var plannedDistribution = isOfflineArchive ? "controller_push" : "direct_pull";
 
         // 6. Dry-run mode (zero writes)
         if (request.DryRun)
@@ -386,7 +395,6 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
         var updateId = $"{_utcNow():yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..8]}";
         var remoteStageDir = $".dotrack-mirror-update-{updateId}";
         var remoteDirCreated = false;
-        var deferRemoteStageCleanup = false;
         var distributionUsed = plannedDistribution;
         var restartExpected = !request.NoRestart &&
                               (string.Equals(probe.HostingMode, "service", StringComparison.OrdinalIgnoreCase) ||
@@ -401,135 +409,8 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
         {
             var dispatched = false;
 
-            // Path 0: Legacy Route B (installed_plugin without 'mirror update') — delegate ONLY plugin layer, never overwrite standalone host!
-            if (isLegacyInstalledPlugin)
-            {
-                var localTempRoot = Path.Combine(context.Paths.DataDirectory, "mirror", "update", "controller-staging", updateId);
-                try
-                {
-                    IReadOnlyList<string> delegateArgv;
-                    if (isOfflineArchive)
-                    {
-                        var fullArchive = Path.GetFullPath(request.ArchivePath!);
-                        if (!File.Exists(fullArchive))
-                        {
-                            return FailedResult(target, MirrorErrorCodes.FileNotFound, $"Local archive '{fullArchive}' not found.", probe, warnings);
-                        }
-
-                        var archiveKind = MirrorBundleUpdateManager.DetectArchiveKind(fullArchive);
-                        var assetName = Path.GetFileName(fullArchive);
-                        if (archiveKind != MirrorUpdateArchiveKind.Nupkg)
-                        {
-                            return FailedResult(
-                                target,
-                                MirrorErrorCodes.ArchiveInvalid,
-                                $"Remote host '{display}' uses an installed plugin layout ('installed_plugin'); offline bundle archive '{assetName}' is not supported. Supply a '.nupkg' package or omit --archive to upgrade online.",
-                                probe,
-                                warnings);
-                        }
-
-                        if (!string.IsNullOrWhiteSpace(request.ExpectedSha256))
-                        {
-                            var sha256 = await RelayChecksumParser.ComputeFileSha256HexAsync(fullArchive, cancellationToken).ConfigureAwait(false);
-                            var expected = request.ExpectedSha256.Trim().ToLowerInvariant();
-                            if (!RelayChecksumParser.FixedTimeEqualsHex(expected, sha256))
-                            {
-                                return FailedResult(
-                                    target,
-                                    MirrorErrorCodes.ChecksumMismatch,
-                                    $"Local archive SHA-256 mismatch for '{assetName}'.",
-                                    probe,
-                                    warnings);
-                            }
-                        }
-
-                        var remoteNupkgPath = $"{remoteStageDir}/{assetName}";
-                        var pushResult = await _transport
-                            .PushFileAsync(target, context, fullArchive, remoteNupkgPath, overwrite: true, cancellationToken)
-                            .ConfigureAwait(false);
-
-                        if (!pushResult.TransportOk)
-                        {
-                            return FailedResult(
-                                target,
-                                pushResult.ErrorCode ?? MirrorErrorCodes.TransferAborted,
-                                FormatPolicyOrTransportError(pushResult.ErrorCode, pushResult.ErrorMessage, $"push '{assetName}' to '{remoteNupkgPath}'"),
-                                probe,
-                                warnings);
-                        }
-
-                        remoteDirCreated = true;
-                        var effectiveNupkgPath = !string.IsNullOrWhiteSpace(pushResult.RemotePath)
-                            ? pushResult.RemotePath!
-                            : remoteNupkgPath;
-                        delegateArgv = ["dotrack", "plugin", "install", effectiveNupkgPath];
-                        distributionUsed = "legacy_push";
-                    }
-                    else
-                    {
-                        delegateArgv = ["dotrack", "plugin", "upgrade", MirrorUpdateConstants.PluginPackageId, "--version", targetVersion];
-                        distributionUsed = "direct_pull";
-                    }
-
-                    var delegateRes = await _transport
-                        .ExecAsync(target, context, delegateArgv, timeoutSeconds: 180, cancellationToken: cancellationToken)
-                        .ConfigureAwait(false);
-
-                    if (!delegateRes.TransportOk || delegateRes.RemoteExitCode != 0)
-                    {
-                        var detail = !delegateRes.TransportOk
-                            ? FormatPolicyOrTransportError(delegateRes.ErrorCode, delegateRes.ErrorMessage, string.Join(' ', delegateArgv))
-                            : (string.IsNullOrWhiteSpace(delegateRes.Stderr)
-                                ? $"Remote '{string.Join(' ', delegateArgv)}' exited with code {delegateRes.RemoteExitCode}."
-                                : delegateRes.Stderr.Trim());
-                        return FailedResult(
-                            target,
-                            delegateRes.ErrorCode ?? MirrorErrorCodes.UpdateFailed,
-                            detail,
-                            probe,
-                            warnings);
-                    }
-
-                    status = "delegated";
-                    hostUpgradeHint = "To upgrade the standalone Dotrack host itself, run 'dotnet tool update -g Dotrack.Host' or install the latest release binary manually.";
-                    triggerMessage = $"Delegated legacy installed-plugin update via '{string.Join(' ', delegateArgv)}'.";
-
-                    if (restartExpected && !request.NoRestart)
-                    {
-                        remoteDirCreated = true;
-                        var restartRes = await TriggerLegacyDetachedRestartAsync(
-                            target,
-                            context,
-                            probe,
-                            updateId,
-                            remoteStageDir,
-                            localTempRoot,
-                            cancellationToken).ConfigureAwait(false);
-
-                        if (!restartRes.Ok)
-                        {
-                            return FailedResult(
-                                target,
-                                restartRes.ErrorCode ?? MirrorErrorCodes.UpdateFailed,
-                                restartRes.ErrorMessage ?? "Failed to schedule detached agent restart after plugin upgrade.",
-                                probe,
-                                warnings);
-                        }
-                    }
-
-                    dispatched = true;
-                }
-                finally
-                {
-                    if (Directory.Exists(localTempRoot))
-                    {
-                        TryDeleteDirectory(localTempRoot);
-                    }
-                }
-            }
-
-            // Path 1: Direct pull on modern remote agents when no local --archive is specified
-            if (!dispatched && !isOfflineArchive && probe.SupportsMirrorUpdate)
+            // Path 1: Direct pull on remote agents when no local --archive is specified
+            if (!isOfflineArchive)
             {
                 var directArgs = BuildRemoteMirrorUpdateArgv(request, targetVersion, remoteArchivePath: null, sha256: null);
                 var directOutcome = await _transport
@@ -581,7 +462,7 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
                 }
             }
 
-            // Path 2: Controller staging + relative-path push (offline --archive, direct-pull fallback, or legacy agent)
+            // Path 2: Controller staging + relative-path push (offline --archive or direct-pull fallback)
             if (!dispatched)
             {
                 var localTempRoot = Path.Combine(context.Paths.DataDirectory, "mirror", "update", "controller-staging", updateId);
@@ -673,80 +554,39 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
                     var effectiveRemoteArchivePath = !string.IsNullOrWhiteSpace(pushResult.RemotePath)
                         ? pushResult.RemotePath!
                         : remoteArchivePath;
-                    var effectiveRemoteStageDir = !string.IsNullOrWhiteSpace(pushResult.RemotePath)
-                        ? (GetRemoteParentDirectory(pushResult.RemotePath, probe.Os) ?? remoteStageDir)
-                        : remoteStageDir;
 
-                    if (probe.SupportsMirrorUpdate)
+                    distributionUsed = "controller_push";
+                    var execArgs = BuildRemoteMirrorUpdateArgv(request, targetVersion, effectiveRemoteArchivePath, sha256);
+                    var execOutcome = await _transport
+                        .ExecAsync(target, context, execArgs, timeoutSeconds: 180, cancellationToken: cancellationToken)
+                        .ConfigureAwait(false);
+
+                    if (!execOutcome.TransportOk)
                     {
-                        distributionUsed = "controller_push";
-                        var execArgs = BuildRemoteMirrorUpdateArgv(request, targetVersion, effectiveRemoteArchivePath, sha256);
-                        var execOutcome = await _transport
-                            .ExecAsync(target, context, execArgs, timeoutSeconds: 180, cancellationToken: cancellationToken)
-                            .ConfigureAwait(false);
-
-                        if (!execOutcome.TransportOk)
-                        {
-                            return FailedResult(
-                                target,
-                                execOutcome.ErrorCode ?? MirrorErrorCodes.UpdateFailed,
-                                FormatPolicyOrTransportError(execOutcome.ErrorCode, execOutcome.ErrorMessage, "remote mirror update"),
-                                probe,
-                                warnings);
-                        }
-
-                        var parsed = ParseRemoteUpdateCommandResult(execOutcome.Stdout, execOutcome.Stderr);
-                        if (!parsed.Ok)
-                        {
-                            return FailedResult(
-                                target,
-                                parsed.ErrorCode ?? MirrorErrorCodes.UpdateFailed,
-                                parsed.Message ?? $"Remote mirror update failed (exit {execOutcome.RemoteExitCode}).",
-                                probe,
-                                warnings);
-                        }
-
-                        status = parsed.Status ?? "scheduled";
-                        hostUpgradeHint = parsed.HostUpgradeHint;
-                        triggerMessage = parsed.Message;
-                        remoteUpdateId = parsed.UpdateId;
-                        restartExpected = parsed.RestartTriggered && !request.NoRestart;
-                    }
-                    else
-                    {
-                        distributionUsed = "legacy_push";
-                        var legacyResult = await TriggerLegacyRemoteUpdateAsync(
+                        return FailedResult(
                             target,
-                            context,
+                            execOutcome.ErrorCode ?? MirrorErrorCodes.UpdateFailed,
+                            FormatPolicyOrTransportError(execOutcome.ErrorCode, execOutcome.ErrorMessage, "remote mirror update"),
                             probe,
-                            updateId,
-                            targetVersion,
-                            remoteStageDir,
-                            effectiveRemoteStageDir,
-                            effectiveRemoteArchivePath,
-                            sha256,
-                            request,
-                            localTempRoot,
-                            cancellationToken).ConfigureAwait(false);
-
-                        if (!legacyResult.Ok)
-                        {
-                            return FailedResult(
-                                target,
-                                legacyResult.ErrorCode ?? MirrorErrorCodes.UpdateFailed,
-                                legacyResult.ErrorMessage ?? "Legacy remote update trigger failed.",
-                                probe,
-                                warnings);
-                        }
-
-                        status = "scheduled";
-                        triggerMessage = legacyResult.Message;
-                        if (!restartExpected || request.NoRestart)
-                        {
-                            // Detached legacy script executes asynchronously after return and self-cleans upon completion.
-                            deferRemoteStageCleanup = true;
-                        }
+                            warnings);
                     }
+
+                    var parsed = ParseRemoteUpdateCommandResult(execOutcome.Stdout, execOutcome.Stderr);
+                    if (!parsed.Ok)
+                    {
+                        return FailedResult(
+                            target,
+                            parsed.ErrorCode ?? MirrorErrorCodes.UpdateFailed,
+                            parsed.Message ?? $"Remote mirror update failed (exit {execOutcome.RemoteExitCode}).",
+                            probe,
+                            warnings);
+                    }
+
+                    status = parsed.Status ?? "scheduled";
+                    hostUpgradeHint = parsed.HostUpgradeHint;
+                    triggerMessage = parsed.Message;
+                    remoteUpdateId = parsed.UpdateId;
+                    restartExpected = parsed.RestartTriggered && !request.NoRestart;
                 }
                 finally
                 {
@@ -921,7 +761,7 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
         }
         finally
         {
-            if (remoteDirCreated && !deferRemoteStageCleanup)
+            if (remoteDirCreated)
             {
                 await TryCleanupRemoteStageDirAsync(target, context, probe.Os, remoteStageDir, warnings, cancellationToken)
                     .ConfigureAwait(false);
@@ -996,12 +836,11 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
         var isWindowsHint = string.Equals(osFromService, "windows", StringComparison.OrdinalIgnoreCase);
         string detectedOs;
         string? detectedArch;
-        string? windowsPowerShellExe = null;
 
         if (isWindowsHint)
         {
             detectedOs = "windows";
-            var (psRes, psExe) = await ExecWindowsPowerShellAsync(
+            var (psRes, _) = await ExecWindowsPowerShellAsync(
                 target,
                 context,
                 "[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture",
@@ -1013,7 +852,6 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
             }
 
             detectedArch = NormalizeArch(psRes.Stdout);
-            windowsPowerShellExe = psExe;
         }
         else
         {
@@ -1030,7 +868,7 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
             else
             {
                 // Fallback if service status omitted platform and uname is unavailable (likely Windows)
-                var (psRes, psExe) = await ExecWindowsPowerShellAsync(
+                var (psRes, _) = await ExecWindowsPowerShellAsync(
                     target,
                     context,
                     "[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture",
@@ -1040,7 +878,6 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
                 {
                     detectedOs = "windows";
                     detectedArch = NormalizeArch(psRes.Stdout);
-                    windowsPowerShellExe = psExe;
                 }
                 else
                 {
@@ -1073,13 +910,10 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
             AppDirectory: appDir,
             SymlinkPath: null,
             VersionRootDirectory: null,
-            DefaultsRelayUrl: null,
-            RelayUrlNeedsMigration: false,
             SupportsMirrorUpdate: supportsMirrorUpdate,
             ShadowKind: shadowKind,
             GenerationBefore: generationBefore,
-            Warnings: warnings,
-            WindowsPowerShellExecutable: windowsPowerShellExe), null);
+            Warnings: warnings), null);
     }
 
     private async Task<string> ResolveTargetVersionAsync(
@@ -1138,238 +972,6 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
 
         versionCache[cacheKey] = check.LatestVersion;
         return check.LatestVersion;
-    }
-
-    private async Task<LegacyTriggerResult> TriggerLegacyDetachedRestartAsync(
-        RemoteTargetDescriptor target,
-        ICommandContext context,
-        RemoteProbeInfo probe,
-        string updateId,
-        string remoteStageDirRelative,
-        string localTempRoot,
-        CancellationToken cancellationToken)
-    {
-        Directory.CreateDirectory(localTempRoot);
-
-        if (string.Equals(probe.Os, "windows", StringComparison.OrdinalIgnoreCase))
-        {
-            var tempTaskName = $"DotrackMirrorLegacyRestart-{updateId}";
-            var serviceName = string.IsNullOrWhiteSpace(probe.ServiceName)
-                ? $"DotrackMirrorAgent-{context.ActiveProfile}"
-                : probe.ServiceName!;
-            var relativeScriptPath = $"{remoteStageDirRelative}/restart-{updateId}.ps1";
-            var relativeXmlPath = $"{remoteStageDirRelative}/task-restart-{updateId}.xml";
-            var localScriptPath = Path.Combine(localTempRoot, $"restart-{updateId}.ps1");
-            var localXmlPath = Path.Combine(localTempRoot, $"task-restart-{updateId}.xml");
-
-            // Push a bootstrap placeholder first or push script -> derive canonical remote stage dir -> overwrite with absolute paths!
-            File.WriteAllText(
-                localScriptPath,
-                LegacyRemoteUpdateScriptBuilder.BuildWindowsDetachedRestartScript(
-                    updateId,
-                    tempTaskName,
-                    relativeScriptPath,
-                    relativeXmlPath,
-                    serviceName,
-                    remoteStageDirRelative,
-                    probe.HostBinaryPath,
-                    probe.ServiceDefinitionPath),
-                new UTF8Encoding(true));
-
-            var pushScript = await _transport.PushFileAsync(target, context, localScriptPath, relativeScriptPath, overwrite: true, cancellationToken).ConfigureAwait(false);
-            if (!pushScript.TransportOk)
-            {
-                return new LegacyTriggerResult(false, pushScript.ErrorCode, pushScript.ErrorMessage, null);
-            }
-
-            var canonicalScriptPath = !string.IsNullOrWhiteSpace(pushScript.RemotePath) ? pushScript.RemotePath! : relativeScriptPath;
-            var canonicalStageDir = GetRemoteParentDirectory(canonicalScriptPath, "windows") ?? remoteStageDirRelative;
-            var canonicalXmlPath = CombineRemotePath(canonicalStageDir, $"task-restart-{updateId}.xml", "windows");
-
-            if (!string.Equals(canonicalScriptPath, relativeScriptPath, StringComparison.Ordinal))
-            {
-                File.WriteAllText(
-                    localScriptPath,
-                    LegacyRemoteUpdateScriptBuilder.BuildWindowsDetachedRestartScript(
-                        updateId,
-                        tempTaskName,
-                        canonicalScriptPath,
-                        canonicalXmlPath,
-                        serviceName,
-                        canonicalStageDir,
-                        probe.HostBinaryPath,
-                        probe.ServiceDefinitionPath),
-                    new UTF8Encoding(true));
-
-                pushScript = await _transport.PushFileAsync(target, context, localScriptPath, relativeScriptPath, overwrite: true, cancellationToken).ConfigureAwait(false);
-                if (!pushScript.TransportOk)
-                {
-                    return new LegacyTriggerResult(false, pushScript.ErrorCode, pushScript.ErrorMessage, null);
-                }
-            }
-
-            File.WriteAllText(
-                localXmlPath,
-                LegacyRemoteUpdateScriptBuilder.BuildWindowsTaskXml(updateId, canonicalScriptPath, canonicalStageDir, probe.WindowsPowerShellExecutable),
-                Encoding.Unicode);
-
-            var pushXml = await _transport.PushFileAsync(target, context, localXmlPath, relativeXmlPath, overwrite: true, cancellationToken).ConfigureAwait(false);
-            if (!pushXml.TransportOk)
-            {
-                return new LegacyTriggerResult(false, pushXml.ErrorCode, pushXml.ErrorMessage, null);
-            }
-
-            var xmlArgPath = !string.IsNullOrWhiteSpace(pushXml.RemotePath) ? pushXml.RemotePath! : canonicalXmlPath;
-            var createRes = await _transport.ExecAsync(target, context, ["schtasks", "/Create", "/F", "/TN", tempTaskName, "/XML", xmlArgPath], timeoutSeconds: 30, cancellationToken: cancellationToken).ConfigureAwait(false);
-            if (!createRes.TransportOk || createRes.RemoteExitCode != 0)
-            {
-                return new LegacyTriggerResult(false, createRes.ErrorCode ?? MirrorErrorCodes.UpdateFailed, createRes.ErrorMessage ?? createRes.Stderr, null);
-            }
-
-            var runRes = await _transport.ExecAsync(target, context, ["schtasks", "/Run", "/TN", tempTaskName], timeoutSeconds: 30, cancellationToken: cancellationToken).ConfigureAwait(false);
-            if (!runRes.TransportOk || runRes.RemoteExitCode != 0)
-            {
-                return new LegacyTriggerResult(false, runRes.ErrorCode ?? MirrorErrorCodes.UpdateFailed, runRes.ErrorMessage ?? runRes.Stderr, null);
-            }
-
-            return new LegacyTriggerResult(true, null, null, $"Triggered detached Windows restart task '{tempTaskName}'.");
-        }
-        else
-        {
-            var relativeScriptPath = $"{remoteStageDirRelative}/restart-{updateId}.sh";
-            var localScriptPath = Path.Combine(localTempRoot, $"restart-{updateId}.sh");
-            var content = LegacyRemoteUpdateScriptBuilder.BuildPosixDetachedRestartScript(
-                updateId,
-                probe.Os,
-                probe.HostingMode ?? "none",
-                probe.ServiceName,
-                probe.ServiceDefinitionPath,
-                context.ActiveProfile,
-                remoteStageDirRelative,
-                probe.HostBinaryPath).Replace("\r\n", "\n", StringComparison.Ordinal);
-            File.WriteAllText(localScriptPath, content, new UTF8Encoding(false));
-
-            var pushScript = await _transport.PushFileAsync(target, context, localScriptPath, relativeScriptPath, overwrite: true, cancellationToken).ConfigureAwait(false);
-            if (!pushScript.TransportOk)
-            {
-                return new LegacyTriggerResult(false, pushScript.ErrorCode, pushScript.ErrorMessage, null);
-            }
-
-            var scriptArgPath = !string.IsNullOrWhiteSpace(pushScript.RemotePath) ? pushScript.RemotePath! : relativeScriptPath;
-            var launchArgv = LegacyRemoteUpdateScriptBuilder.BuildPosixDetachedLaunchArgv(scriptArgPath);
-            var launchRes = await _transport.ExecAsync(target, context, launchArgv, timeoutSeconds: 30, cancellationToken: cancellationToken).ConfigureAwait(false);
-            if (!launchRes.TransportOk || launchRes.RemoteExitCode != 0)
-            {
-                return new LegacyTriggerResult(false, launchRes.ErrorCode ?? MirrorErrorCodes.UpdateFailed, launchRes.ErrorMessage ?? launchRes.Stderr, null);
-            }
-
-            return new LegacyTriggerResult(true, null, null, "Triggered detached POSIX agent restart script.");
-        }
-    }
-
-    private async Task<LegacyTriggerResult> TriggerLegacyRemoteUpdateAsync(
-        RemoteTargetDescriptor target,
-        ICommandContext context,
-        RemoteProbeInfo probe,
-        string updateId,
-        string targetVersion,
-        string remoteStageDirRelative,
-        string effectiveRemoteStageDir,
-        string effectiveRemoteArchivePath,
-        string sha256,
-        RemoteUpdateRequest request,
-        string localTempRoot,
-        CancellationToken cancellationToken)
-    {
-        Directory.CreateDirectory(localTempRoot);
-        var scriptRequest = new LegacyRemoteUpdateScriptRequest
-        {
-            UpdateId = updateId,
-            Os = probe.Os,
-            Rid = probe.Rid,
-            TargetVersion = targetVersion,
-            RemoteArchivePath = effectiveRemoteArchivePath,
-            ExpectedSha256 = sha256,
-            RemoteStageDir = effectiveRemoteStageDir,
-            HostBinaryPath = probe.HostBinaryPath,
-            AppDirectory = probe.AppDirectory,
-            SymlinkPath = probe.SymlinkPath,
-            VersionRootDirectory = probe.VersionRootDirectory,
-            InstallKind = probe.InstallKind,
-            HostingMode = probe.HostingMode ?? "none",
-            ServiceName = probe.ServiceName,
-            ServiceDefinitionPath = probe.ServiceDefinitionPath,
-            Profile = context.ActiveProfile,
-            MigrateRelayUrl = probe.DefaultsRelayUrl,
-            NoRestart = request.NoRestart,
-            Prune = request.Prune,
-        };
-
-        if (string.Equals(probe.Os, "windows", StringComparison.OrdinalIgnoreCase))
-        {
-            var tempTaskName = $"DotrackMirrorLegacyUpdate-{updateId}";
-            var relativeScriptPath = $"{remoteStageDirRelative}/update-{updateId}.ps1";
-            var relativeXmlPath = $"{remoteStageDirRelative}/task-update-{updateId}.xml";
-            var canonicalScriptPath = CombineRemotePath(effectiveRemoteStageDir, $"update-{updateId}.ps1", "windows");
-            var canonicalXmlPath = CombineRemotePath(effectiveRemoteStageDir, $"task-update-{updateId}.xml", "windows");
-            var localScriptPath = Path.Combine(localTempRoot, $"update-{updateId}.ps1");
-            var localXmlPath = Path.Combine(localTempRoot, $"task-update-{updateId}.xml");
-
-            File.WriteAllText(localScriptPath, LegacyRemoteUpdateScriptBuilder.BuildWindowsUpdaterScript(scriptRequest, tempTaskName, canonicalScriptPath, canonicalXmlPath), new UTF8Encoding(true));
-            File.WriteAllText(localXmlPath, LegacyRemoteUpdateScriptBuilder.BuildWindowsTaskXml(updateId, canonicalScriptPath, effectiveRemoteStageDir, probe.WindowsPowerShellExecutable), Encoding.Unicode);
-
-            var pushScript = await _transport.PushFileAsync(target, context, localScriptPath, relativeScriptPath, overwrite: true, cancellationToken).ConfigureAwait(false);
-            if (!pushScript.TransportOk)
-            {
-                return new LegacyTriggerResult(false, pushScript.ErrorCode, pushScript.ErrorMessage, null);
-            }
-
-            var pushXml = await _transport.PushFileAsync(target, context, localXmlPath, relativeXmlPath, overwrite: true, cancellationToken).ConfigureAwait(false);
-            if (!pushXml.TransportOk)
-            {
-                return new LegacyTriggerResult(false, pushXml.ErrorCode, pushXml.ErrorMessage, null);
-            }
-
-            var xmlArgPath = !string.IsNullOrWhiteSpace(pushXml.RemotePath) ? pushXml.RemotePath! : canonicalXmlPath;
-            var createRes = await _transport.ExecAsync(target, context, ["schtasks", "/Create", "/F", "/TN", tempTaskName, "/XML", xmlArgPath], timeoutSeconds: 30, cancellationToken: cancellationToken).ConfigureAwait(false);
-            if (!createRes.TransportOk || createRes.RemoteExitCode != 0)
-            {
-                return new LegacyTriggerResult(false, createRes.ErrorCode ?? MirrorErrorCodes.UpdateFailed, createRes.ErrorMessage ?? createRes.Stderr, null);
-            }
-
-            var runRes = await _transport.ExecAsync(target, context, ["schtasks", "/Run", "/TN", tempTaskName], timeoutSeconds: 30, cancellationToken: cancellationToken).ConfigureAwait(false);
-            if (!runRes.TransportOk || runRes.RemoteExitCode != 0)
-            {
-                return new LegacyTriggerResult(false, runRes.ErrorCode ?? MirrorErrorCodes.UpdateFailed, runRes.ErrorMessage ?? runRes.Stderr, null);
-            }
-
-            return new LegacyTriggerResult(true, null, null, $"Triggered legacy Windows update task '{tempTaskName}'.");
-        }
-        else
-        {
-            var relativeScriptPath = $"{remoteStageDirRelative}/update-{updateId}.sh";
-            var canonicalScriptPath = CombineRemotePath(effectiveRemoteStageDir, $"update-{updateId}.sh", probe.Os);
-            var localScriptPath = Path.Combine(localTempRoot, $"update-{updateId}.sh");
-            var content = LegacyRemoteUpdateScriptBuilder.BuildPosixUpdateScript(scriptRequest)
-                .Replace("\r\n", "\n", StringComparison.Ordinal);
-            File.WriteAllText(localScriptPath, content, new UTF8Encoding(false));
-
-            var pushScript = await _transport.PushFileAsync(target, context, localScriptPath, relativeScriptPath, overwrite: true, cancellationToken).ConfigureAwait(false);
-            if (!pushScript.TransportOk)
-            {
-                return new LegacyTriggerResult(false, pushScript.ErrorCode, pushScript.ErrorMessage, null);
-            }
-
-            var scriptArgPath = !string.IsNullOrWhiteSpace(pushScript.RemotePath) ? pushScript.RemotePath! : canonicalScriptPath;
-            var launchArgv = LegacyRemoteUpdateScriptBuilder.BuildPosixDetachedLaunchArgv(scriptArgPath);
-            var launchRes = await _transport.ExecAsync(target, context, launchArgv, timeoutSeconds: 30, cancellationToken: cancellationToken).ConfigureAwait(false);
-            if (!launchRes.TransportOk || launchRes.RemoteExitCode != 0)
-            {
-                return new LegacyTriggerResult(false, launchRes.ErrorCode ?? MirrorErrorCodes.UpdateFailed, launchRes.ErrorMessage ?? launchRes.Stderr, null);
-            }
-
-            return new LegacyTriggerResult(true, null, null, "Triggered legacy detached POSIX self-update script.");
-        }
     }
 
     private async Task<RemotePingOutcome?> WaitForGenerationIncrementAsync(
@@ -1849,16 +1451,6 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
         }
     }
 
-    internal static string CombineRemotePath(string directory, string child, string os)
-    {
-        if (string.Equals(os, "windows", StringComparison.OrdinalIgnoreCase))
-        {
-            return $"{directory.TrimEnd('\\', '/')}\\{child.TrimStart('\\', '/')}";
-        }
-
-        return $"{directory.TrimEnd('/')}/{child.TrimStart('/')}";
-    }
-
     private static (string Os, string? Arch) ParseUnameOutput(string stdout)
     {
         var parts = (stdout ?? string.Empty)
@@ -2153,12 +1745,6 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
         bool RestartTriggered,
         string? HostUpgradeHint,
         string? ErrorCode,
-        string? Message);
-
-    private sealed record LegacyTriggerResult(
-        bool Ok,
-        string? ErrorCode,
-        string? ErrorMessage,
         string? Message);
 
     private sealed record PostVerifyOutcome(

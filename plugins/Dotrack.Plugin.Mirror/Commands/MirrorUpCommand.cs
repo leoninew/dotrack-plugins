@@ -39,7 +39,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
     private readonly AgentRuntimeStateStore _runtimeStateStore;
     private readonly AgentServiceManager _serviceManager;
     private readonly JoinCodeStore _joinCodeStore;
-    private readonly MirrorWorkspaceResolver? _workspaceResolver;
+    private readonly MirrorWorkspaceResolver _workspaceResolver;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorUpCommand"/> class for DI activation.
@@ -55,7 +55,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         AgentRuntimeStateStore runtimeStateStore,
         AgentServiceManager serviceManager,
         JoinCodeStore joinCodeStore,
-        MirrorWorkspaceResolver? workspaceResolver = null)
+        MirrorWorkspaceResolver workspaceResolver)
     {
         _relayHttpClient = relayHttpClient ?? throw new ArgumentNullException(nameof(relayHttpClient));
         _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
@@ -66,7 +66,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         _runtimeStateStore = runtimeStateStore ?? throw new ArgumentNullException(nameof(runtimeStateStore));
         _serviceManager = serviceManager ?? throw new ArgumentNullException(nameof(serviceManager));
         _joinCodeStore = joinCodeStore ?? throw new ArgumentNullException(nameof(joinCodeStore));
-        _workspaceResolver = workspaceResolver;
+        _workspaceResolver = workspaceResolver ?? throw new ArgumentNullException(nameof(workspaceResolver));
     }
 
     [Option("-r|--relay", Description = "Relay base URL (persisted to the active profile; inherits existing config if omitted).")]
@@ -295,9 +295,8 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror up");
         var normalizedRelayUrl = relayBaseUri.ToString().TrimEnd('/');
 
-        var workspaceResolver = MirrorWorkspaceCommandHelpers.ResolveEffectiveResolver(_workspaceResolver, context);
-        var resolvedWorkspace = workspaceResolver.Resolve(context, WorkDir, _profileStore, commandName: "mirror up");
-        var effectiveWorkDir = workspaceResolver.EnsureReady(resolvedWorkspace, "mirror up");
+        var resolvedWorkspace = _workspaceResolver.Resolve(context, WorkDir, _profileStore, commandName: "mirror up");
+        var effectiveWorkDir = _workspaceResolver.EnsureReady(resolvedWorkspace, "mirror up");
         string? explicitWorkDir = !string.IsNullOrWhiteSpace(WorkDir) ? effectiveWorkDir : null;
 
         var basePolicy = string.IsNullOrWhiteSpace(PolicyFile)
@@ -324,13 +323,13 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             allowEnvKeys: explicitAllowEnvKeys,
             exposeTools: effectiveExposeTools,
             requireE2ee: effectiveRequireE2ee ? true : null);
-        mergedPolicy = workspaceResolver.ApplyWorkspaceSandbox(
+        mergedPolicy = _workspaceResolver.ApplyWorkspaceSandbox(
             mergedPolicy,
             effectiveWorkDir,
             effectiveRestrictToWorkspace,
             "mirror up");
 
-        MirrorWorkspaceCommandHelpers.EmitOverlapWarnings(context, workspaceResolver, effectiveWorkDir);
+        MirrorWorkspaceCommandHelpers.EmitOverlapWarnings(context, _workspaceResolver, effectiveWorkDir);
 
         var allowFallback = AllowCleartextFallback || settings.AllowCleartextSecretFallback;
         DeviceInitResult initResult;

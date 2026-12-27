@@ -1,15 +1,13 @@
 using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Dotrack.Plugin.Mirror.Configuration;
 using Dotrack.Plugin.Mirror.Service;
 
 namespace Dotrack.Plugin.Mirror.Update;
 
 /// <summary>
 /// Inspects the local <c>dotrack</c> host layout, <c>dotrack-plugin-mirror</c> installation kind,
-/// <c>plugins.json</c> shadowing/linking state, and <c>defaults/config.json</c> relay URL migration needs
-/// without referencing any Dotrack host internal assemblies.
+/// and <c>plugins.json</c> shadowing/linking state without referencing any Dotrack host internal assemblies.
 /// </summary>
 public sealed partial class MirrorInstallInspector
 {
@@ -115,23 +113,6 @@ public sealed partial class MirrorInstallInspector
             pluginVersion = userEntry.Version;
         }
 
-        var defaultsConfigPath = Path.Combine(appDirectory, "defaults", "config.json");
-        var defaultsRelayUrl = File.Exists(defaultsConfigPath)
-            ? ReadRelayUrlFromConfigJson(defaultsConfigPath)
-            : null;
-        var userConfigPath = Path.Combine(configDirectory, "config.json");
-        var userRelayUrl = File.Exists(userConfigPath)
-            ? ReadRelayUrlFromConfigJson(userConfigPath)
-            : null;
-        var relayUrlNeedsMigration = !string.IsNullOrWhiteSpace(defaultsRelayUrl) &&
-                                     string.IsNullOrWhiteSpace(userRelayUrl);
-
-        if (relayUrlNeedsMigration)
-        {
-            warnings.Add(
-                $"Effective '{MirrorConfigurationKeys.RelayUrl}' currently comes only from '{defaultsConfigPath}' and will be persisted to user base configuration before upgrading.");
-        }
-
         return new MirrorInstallInfo(
             InstallKind: installKind,
             HostBinaryPath: hostBinaryPath,
@@ -143,9 +124,6 @@ public sealed partial class MirrorInstallInspector
             LoadedPluginPath: loadedPluginPath,
             BundledPluginDirectory: hasBundledPayload ? bundledPluginDir : null,
             BundledPluginVersion: bundledPluginVersion,
-            DefaultsConfigPath: File.Exists(defaultsConfigPath) ? defaultsConfigPath : null,
-            DefaultsRelayUrl: defaultsRelayUrl,
-            RelayUrlNeedsMigration: relayUrlNeedsMigration,
             ShadowKind: shadowKind,
             ShadowPluginPath: shadowPath,
             ShadowPluginVersion: shadowVersion,
@@ -154,60 +132,6 @@ public sealed partial class MirrorInstallInspector
 
     internal static bool IsVersionedBundleDirectoryName(string? directoryName) =>
         !string.IsNullOrWhiteSpace(directoryName) && VersionedBundleDirRegex.IsMatch(directoryName);
-
-    internal static string? ReadRelayUrlFromConfigJson(string jsonPath)
-    {
-        try
-        {
-            using var stream = File.OpenRead(jsonPath);
-            using var doc = JsonDocument.Parse(stream);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                return null;
-            }
-
-            // Support flat key: { "mirror:relayUrl": "https://..." }
-            foreach (var prop in doc.RootElement.EnumerateObject())
-            {
-                if (string.Equals(prop.Name, MirrorConfigurationKeys.RelayUrl, StringComparison.OrdinalIgnoreCase) &&
-                    prop.Value.ValueKind == JsonValueKind.String)
-                {
-                    var flat = prop.Value.GetString()?.Trim();
-                    if (!string.IsNullOrEmpty(flat))
-                    {
-                        return flat;
-                    }
-                }
-            }
-
-            // Support nested object: { "mirror": { "relayUrl": "https://..." } }
-            foreach (var prop in doc.RootElement.EnumerateObject())
-            {
-                if (string.Equals(prop.Name, "mirror", StringComparison.OrdinalIgnoreCase) &&
-                    prop.Value.ValueKind == JsonValueKind.Object)
-                {
-                    foreach (var child in prop.Value.EnumerateObject())
-                    {
-                        if (string.Equals(child.Name, "relayUrl", StringComparison.OrdinalIgnoreCase) &&
-                            child.Value.ValueKind == JsonValueKind.String)
-                        {
-                            var nested = child.Value.GetString()?.Trim();
-                            if (!string.IsNullOrEmpty(nested))
-                            {
-                                return nested;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            return null;
-        }
-
-        return null;
-    }
 
     private string ResolveHostBinaryPath()
     {

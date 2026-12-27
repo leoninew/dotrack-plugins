@@ -37,7 +37,7 @@ Regardless of installation route, `dotrack` is always the primary entry point:
 | | `trust` | Manage agent trust store: `list`, `revoke <deviceId>` |
 | | `device` | Manage local Ed25519 identity: `init`, `show`, `rotate` |
 | | `shortcut` | Manage optional `dm` shim: `install`, `uninstall`, `status` |
-| | `update` | Local or remote (`-t`/`--all`) update check, dry-run, and decoupled self-update (bundles, plugins & legacy hosts) |
+| | `update` | Local or remote (`-t`/`--all`, requires remote `0.2.8+`) update check, dry-run, and decoupled self-update (bundles & plugins) |
 | Relay & Discovery | `relay` | Self-hosted relay helper: `download`, `path`, `start`, `status` |
 | | `auth` | Manage optional relay API Bearer token: `set`, `show`, `clear` |
 | | `targets` | Query currently online agents from the relay (authenticated) |

@@ -454,7 +454,6 @@ public sealed class MirrorUpdateCommand(
                 resolvedSourceUrl = checkResult.ResolvedSourceUrl,
                 checksumsUrl = checkResult.ChecksumsUrl,
                 releaseTag = checkResult.ReleaseTag,
-                relayUrlNeedsMigration = install.RelayUrlNeedsMigration,
                 shadowKind = install.ShadowKind.ToString(),
                 warnings,
                 results = new[]
@@ -538,7 +537,6 @@ public sealed class MirrorUpdateCommand(
                 toVersion = result.ToVersion,
                 changed = result.Changed,
                 scheduledDetached = result.ScheduledDetached,
-                relayUrlMigrated = result.RelayUrlMigrated,
                 restartTriggered = result.RestartTriggered,
                 rolledBack = result.RolledBack,
                 hostBinaryPath = result.HostBinaryPath,
@@ -560,7 +558,6 @@ public sealed class MirrorUpdateCommand(
                         installKind = result.InstallKind,
                         changed = result.Changed,
                         scheduledDetached = result.ScheduledDetached,
-                        relayUrlMigrated = result.RelayUrlMigrated,
                         restartTriggered = result.RestartTriggered,
                         rolledBack = result.RolledBack,
                         hostUpgradeHint = result.HostUpgradeHint,
@@ -574,10 +571,6 @@ public sealed class MirrorUpdateCommand(
             context.Output.WriteResultLine($"Status: {result.Status}");
             context.Output.WriteResultLine($"Install kind: {result.InstallKind}");
             context.Output.WriteResultLine($"Version: {result.FromVersion ?? "(unknown)"} -> {result.ToVersion ?? "(unknown)"}");
-            if (result.RelayUrlMigrated)
-            {
-                context.Output.WriteResultLine("Config migrated: mirror:relayUrl persisted to user base configuration.");
-            }
 
             if (!string.IsNullOrWhiteSpace(result.Message))
             {

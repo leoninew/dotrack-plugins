@@ -5,7 +5,7 @@ English | [简体中文](mirror-update-guide.zh-CN.md)
 > **Document Status & Scope Notice**:
 > - **Sections 1–2** document the empirically verified cross-network zero-lockout upgrade principles and three-stage decoupled swap mechanism.
 > - **Section 3** preserves the emergency/manual fallback checklist.
-> - **Sections 4–6** describe **`dotrack mirror update`**: **both Phase 1 (local `--check` and local decoupled self-update) and Phase 2 (remote `-t` / `--all` orchestration, direct-pull + `mirror push` fallback, legacy agent compatibility, `generation` polling, and `doctor` verification) are implemented**. See the SpecFlow [Intent](../intent/20261225-mirror-update.md) and [Plan](../plan/20261225-mirror-update.md).
+> - **Sections 4–6** describe **`dotrack mirror update`**: **both Phase 1 (local `--check` and local decoupled self-update) and Phase 2 (remote `-t` / `--all` orchestration, direct-pull + `mirror push` fallback, `generation` polling, and `doctor` verification; requires remote hosts running `dotrack-plugin-mirror 0.2.8+`) are implemented**. See the SpecFlow [Intent](../intent/20261225-mirror-update.md), [Plan](../plan/20261225-mirror-update.md), and [Compat Cleanup Plan](../plan/20261227-mirror-update-compat-cleanup.md).
 
 ---
 
@@ -17,7 +17,7 @@ When an agent host runs **Route 1 (the self-contained `[bundled]` archive)** man
 | --- | --- | --- |
 | **1. Windows File Locks** | Running `dotrack.exe` and plugin assemblies loaded in an `AssemblyLoadContext` hold OS file locks | Overwrite fails; partial replacement can leave the installation unbootable |
 | **2. Process-Tree Self-Termination** | `RemoteProcessExecutor` calls `Process.Kill(entireProcessTree: true)` when a stream ends or the agent shuts down | Any upgrade script running inside the agent's child process tree is killed the instant it stops the old agent, stranding the host offline |
-| **3. Cross-Version Config & Path Drift** | Legacy bundles baked `mirror:relayUrl` into `defaults/config.json` while `0.2.6+` omits it; versioned macOS bundle directories (`dotrack-plugin-mirror-<ver>-osx-arm64/`) are referenced by symlinks and LaunchAgent `.plist` files | Interactive commands lose their default relay URL or the service restarts the old binary |
+| **3. Cross-Version Path Drift** | Versioned macOS/Linux bundle directories (`dotrack-plugin-mirror-<ver>-osx-arm64/`) are referenced by symlinks and LaunchAgent `.plist` / systemd unit files | After replacing files, symlinks or the service may still launch the old binary |
 
 > **Route 2 (Standalone Host + `[enabled]` Plugin)**: Upgrading only the plugin layer requires `dotrack plugin upgrade dotrack-plugin-mirror` (or offline `dotrack plugin install ./dotrack-plugin-mirror.<ver>.nupkg`) followed by a service restart. The decoupled self-update sequence below is required when upgrading the `dotrack` host binary or an all-in-one `[bundled]` installation.
 
@@ -34,7 +34,7 @@ flowchart LR
     S2 -. Any failure .-> RB["Restore backup directory<br/>Restart original service"]
 ```
 
-### Stage 1: Non-Invasive Staging, Precheck, and Config Preservation
+### Stage 1: Non-Invasive Staging and Precheck
 
 Before stopping the running agent:
 
@@ -45,10 +45,6 @@ Before stopping the running agent:
    ./<staged-dir>/dotrack plugin list
    ```
    Abort immediately on any non-zero exit while the old agent remains untouched.
-3. **Relay URL Preservation**: If the active `mirror:relayUrl` is currently sourced only from `defaults/config.json`, persist it into the user base configuration before replacing `defaults/`:
-   ```bash
-   dotrack config set mirror:relayUrl https://relay.example.com --base
-   ```
 
 ### Stage 2: Process-Tree Escape, Swap, and Automatic Rollback
 
@@ -156,13 +152,12 @@ Custom `--source <baseUrl>` layout contract:
 | --- | --- | --- |
 | `Update/MirrorUpdateModels.cs` | Implemented | Shared constants, enums, strict SemVer 2.0.0 comparator `MirrorSemVer`, `MirrorUpdateException`, and request/result/state contracts |
 | `Update/MirrorBundleUpdateManager.cs` | Implemented | Release resolution (GitHub prefix filter / custom `--source`), mandatory constant-time `checksums.txt` SHA-256 verification, safe extraction (Zip/Tar Slip & link rejection), isolated temporary `DOTRACK_HOME` precheck (`--version` + `plugin list`) |
-| `Update/MirrorInstallInspector.cs` | Implemented | Detects `bundled_fixed` / `bundled_versioned_symlink` / `installed_plugin`, `[linked]` and `[enabled]`/`[disabled]` shadowing, and `defaults/config.json` `relayUrl` migration needs |
+| `Update/MirrorInstallInspector.cs` | Implemented | Detects `bundled_fixed` / `bundled_versioned_symlink` / `installed_plugin`, and `[linked]` / `[enabled]` / `[disabled]` shadowing state |
 | `Update/UpdateStateStore.cs` | Implemented | Atomic `<DataDir>/mirror/update-state.json` persistence via `AtomicJsonFileStore` |
-| `Update/MirrorSelfUpdater.cs` | Implemented | `relayUrl` migration guard, foreground agent protection, cross-platform detached swap/rollback (including pure-client hosts without services), macOS 2-version retention + `--prune`, Route B plugin delegation & host upgrade hint |
+| `Update/MirrorSelfUpdater.cs` | Implemented | Foreground agent protection, cross-platform detached swap/rollback (including pure-client hosts without services), macOS 2-version retention + `--prune`, Route B plugin delegation & host upgrade hint |
 | `Commands/MirrorUpdateCommand.cs` | Implemented (local + remote) | CLI validation, mutual-exclusion rules, local & remote `text`/`json` rendering, exit codes `0`/`2`/`130`/`255` |
 | `Update/RemoteUpdateTransport.cs` | Implemented | Silent `BufferedCommandContext` wrapper over `MirrorPingService`/`MirrorExecRunner`/`MirrorFileTransferRunner` with single `e2ee_required` auto-retry |
-| `Update/LegacyRemoteUpdateScriptBuilder.cs` | Implemented | Generates decoupled update scripts for legacy agents lacking `mirror update` (isolated `DOTRACK_HOME` precheck, `relayUrl` migration, rollback) |
-| `Update/RemoteUpdateOrchestrator.cs` | Implemented | Remote `-t` / `--all` orchestration, bounded concurrency, non-shell probe, direct-pull + cross-RID `SkipPrecheck=true` / relative-path `mirror push` fallback, legacy compatibility, `generation` polling, and `doctor` verification |
+| `Update/RemoteUpdateOrchestrator.cs` | Implemented | Remote `-t` / `--all` orchestration, bounded concurrency, non-shell probe, `mirror update` capability gate (warns on `--check`, fails fast on hosts `< 0.2.8`), direct-pull + cross-RID `SkipPrecheck=true` / relative-path `mirror push` fallback, `generation` polling, and `doctor` verification |
 
 ---
 

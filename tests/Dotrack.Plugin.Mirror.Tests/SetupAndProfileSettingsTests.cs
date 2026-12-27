@@ -15,6 +15,7 @@ using Dotrack.Plugin.Mirror.Relay;
 using Dotrack.Plugin.Mirror.Security;
 using Dotrack.Plugin.Mirror.Service;
 using Dotrack.Plugin.Mirror.Tests.TestHelpers;
+using Dotrack.Plugin.Mirror.Workspace;
 using Xunit;
 
 namespace Dotrack.Plugin.Mirror.Tests;
@@ -219,7 +220,8 @@ public sealed class SetupAndProfileSettingsTests : IDisposable
                 controlPlane,
                 runtimeStore,
                 new AgentServiceManager(new SystemServiceProcessRunner(), new SystemServicePlatformProvider(new FakeEnvironmentVariableProvider()), controlPlane),
-                joinCodeStore)
+                joinCodeStore,
+                CreateIsolatedWorkspaceResolver())
             {
                 NoJoinCode = true,
                 SkipProbe = true,
@@ -507,6 +509,24 @@ public sealed class SetupAndProfileSettingsTests : IDisposable
             client.GetHealthAsync(new Uri("https://relay.example.com")));
         Assert.Equal(MirrorErrorCodes.RelayUnreachable, ex.ErrorCode);
         Assert.Contains("The remote certificate is invalid.", ex.Message, StringComparison.Ordinal);
+    }
+
+    private MirrorWorkspaceResolver CreateIsolatedWorkspaceResolver() =>
+        new(new FakeHomePlatformProvider(Path.Combine(_tempRoot, "fake-home")));
+
+    private sealed class FakeHomePlatformProvider(string userHomeDirectory) : IServicePlatformProvider
+    {
+        public ServicePlatformKind Platform => ServicePlatformKind.Linux;
+
+        public string UserHomeDirectory => userHomeDirectory;
+
+        public string? XdgConfigHome => null;
+
+        public string? LocalAppDataDirectory => null;
+
+        public string? CurrentProcessPath => null;
+
+        public string? DotrackHomeOverride => null;
     }
 
     private sealed class ThrowingHttpMessageHandler(Exception exception) : HttpMessageHandler

@@ -22,22 +22,19 @@ public sealed partial class EmbeddedTemplateRendererTests
         "Dotrack.Plugin.Mirror.Service.Templates.windows-agent-task.xml",
         "Dotrack.Plugin.Mirror.Shortcuts.Templates.shortcut.cmd",
         "Dotrack.Plugin.Mirror.Shortcuts.Templates.shortcut.sh",
-        "Dotrack.Plugin.Mirror.Update.Templates.legacy-posix-restart.sh",
-        "Dotrack.Plugin.Mirror.Update.Templates.legacy-posix-update.sh",
-        "Dotrack.Plugin.Mirror.Update.Templates.legacy-windows-restart.ps1",
-        "Dotrack.Plugin.Mirror.Update.Templates.legacy-windows-update.ps1",
         "Dotrack.Plugin.Mirror.Update.Templates.linux-systemd-restart.sh",
         "Dotrack.Plugin.Mirror.Update.Templates.macos-launchd-restart.sh",
         "Dotrack.Plugin.Mirror.Update.Templates.posix-detached-launcher.sh",
         "Dotrack.Plugin.Mirror.Update.Templates.unix-detached-restart.sh",
         "Dotrack.Plugin.Mirror.Update.Templates.windows-self-update.ps1",
+        "Dotrack.Plugin.Mirror.Update.Templates.windows-service-restart.ps1",
         "Dotrack.Plugin.Mirror.Update.Templates.windows-update-task.xml",
     ];
 
     private static readonly Regex ResidualTokenRegex = CreateResidualTokenRegex();
 
     [Fact]
-    public void ListEmbeddedTemplates_ContainsAllEighteenTemplates()
+    public void ListEmbeddedTemplates_ContainsAllFifteenTemplates()
     {
         var embedded = EmbeddedTemplateRenderer.ListEmbeddedTemplates();
         Assert.Equal(ExpectedAllTemplates.Length, embedded.Count);
@@ -127,7 +124,7 @@ public sealed partial class EmbeddedTemplateRendererTests
     }
 
     [Fact]
-    public void AllTenUpdateTemplates_RenderCleanlyWithoutResidualPlaceholders()
+    public void AllSevenUpdateTemplates_RenderCleanlyWithoutResidualPlaceholders()
     {
         var spec = new AgentServiceSpec
         {
@@ -163,34 +160,34 @@ public sealed partial class EmbeddedTemplateRendererTests
             DotrackHomeOverride: @"C:\custom-home",
             StartedAtUtc: DateTimeOffset.UtcNow);
 
-        var legacyReq = new LegacyRemoteUpdateScriptRequest
-        {
-            UpdateId = "u1",
-            Os = "windows",
-            Rid = "win-x64",
-            TargetVersion = "0.2.8",
-            RemoteArchivePath = ".dotrack-mirror-update-u1/bundle.zip",
-            ExpectedSha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            RemoteStageDir = ".dotrack-mirror-update-u1",
-            HostingMode = "service",
-            ServiceName = "DotrackMirrorAgent-default",
-            ServiceDefinitionPath = @"C:\Users\u\run-agent-default.cmd",
-        };
+        var winRestartModel = new MirrorSelfUpdater.WindowsServiceRestartScriptModel(
+            UpdateId: "u1",
+            TempTaskName: "DotrackMirrorRestart-u1",
+            ScriptPath: @"C:\tmp\restart-u1.ps1",
+            XmlPath: @"C:\tmp\task-restart-u1.xml",
+            LogFilePath: @"C:\tmp\update-u1.log",
+            StateFilePath: @"C:\tmp\update-state.json",
+            HostBinaryPath: @"C:\dotrack\dotrack.exe",
+            Profile: "default",
+            ServiceName: "DotrackMirrorAgent-default",
+            CallerPid: 1234,
+            AgentPid: 5678,
+            DotrackHomeOverride: @"C:\custom-home",
+            InstallKind: "installed_plugin",
+            FromHostVersion: "0.0.4",
+            FromVersion: "0.2.8",
+            ToVersion: "0.2.9",
+            StartedAtUtc: DateTimeOffset.UtcNow);
 
         var outputs = new Dictionary<string, string>
         {
             ["windows-self-update.ps1"] = MirrorSelfUpdater.RenderWindowsUpdaterScript(winModel),
+            ["windows-service-restart.ps1"] = MirrorSelfUpdater.RenderWindowsServiceRestartScript(winRestartModel),
             ["windows-update-task.xml (self)"] = MirrorSelfUpdater.RenderWindowsUpdaterTaskXml("u1", @"C:\tmp\u1.ps1", @"DOMAIN\user", "powershell.exe"),
-            ["windows-update-task.xml (legacy)"] = LegacyRemoteUpdateScriptBuilder.BuildWindowsTaskXml("u1", @"C:\tmp\u1.ps1", @"C:\tmp", "pwsh.exe"),
             ["macos-launchd-restart.sh"] = MirrorSelfUpdater.RenderMacOsLaunchdRestartScript(spec, "/tmp/u.log", "/tmp/r.sh", "/tmp/s.json"),
             ["linux-systemd-restart.sh"] = MirrorSelfUpdater.RenderLinuxSystemdRestartScript("dotrack-mirror-agent-default.service", "/tmp/u.log", "/tmp/r.sh", "/tmp/s.json"),
             ["unix-detached-restart.sh"] = MirrorSelfUpdater.RenderUnixDetachedRestartScript("/opt/dotrack/dotrack", "default", 999, "/tmp/u.log", "/tmp/r.sh", "/tmp/s.json", "/tmp/home"),
             ["posix-detached-launcher.sh"] = EmbeddedTemplateRenderer.Render("Update/Templates/posix-detached-launcher.sh", new Dictionary<string, string>(), TemplateLineEnding.Lf),
-            ["legacy-windows-update.ps1"] = LegacyRemoteUpdateScriptBuilder.BuildWindowsUpdaterScript(legacyReq, "DotrackMirrorLegacyUpdate-u1", @"C:\tmp\u1.ps1", @"C:\tmp\u1.xml"),
-            ["legacy-windows-restart.ps1"] = LegacyRemoteUpdateScriptBuilder.BuildWindowsDetachedRestartScript("u1", "DotrackMirrorLegacyRestart-u1", @"C:\tmp\r1.ps1", @"C:\tmp\r1.xml", "DotrackMirrorAgent-default", @"C:\tmp"),
-            ["legacy-posix-update.sh (mac)"] = LegacyRemoteUpdateScriptBuilder.BuildPosixUpdateScript(legacyReq with { Os = "macos", Rid = "osx-arm64", InstallKind = "bundled_versioned_symlink", Prune = true }),
-            ["legacy-posix-update.sh (linux)"] = LegacyRemoteUpdateScriptBuilder.BuildPosixUpdateScript(legacyReq with { Os = "linux", Rid = "linux-x64" }),
-            ["legacy-posix-restart.sh"] = LegacyRemoteUpdateScriptBuilder.BuildPosixDetachedRestartScript("u1", "linux", "service", "dotrack-mirror-agent-default.service", null, "default", ".dotrack-mirror-update-u1"),
         };
 
         foreach (var (name, content) in outputs)

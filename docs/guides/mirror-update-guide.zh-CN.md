@@ -5,7 +5,7 @@
 > **文档状态与边界声明**：
 > - **第 1–2 节** 记录跨网段无失联升级原理与三阶段脱钩切换机制。
 > - **第 3 节** 保留应急/手工回退路径与注意事项。
-> - **第 4–6 节** 说明 **`dotrack mirror update`**：**第一阶段（本机 `--check` 与本机脱钩自升级）与第二阶段（远端 `-t` / `--all` 编排、直拉与 `mirror push` 回退、旧版远端兼容脚本、`generation` 探活与 `doctor` 复核）均已实现**。对应工程记录见 [意图文档](../intent/20261225-mirror-update.md) 与 [实施计划](../plan/20261225-mirror-update.md)。
+> - **第 4–6 节** 说明 **`dotrack mirror update`**：**第一阶段（本机 `--check` 与本机脱钩自升级）与第二阶段（远端 `-t` / `--all` 编排、直拉与 `mirror push` 回退、`generation` 探活与 `doctor` 复核；远端主机须为 `dotrack-plugin-mirror 0.2.8+`）均已实现**。对应工程记录见 [意图文档](../intent/20261225-mirror-update.md)、[实施计划](../plan/20261225-mirror-update.md) 与 [兼容层清理计划](../plan/20261227-mirror-update-compat-cleanup.md)。
 
 ---
 
@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | **1. Windows 运行期文件锁** | 正在运行的 `dotrack.exe` 及加载在插件 `AssemblyLoadContext` 中的 DLL 被操作系统锁定，无法覆写 | 覆盖报错，若文件已被半覆盖则下次启动崩溃 |
 | **2. 进程树连坐终止（自杀断联）** | `RemoteProcessExecutor` 在流结束、超时或 Agent 退出时执行 `Process.Kill(entireProcessTree: true)` | 若升级脚本处于 Agent 子进程树内，一旦停掉旧 Agent，升级脚本自身也会被一并杀死，导致旧进程已停、新进程未起、远端彻底失联 |
-| **3. 跨版本配置与目录漂移** | ① 早期便携包把 `mirror:relayUrl` 写在 `defaults/config.json`，`0.2.6+` 默认包只写 `allowCleartextSecretFallback: true`；② macOS 常见按版本号目录安装（`dotrack-plugin-mirror-<ver>-osx-arm64/`），软链与 LaunchAgent `.plist` 仍指向旧路径 | 升级后交互式 `mirror` 命令丢失默认中继地址，或重启后仍拉起旧版本二进制 |
+| **3. 跨版本路径漂移** | macOS/Linux 常见按版本号目录安装（`dotrack-plugin-mirror-<ver>-osx-arm64/`），软链与 LaunchAgent `.plist` / systemd unit 仍指向旧路径 | 升级替换后软链或服务重启仍拉起旧版本二进制 |
 
 > **路线 B（独立宿主 + `[enabled]` 插件）差异**：若仅需升级插件层，执行 `dotrack plugin upgrade dotrack-plugin-mirror`（或离线 `dotrack plugin install ./dotrack-plugin-mirror.<ver>.nupkg`）后重启 Agent 服务即可；仅当需要同步升级 `dotrack` 宿主二进制或升级整包 `[bundled]` 目录时，才需要执行下述脱钩自升级流程。
 
@@ -34,7 +34,7 @@ flowchart LR
     S2 -. 任意步骤失败 .-> RB["从备份恢复旧目录<br/>重新拉起原服务"]
 ```
 
-### 阶段 1：无侵入预置、预检与配置保底（旧 Agent 持续在线）
+### 阶段 1：无侵入预置与预检（旧 Agent 持续在线）
 
 在停止任何旧进程之前，完成全部可提前验证的工作：
 
@@ -45,11 +45,6 @@ flowchart LR
    ./<staged-dir>/dotrack plugin list
    ```
    任一命令失败即刻中止，旧 Agent 毫发无损。
-3. **中继地址配置保底**：检查当前生效的 `mirror:relayUrl`；若仅来自旧包 `defaults/config.json` 而未落盘在用户基础配置，先执行一次：
-   ```bash
-   dotrack config set mirror:relayUrl https://relay.example.com --base
-   ```
-   保证替换为无硬编码中继的新包后，交互命令与后台服务配置都不漂移。
 
 ### 阶段 2：逃逸进程树执行切换与自动回滚
 
@@ -157,13 +152,12 @@ dotrack mirror update --all [--tag <tag>] [--version <semver|latest>] [--source 
 | --- | --- | --- |
 | `Update/MirrorUpdateModels.cs` | 已实现 | 共享常量、枚举、严格 SemVer 比较器 `MirrorSemVer`、`MirrorUpdateException` 与请求/结果/状态记录模型 |
 | `Update/MirrorBundleUpdateManager.cs` | 已实现 | 版本解析（GitHub 前缀过滤 / 自定义 `--source`）、强制 `checksums.txt` 常量时间 SHA-256 校验、防 Zip/Tar Slip 与符号链接安全解压、隔离临时 `DOTRACK_HOME` 新二进制 `--version` + `plugin list` 预检 |
-| `Update/MirrorInstallInspector.cs` | 已实现 | 探测 `bundled_fixed` / `bundled_versioned_symlink` / `installed_plugin`、`[linked]` 与 `[enabled]`/`[disabled]` 遮蔽状态、以及 `defaults/config.json` `relayUrl` 迁移需求 |
+| `Update/MirrorInstallInspector.cs` | 已实现 | 探测 `bundled_fixed` / `bundled_versioned_symlink` / `installed_plugin` 以及 `[linked]` / `[enabled]` / `[disabled]` 遮蔽状态 |
 | `Update/UpdateStateStore.cs` | 已实现 | 复用 `AtomicJsonFileStore` 原子持久化 `<DataDir>/mirror/update-state.json` |
-| `Update/MirrorSelfUpdater.cs` | 已实现 | `relayUrl` 配置保底、前台进程保护、三平台脱钩替换/回滚（含纯客户端无服务路径）、macOS 默认保留 2 版本与 `--prune`、路线 B 插件升级委托与宿主升级提示 |
+| `Update/MirrorSelfUpdater.cs` | 已实现 | 前台进程保护、三平台脱钩替换/回滚（含纯客户端无服务路径）、macOS 默认保留 2 版本与 `--prune`、路线 B 插件升级委托与宿主升级提示 |
 | `Commands/MirrorUpdateCommand.cs` | 已实现（本机 + 远端） | CLI 参数校验、互斥约束、本机与远端 `text`/`json` 输出、退出码 `0`/`2`/`130`/`255` |
 | `Update/RemoteUpdateTransport.cs` | 已实现 | 静默 `BufferedCommandContext` 包装 `MirrorPingService`/`MirrorExecRunner`/`MirrorFileTransferRunner`，支持 `e2ee_required` 自动加密重试 |
-| `Update/LegacyRemoteUpdateScriptBuilder.cs` | 已实现 | 面向无 `mirror update` 的旧版远端 Agent 生成三平台脱钩自升级脚本（含隔离 `DOTRACK_HOME` 预检、`relayUrl` 迁移与回滚） |
-| `Update/RemoteUpdateOrchestrator.cs` | 已实现 | 远端 `-t` / `--all` 编排、并发限流、零 `--shell` 探测、直拉与跨 RID `SkipPrecheck=true` + 相对路径 `mirror push` 回退、旧版兼容、`generation` 递增轮询与 `doctor` 复核 |
+| `Update/RemoteUpdateOrchestrator.cs` | 已实现 | 远端 `-t` / `--all` 编排、并发限流、零 `--shell` 探测、`mirror update` 能力门禁（`< 0.2.8` 主机 `--check` 告警、更新/`--dry-run` 快速失败）、直拉与跨 RID `SkipPrecheck=true` + 相对路径 `mirror push` 回退、`generation` 递增轮询与 `doctor` 复核 |
 
 ---
 
@@ -182,8 +176,8 @@ dotrack mirror update --all [--tag <tag>] [--version <semver|latest>] [--source 
 ### 5.2 JSON 输出契约（`--output json`）
 
 `stdout` 仅输出单条结构化 JSON 对象，所有警告与诊断仅写 `stderr`：
-- `--check`（本机）：`schemaVersion`（`1`）、`ok`、`mode`（`"check"`）、`targetVersion`、`installKind`、`currentVersion`、`updateAvailable`、`rid`、`assetName`、`expectedSha256`、`sourceKind`、`resolvedSourceUrl`、`checksumsUrl`、`releaseTag`、`relayUrlNeedsMigration`、`shadowKind`、`warnings`、`results[]`；
-- 本机升级：`schemaVersion`（`1`）、`ok`、`mode`（`"local"`）、`targetVersion`、`installKind`、`updateId`、`status`（`up_to_date` / `updated` / `scheduled` / `delegated`）、`fromVersion`、`toVersion`、`changed`、`scheduledDetached`、`relayUrlMigrated`、`restartTriggered`、`rolledBack`、`hostBinaryPath`、`symlinkPath`、`stateFilePath`、`logFilePath`、`hostUpgradeHint`、`message`、`warnings`、`results[]`；
+- `--check`（本机）：`schemaVersion`（`1`）、`ok`、`mode`（`"check"`）、`targetVersion`、`installKind`、`currentVersion`、`updateAvailable`、`rid`、`assetName`、`expectedSha256`、`sourceKind`、`resolvedSourceUrl`、`checksumsUrl`、`releaseTag`、`shadowKind`、`warnings`、`results[]`；
+- 本机升级：`schemaVersion`（`1`）、`ok`、`mode`（`"local"`）、`targetVersion`、`installKind`、`updateId`、`status`（`up_to_date` / `updated` / `scheduled` / `delegated`）、`fromVersion`、`toVersion`、`changed`、`scheduledDetached`、`restartTriggered`、`rolledBack`、`hostBinaryPath`、`symlinkPath`、`stateFilePath`、`logFilePath`、`hostUpgradeHint`、`message`、`warnings`、`results[]`；
 - 远端单机/批量（`-t` / `--all`）：`schemaVersion`（`1`）、`ok`、`mode`（`"remote"` / `"check"` / `"dry_run"`）、`targetVersion`、`summary`（`total`、`updated`、`skippedOffline`、`skippedUpToDate`、`updateAvailable`、`dryRun`、`failed`）、`results[]`（逐台含 `target`、`agentId`、`alias`、`ok`、`status`、`rid`、`fromVersion`、`toVersion`、`fromHostVersion`、`toHostVersion`、`installKind`、`supportsMirrorUpdate`、`distributionMode`、`changed`、`restartTriggered`、`rolledBack`、`generationBefore`、`generationAfter`、`doctorHealthy`、`hostUpgradeHint`、`errorCode`、`errorMessage`、`message`、`warnings`）；
 - 错误：`schemaVersion`（`1`）、`ok: false`、`mode`、`errorCode`、`message`、`results: []`（退出码 `255`）。
 

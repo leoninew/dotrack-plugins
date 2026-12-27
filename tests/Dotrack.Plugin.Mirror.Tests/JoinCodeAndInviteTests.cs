@@ -14,6 +14,7 @@ using Dotrack.Plugin.Mirror.Relay;
 using Dotrack.Plugin.Mirror.Security;
 using Dotrack.Plugin.Mirror.Service;
 using Dotrack.Plugin.Mirror.Tests.TestHelpers;
+using Dotrack.Plugin.Mirror.Workspace;
 using Xunit;
 
 namespace Dotrack.Plugin.Mirror.Tests;
@@ -296,7 +297,8 @@ public sealed class JoinCodeAndInviteTests : IDisposable
             controlPlane,
             runtimeStore,
             serviceManager,
-            joinCodeStore);
+            joinCodeStore,
+            new MirrorWorkspaceResolver(new FakeHomePlatformProvider(Path.Combine(_tempRoot, "fake-home"))));
 
         var seedCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
         var issued = joinCodeStore.Create(seedCtx.Paths.DataDirectory, "invite-node", ttlSeconds: 600, maxUses: 2, label: "ci-runner");
@@ -562,6 +564,21 @@ public sealed class JoinCodeAndInviteTests : IDisposable
         {
             Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
         };
+    }
+
+    private sealed class FakeHomePlatformProvider(string userHomeDirectory) : IServicePlatformProvider
+    {
+        public ServicePlatformKind Platform => ServicePlatformKind.Linux;
+
+        public string UserHomeDirectory => userHomeDirectory;
+
+        public string? XdgConfigHome => null;
+
+        public string? LocalAppDataDirectory => null;
+
+        public string? CurrentProcessPath => null;
+
+        public string? DotrackHomeOverride => null;
     }
 
     private sealed class InlineHttpMessageHandler(

@@ -119,13 +119,9 @@ public sealed class MirrorSelfUpdaterTests : IDisposable
     }
 
     [Fact]
-    public void MirrorInstallInspector_DetectsLinkedAndShadowEntries_AndRelayUrlMigration()
+    public void MirrorInstallInspector_DetectsLinkedAndShadowEntries()
     {
         var appDir = CreateFakeBundledInstall(Path.Combine(_tempRoot, "bundled-shadow"), "0.2.6", isWindows: false);
-        File.WriteAllText(
-            Path.Combine(appDir, "defaults", "config.json"),
-            """{"mirror":{"relayUrl":"https://relay.example.invalid"}}""");
-
         var platform = new FakePlatformProvider(ServicePlatformKind.Linux, HomeDir, Path.Combine(appDir, "dotrack"));
 
         // Linked
@@ -134,8 +130,6 @@ public sealed class MirrorSelfUpdaterTests : IDisposable
             """{"plugins":[{"id":"dotrack-plugin-mirror","installKind":"linked","path":"/dev/mirror","enabled":true}]}""");
         var linkedInfo = new MirrorInstallInspector(platform, appDir).Inspect(DataDir, ConfigDir);
         Assert.Equal(MirrorPluginShadowKind.Linked, linkedInfo.ShadowKind);
-        Assert.True(linkedInfo.RelayUrlNeedsMigration);
-        Assert.Equal("https://relay.example.invalid", linkedInfo.DefaultsRelayUrl);
 
         // Disabled shadow
         File.WriteAllText(
@@ -144,17 +138,13 @@ public sealed class MirrorSelfUpdaterTests : IDisposable
         var disabledInfo = new MirrorInstallInspector(platform, appDir).Inspect(DataDir, ConfigDir);
         Assert.Equal(MirrorPluginShadowKind.DisabledShadow, disabledInfo.ShadowKind);
 
-        // Enabled shadow (>= bundled version) + user config already persisted (flat key)
+        // Enabled shadow (>= bundled version)
         File.WriteAllText(
             Path.Combine(DataDir, "plugins.json"),
             """{"plugins":[{"id":"dotrack-plugin-mirror","installKind":"nuget","version":"0.2.7","enabled":true}]}""");
-        File.WriteAllText(
-            Path.Combine(ConfigDir, "config.json"),
-            """{"mirror:relayUrl":"https://relay.example.invalid"}""");
         var enabledInfo = new MirrorInstallInspector(platform, appDir).Inspect(DataDir, ConfigDir);
         Assert.Equal(MirrorPluginShadowKind.EnabledShadow, enabledInfo.ShadowKind);
         Assert.Equal("0.2.7", enabledInfo.PluginVersion);
-        Assert.False(enabledInfo.RelayUrlNeedsMigration);
     }
 
     [Fact]
@@ -196,12 +186,9 @@ public sealed class MirrorSelfUpdaterTests : IDisposable
     }
 
     [Fact]
-    public async Task UpdateAsync_Windows_MigratesRelayUrlAndSchedulesDetachedTaskForServiceAndPureClient()
+    public async Task UpdateAsync_Windows_SchedulesDetachedTaskForServiceAndPureClient()
     {
         var appDir = CreateFakeBundledInstall(Path.Combine(_tempRoot, "win-app"), "0.2.6", isWindows: true);
-        File.WriteAllText(
-            Path.Combine(appDir, "defaults", "config.json"),
-            """{"mirror:relayUrl":"https://relay.example.invalid"}""");
 
         var stagedDir = CreateFakeStagedBundle(Path.Combine(_tempRoot, "win-staged"), "0.2.7", isWindows: true);
         var platform = new FakePlatformProvider(ServicePlatformKind.Windows, HomeDir, Path.Combine(appDir, "dotrack.exe"));
@@ -218,13 +205,8 @@ public sealed class MirrorSelfUpdaterTests : IDisposable
 
         Assert.Equal("scheduled", result.Status);
         Assert.True(result.ScheduledDetached);
-        Assert.True(result.RelayUrlMigrated);
         Assert.True(result.RestartTriggered);
         Assert.True(result.Changed);
-
-        // Verify config migration call occurred before schtasks
-        Assert.Contains(runner.Commands, c =>
-            c.Args.Count == 5 && c.Args[0] == "config" && c.Args[1] == "set" && c.Args[2] == MirrorConfigurationKeys.RelayUrl && c.Args[4] == "--base");
 
         var createCmd = Assert.Single(runner.Commands, c => c.FileName == "schtasks" && c.Args[0] == "/Create");
         var xmlPath = createCmd.Args[^1];
@@ -469,20 +451,40 @@ public sealed class MirrorSelfUpdaterTests : IDisposable
         var controlPlane = new FakeControlPlane { Status = AliveStatus(ControlPlaneSchema.HostingModeService, pid: 101) };
         var bundleMgr = new FakeBundleUpdateManager();
 
-        var updater = CreateUpdater(platform, routeBDir, bundleMgr, runner, controlPlane);
+        DetachedUpdaterLaunchRequest? launched = null;
+        var updater = CreateUpdater(
+            platform,
+            routeBDir,
+            bundleMgr,
+            runner,
+            controlPlane,
+            detachedLauncher: (req, _) =>
+            {
+                launched = req;
+                return Task.CompletedTask;
+            });
 
-        // 1. Online Route B delegates to `plugin upgrade` with explicit --version and provides host upgrade hint
+        // 1. Online Route B delegates to `plugin upgrade` with explicit --version, provides host upgrade hint,
+        //    and schedules a detached systemd restart (never inline inside the agent process tree)
         var online = await updater.UpdateAsync(new MirrorSelfUpdateRequest { Version = "9.9.8" }, DataDir, ConfigDir, "default");
         Assert.Equal("delegated", online.Status);
         Assert.True(online.Changed);
         Assert.True(online.RestartTriggered);
+        Assert.True(online.ScheduledDetached);
         Assert.NotNull(online.HostUpgradeHint);
         Assert.Contains("dotnet tool update", online.HostUpgradeHint, StringComparison.Ordinal);
         Assert.Contains(runner.Commands, c => c.Args is ["plugin", "upgrade", "dotrack-plugin-mirror", "--version", "9.9.8"]);
-        Assert.Contains(runner.Commands, c => c.FileName == "systemctl" && c.Args is ["--user", "restart", _]);
+        Assert.DoesNotContain(runner.Commands, c => c.FileName == "systemctl");
+        Assert.NotNull(launched);
+        Assert.True(File.Exists(launched!.ScriptPath));
+        Assert.Contains("systemctl --user restart", File.ReadAllText(launched.ScriptPath), StringComparison.Ordinal);
+        var stateAfterOnline = new UpdateStateStore().Read(DataDir);
+        Assert.NotNull(stateAfterOnline);
+        Assert.Equal("restarting", stateAfterOnline!.Stage);
 
         // 2. Offline .nupkg delegates to `plugin install` and cleans temp staging without deleting original nupkg
         runner.Commands.Clear();
+        launched = null;
         var nupkgPath = Path.Combine(_tempRoot, "dotrack-plugin-mirror.9.9.9.nupkg");
         File.WriteAllText(nupkgPath, "fake-nupkg");
         var nupkgStageDir = Path.Combine(_tempRoot, "nupkg-stage");
@@ -492,6 +494,8 @@ public sealed class MirrorSelfUpdaterTests : IDisposable
             nupkgPath, "dotrack-plugin-mirror.9.9.9.nupkg", "sha", true, null, null, nupkgStageDir, null, null, null, null, false, []);
         var offline = await updater.UpdateAsync(new MirrorSelfUpdateRequest { ArchivePath = nupkgPath }, DataDir, ConfigDir, "default");
         Assert.Equal("delegated", offline.Status);
+        Assert.True(offline.ScheduledDetached);
+        Assert.NotNull(launched);
         Assert.Contains(runner.Commands, c => c.Args is ["plugin", "install", _] && c.Args[2] == nupkgPath);
         Assert.False(Directory.Exists(nupkgStageDir));
         Assert.True(File.Exists(nupkgPath));
@@ -501,6 +505,52 @@ public sealed class MirrorSelfUpdaterTests : IDisposable
         var zipEx = await Assert.ThrowsAsync<MirrorUpdateException>(() =>
             updater.UpdateAsync(new MirrorSelfUpdateRequest { ArchivePath = zipPath }, DataDir, ConfigDir, "default"));
         Assert.Equal(MirrorErrorCodes.ArchiveInvalid, zipEx.ErrorCode);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_RouteB_WindowsServiceRunning_SchedulesDetachedSchtasksRestart_WithGracefulAgentStop()
+    {
+        var routeBDir = Path.Combine(_tempRoot, "route-b-win-app");
+        Directory.CreateDirectory(routeBDir);
+        var hostBin = Path.Combine(routeBDir, "dotrack.exe");
+        File.WriteAllText(hostBin, "standalone-host");
+
+        var platform = new FakePlatformProvider(ServicePlatformKind.Windows, HomeDir, hostBin);
+        var runner = new FakeProcessRunner();
+        var controlPlane = new FakeControlPlane { Status = AliveStatus(ControlPlaneSchema.HostingModeService, pid: 48688) };
+        var bundleMgr = new FakeBundleUpdateManager();
+        var nupkgPath = Path.Combine(_tempRoot, "dotrack-plugin-mirror.9.9.9.nupkg");
+        File.WriteAllText(nupkgPath, "fake-nupkg");
+        var nupkgStageDir = Path.Combine(_tempRoot, "win-nupkg-stage");
+        Directory.CreateDirectory(nupkgStageDir);
+        bundleMgr.StagedResult = new MirrorStagedBundleResult(
+            "9.9.9", "win-x64", MirrorUpdateSourceKind.LocalArchive, MirrorUpdateArchiveKind.Nupkg,
+            nupkgPath, "dotrack-plugin-mirror.9.9.9.nupkg", "sha", true, null, null, nupkgStageDir, null, null, null, null, false, []);
+
+        var updater = CreateUpdater(platform, routeBDir, bundleMgr, runner, controlPlane, pidProvider: () => 7777);
+        var result = await updater.UpdateAsync(new MirrorSelfUpdateRequest { ArchivePath = nupkgPath }, DataDir, ConfigDir, "default");
+
+        Assert.Equal("delegated", result.Status);
+        Assert.True(result.Changed);
+        Assert.True(result.RestartTriggered);
+        Assert.True(result.ScheduledDetached);
+        Assert.Contains(runner.Commands, c => c.Args is ["plugin", "install", _] && c.Args[2] == nupkgPath);
+        Assert.DoesNotContain(runner.Commands, c => c.FileName == "schtasks" && c.Args.Contains("/End", StringComparer.Ordinal));
+        Assert.Contains(runner.Commands, c => c.FileName == "schtasks" && c.Args is ["/Create", "/F", "/TN", _, "/XML", _] && c.Args[3].StartsWith("DotrackMirrorRestart-", StringComparison.Ordinal));
+        Assert.Contains(runner.Commands, c => c.FileName == "schtasks" && c.Args is ["/Run", "/TN", _] && c.Args[2].StartsWith("DotrackMirrorRestart-", StringComparison.Ordinal));
+
+        var restartScript = Path.Combine(DataDir, "mirror", "update", $"restart-{result.UpdateId}.ps1");
+        Assert.True(File.Exists(restartScript));
+        var scriptText = File.ReadAllText(restartScript);
+        Assert.Contains("$callerPid = 7777", scriptText, StringComparison.Ordinal);
+        Assert.Contains("$agentPid = 48688", scriptText, StringComparison.Ordinal);
+        Assert.Contains("mirror disconnect --agent", scriptText, StringComparison.Ordinal);
+        Assert.Contains("schtasks /End /TN $serviceName", scriptText, StringComparison.Ordinal);
+        Assert.Contains("schtasks /Run /TN $serviceName", scriptText, StringComparison.Ordinal);
+
+        var state = new UpdateStateStore().Read(DataDir);
+        Assert.NotNull(state);
+        Assert.Equal("restarting", state!.Stage);
     }
 
     [Fact]

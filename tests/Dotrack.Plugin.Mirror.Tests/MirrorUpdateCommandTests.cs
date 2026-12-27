@@ -166,7 +166,6 @@ public sealed class MirrorUpdateCommandTests : IDisposable
             ToVersion: "0.2.7",
             Changed: true,
             ScheduledDetached: true,
-            RelayUrlMigrated: true,
             RestartTriggered: false,
             RolledBack: false,
             HostBinaryPath: "C:/dotrack/dotrack.exe",
@@ -198,7 +197,7 @@ public sealed class MirrorUpdateCommandTests : IDisposable
             Assert.Equal("0.2.7", root.GetProperty("targetVersion").GetString());
             Assert.Equal("bundled_fixed", root.GetProperty("installKind").GetString());
             Assert.Equal("scheduled", root.GetProperty("status").GetString());
-            Assert.True(root.GetProperty("relayUrlMigrated").GetBoolean());
+            Assert.False(root.TryGetProperty("relayUrlMigrated", out _));
             Assert.Equal(1, root.GetProperty("results").GetArrayLength());
         }
 

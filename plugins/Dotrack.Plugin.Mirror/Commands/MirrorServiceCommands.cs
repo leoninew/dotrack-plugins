@@ -25,7 +25,7 @@ public sealed class MirrorServiceInstallCommand : CommandBase<MirrorServiceComma
 {
     private readonly AgentServiceManager _serviceManager;
     private readonly MirrorProfileSettingsStore _profileStore;
-    private readonly MirrorWorkspaceResolver? _workspaceResolver;
+    private readonly MirrorWorkspaceResolver _workspaceResolver;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorServiceInstallCommand"/> class for DI activation.
@@ -34,11 +34,11 @@ public sealed class MirrorServiceInstallCommand : CommandBase<MirrorServiceComma
     public MirrorServiceInstallCommand(
         AgentServiceManager serviceManager,
         MirrorProfileSettingsStore profileStore,
-        MirrorWorkspaceResolver? workspaceResolver = null)
+        MirrorWorkspaceResolver workspaceResolver)
     {
         _serviceManager = serviceManager ?? throw new ArgumentNullException(nameof(serviceManager));
         _profileStore = profileStore ?? throw new ArgumentNullException(nameof(profileStore));
-        _workspaceResolver = workspaceResolver;
+        _workspaceResolver = workspaceResolver ?? throw new ArgumentNullException(nameof(workspaceResolver));
     }
 
     [Option("-r|--relay", Description = "Optional relay base URL embedded in the service command.")]
@@ -85,11 +85,10 @@ public sealed class MirrorServiceInstallCommand : CommandBase<MirrorServiceComma
             validatedAgentId = AgentIdValidator.ValidateOrThrow(settings.AgentId, "mirror service install", "--agent-id");
         }
 
-        var workspaceResolver = MirrorWorkspaceCommandHelpers.ResolveEffectiveResolver(_workspaceResolver, context);
-        var resolvedWorkspace = workspaceResolver.Resolve(context, WorkDir, _profileStore, commandName: "mirror service install");
-        var effectiveWorkDir = workspaceResolver.EnsureReady(resolvedWorkspace, "mirror service install");
+        var resolvedWorkspace = _workspaceResolver.Resolve(context, WorkDir, _profileStore, commandName: "mirror service install");
+        var effectiveWorkDir = _workspaceResolver.EnsureReady(resolvedWorkspace, "mirror service install");
         var effectiveRestrictToWorkspace = WorkspaceOnly || settings.RestrictToWorkspace;
-        MirrorWorkspaceCommandHelpers.EmitOverlapWarnings(context, workspaceResolver, effectiveWorkDir);
+        MirrorWorkspaceCommandHelpers.EmitOverlapWarnings(context, _workspaceResolver, effectiveWorkDir);
 
         var result = await _serviceManager.InstallAsync(
             new AgentServiceInstallOptions

@@ -15,6 +15,7 @@ using Dotrack.Plugin.Mirror.Relay;
 using Dotrack.Plugin.Mirror.Security;
 using Dotrack.Plugin.Mirror.Service;
 using Dotrack.Plugin.Mirror.Tests.TestHelpers;
+using Dotrack.Plugin.Mirror.Workspace;
 using Xunit;
 
 namespace Dotrack.Plugin.Mirror.Tests;
@@ -126,7 +127,8 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
             controlPlane,
             runtimeStore,
             serviceManager,
-            joinCodeStore)
+            joinCodeStore,
+            CreateIsolatedWorkspaceResolver())
         {
             Relay = "https://relay.example.com",
             AgentId = null, // Omit --agent-id to verify automatic sanitized hostname default
@@ -696,6 +698,24 @@ public sealed class Stage4UnifiedIdentityTests : IDisposable
     {
         Content = new StringContent(JsonSerializer.Serialize(payload, MirrorFrameCodec.JsonOptions), Encoding.UTF8, "application/json"),
     };
+
+    private MirrorWorkspaceResolver CreateIsolatedWorkspaceResolver() =>
+        new(new FakeHomePlatformProvider(Path.Combine(_tempRoot, "fake-home")));
+
+    private sealed class FakeHomePlatformProvider(string userHomeDirectory) : IServicePlatformProvider
+    {
+        public ServicePlatformKind Platform => ServicePlatformKind.Linux;
+
+        public string UserHomeDirectory => userHomeDirectory;
+
+        public string? XdgConfigHome => null;
+
+        public string? LocalAppDataDirectory => null;
+
+        public string? CurrentProcessPath => null;
+
+        public string? DotrackHomeOverride => null;
+    }
 
     private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> handler) : HttpMessageHandler
     {

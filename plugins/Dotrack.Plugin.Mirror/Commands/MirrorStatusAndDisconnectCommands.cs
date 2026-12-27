@@ -20,7 +20,7 @@ public sealed class MirrorStatusCommand : CommandBase<MirrorRootCommand>
     private readonly IClientControlPlane _clientControlPlane;
     private readonly DeviceIdentityStore _identityStore;
     private readonly MirrorProfileSettingsStore _profileStore;
-    private readonly MirrorWorkspaceResolver? _workspaceResolver;
+    private readonly MirrorWorkspaceResolver _workspaceResolver;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorStatusCommand"/> class for DI activation.
@@ -31,13 +31,13 @@ public sealed class MirrorStatusCommand : CommandBase<MirrorRootCommand>
         IClientControlPlane clientControlPlane,
         DeviceIdentityStore identityStore,
         MirrorProfileSettingsStore profileStore,
-        MirrorWorkspaceResolver? workspaceResolver = null)
+        MirrorWorkspaceResolver workspaceResolver)
     {
         _agentControlPlane = agentControlPlane ?? throw new ArgumentNullException(nameof(agentControlPlane));
         _clientControlPlane = clientControlPlane ?? throw new ArgumentNullException(nameof(clientControlPlane));
         _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
         _profileStore = profileStore ?? throw new ArgumentNullException(nameof(profileStore));
-        _workspaceResolver = workspaceResolver;
+        _workspaceResolver = workspaceResolver ?? throw new ArgumentNullException(nameof(workspaceResolver));
     }
 
     /// <inheritdoc />
@@ -51,8 +51,7 @@ public sealed class MirrorStatusCommand : CommandBase<MirrorRootCommand>
         var agentStatus = _agentControlPlane.GetStatus(context.Paths.DataDirectory);
         var hosts = _clientControlPlane.ListHosts(context.Paths.DataDirectory, settings.DefaultTarget);
 
-        var workspaceResolver = MirrorWorkspaceCommandHelpers.ResolveEffectiveResolver(_workspaceResolver, context);
-        var resolvedWorkspace = workspaceResolver.Resolve(context, cliWorkDir: null, _profileStore, commandName: "mirror status");
+        var resolvedWorkspace = _workspaceResolver.Resolve(context, cliWorkDir: null, _profileStore, commandName: "mirror status");
         var runtimeWorkDir = agentStatus.IsAlive && !string.IsNullOrWhiteSpace(agentStatus.RuntimeState?.WorkDir)
             ? TryNormalizePath(agentStatus.RuntimeState.WorkDir.Trim())
             : null;

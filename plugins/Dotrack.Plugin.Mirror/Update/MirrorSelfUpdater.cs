@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
-using Dotrack.Plugin.Mirror.Configuration;
 using Dotrack.Plugin.Mirror.ControlPlane;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Service;
@@ -27,8 +26,8 @@ public sealed record DetachedUpdaterLaunchRequest(
 public interface IMirrorSelfUpdater
 {
     /// <summary>
-    /// Inspects the local installation, verifies and prechecks the target update, migrates <c>relayUrl</c>
-    /// from <c>defaults/config.json</c> when required, and performs or schedules the swap and optional restart.
+    /// Inspects the local installation, verifies and prechecks the target update,
+    /// and performs or schedules the swap and optional restart.
     /// </summary>
     Task<MirrorSelfUpdateResult> UpdateAsync(
         MirrorSelfUpdateRequest request,
@@ -185,7 +184,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                     ToVersion: checkResult.LatestVersion,
                     Changed: false,
                     ScheduledDetached: false,
-                    RelayUrlMigrated: false,
                     RestartTriggered: false,
                     RolledBack: false,
                     HostBinaryPath: install.HostBinaryPath,
@@ -244,7 +242,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                 ToVersion: staged.Version,
                 Changed: false,
                 ScheduledDetached: false,
-                RelayUrlMigrated: false,
                 RestartTriggered: false,
                 RolledBack: false,
                 HostBinaryPath: install.HostBinaryPath,
@@ -270,12 +267,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
             StartedAtUtc = startedAt,
         });
 
-        var relayUrlMigrated = await MigrateRelayUrlIfNeededAsync(
-            install,
-            dataDirectory,
-            updateId,
-            cancellationToken).ConfigureAwait(false);
-
         return _platformProvider.Platform switch
         {
             ServicePlatformKind.Windows => await ExecuteWindowsBundleUpdateAsync(
@@ -288,7 +279,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                 stateFilePath,
                 logFilePath,
                 dataDirectory,
-                relayUrlMigrated,
                 startedAt,
                 warnings,
                 cancellationToken).ConfigureAwait(false),
@@ -304,7 +294,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                 stateFilePath,
                 logFilePath,
                 dataDirectory,
-                relayUrlMigrated,
                 startedAt,
                 warnings,
                 cancellationToken).ConfigureAwait(false),
@@ -320,7 +309,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                 stateFilePath,
                 logFilePath,
                 dataDirectory,
-                relayUrlMigrated,
                 startedAt,
                 warnings,
                 cancellationToken).ConfigureAwait(false),
@@ -374,7 +362,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                         ToVersion: targetVersion,
                         Changed: false,
                         ScheduledDetached: false,
-                        RelayUrlMigrated: false,
                         RestartTriggered: false,
                         RolledBack: false,
                         HostBinaryPath: install.HostBinaryPath,
@@ -400,7 +387,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                         ToVersion: targetVersion,
                         Changed: false,
                         ScheduledDetached: false,
-                        RelayUrlMigrated: false,
                         RestartTriggered: false,
                         RolledBack: false,
                         HostBinaryPath: install.HostBinaryPath,
@@ -414,11 +400,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
             }
 
             var startedAt = DateTimeOffset.UtcNow;
-            var relayUrlMigrated = await MigrateRelayUrlIfNeededAsync(
-                install,
-                dataDirectory,
-                updateId,
-                cancellationToken).ConfigureAwait(false);
 
             if (runtimeMode == LocalAgentRuntimeMode.ForegroundRunning && request.AllowForegroundStop)
             {
@@ -496,6 +477,19 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                         stateFilePath,
                         _platformProvider.DotrackHomeOverride);
                     WritePosixScript(scriptPath, restartScript);
+
+                    _stateStore.Save(dataDirectory, new MirrorUpdateStateRecord
+                    {
+                        UpdateId = updateId,
+                        FromHostVersion = install.HostVersion,
+                        FromVersion = install.PluginVersion,
+                        ToVersion = targetVersion ?? request.Version,
+                        InstallKind = install.InstallKind.ToWireName(),
+                        Stage = MirrorUpdateStage.Restarting.ToWireName(),
+                        LogFilePath = logFilePath,
+                        StartedAtUtc = startedAt,
+                    });
+
                     await _detachedUpdaterLauncher(
                         new DetachedUpdaterLaunchRequest(_platformProvider.Platform, scriptPath, logFilePath, install.AppDirectory),
                         cancellationToken).ConfigureAwait(false);
@@ -504,8 +498,31 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                 }
                 else if (runtimeMode == LocalAgentRuntimeMode.ServiceRunning)
                 {
-                    await RestartServiceInlineAsync(serviceSpec, cancellationToken).ConfigureAwait(false);
+                    _stateStore.Save(dataDirectory, new MirrorUpdateStateRecord
+                    {
+                        UpdateId = updateId,
+                        FromHostVersion = install.HostVersion,
+                        FromVersion = install.PluginVersion,
+                        ToVersion = targetVersion ?? request.Version,
+                        InstallKind = install.InstallKind.ToWireName(),
+                        Stage = MirrorUpdateStage.Restarting.ToWireName(),
+                        LogFilePath = logFilePath,
+                        StartedAtUtc = startedAt,
+                    });
+
+                    await ScheduleDetachedServiceRestartAsync(
+                        install,
+                        controlStatus,
+                        serviceSpec,
+                        updateId,
+                        targetVersion ?? request.Version,
+                        stateFilePath,
+                        logFilePath,
+                        dataDirectory,
+                        startedAt,
+                        cancellationToken).ConfigureAwait(false);
                     restartTriggered = true;
+                    scheduledDetached = true;
                 }
             }
 
@@ -513,18 +530,21 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                 ? "To upgrade the standalone Dotrack host itself, run 'dotnet tool update -g Dotrack.Host' or install the latest release binary manually."
                 : null;
 
-            _stateStore.Save(dataDirectory, new MirrorUpdateStateRecord
+            if (!scheduledDetached)
             {
-                UpdateId = updateId,
-                FromHostVersion = install.HostVersion,
-                FromVersion = install.PluginVersion,
-                ToVersion = targetVersion ?? request.Version,
-                InstallKind = install.InstallKind.ToWireName(),
-                Stage = (scheduledDetached ? MirrorUpdateStage.Restarting : MirrorUpdateStage.Completed).ToWireName(),
-                LogFilePath = logFilePath,
-                StartedAtUtc = startedAt,
-                CompletedAtUtc = scheduledDetached ? null : DateTimeOffset.UtcNow,
-            });
+                _stateStore.Save(dataDirectory, new MirrorUpdateStateRecord
+                {
+                    UpdateId = updateId,
+                    FromHostVersion = install.HostVersion,
+                    FromVersion = install.PluginVersion,
+                    ToVersion = targetVersion ?? request.Version,
+                    InstallKind = install.InstallKind.ToWireName(),
+                    Stage = MirrorUpdateStage.Completed.ToWireName(),
+                    LogFilePath = logFilePath,
+                    StartedAtUtc = startedAt,
+                    CompletedAtUtc = DateTimeOffset.UtcNow,
+                });
+            }
 
             return new MirrorSelfUpdateResult(
                 UpdateId: updateId,
@@ -534,7 +554,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                 ToVersion: targetVersion ?? request.Version,
                 Changed: true,
                 ScheduledDetached: scheduledDetached,
-                RelayUrlMigrated: relayUrlMigrated,
                 RestartTriggered: restartTriggered,
                 RolledBack: false,
                 HostBinaryPath: install.HostBinaryPath,
@@ -542,7 +561,9 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                 StateFilePath: stateFilePath,
                 LogFilePath: logFilePath,
                 HostUpgradeHint: hostHint,
-                Message: $"Delegated plugin update via '{string.Join(' ', args)}'.",
+                Message: scheduledDetached
+                    ? $"Delegated plugin update via '{string.Join(' ', args)}' and scheduled detached service restart."
+                    : $"Delegated plugin update via '{string.Join(' ', args)}'.",
                 Warnings: warnings);
         }
         finally
@@ -561,7 +582,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
         string stateFilePath,
         string logFilePath,
         string dataDirectory,
-        bool relayUrlMigrated,
         DateTimeOffset startedAt,
         List<string> warnings,
         CancellationToken cancellationToken)
@@ -645,7 +665,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
             ToVersion: staged.Version,
             Changed: true,
             ScheduledDetached: true,
-            RelayUrlMigrated: relayUrlMigrated,
             RestartTriggered: shouldRestartService,
             RolledBack: false,
             HostBinaryPath: install.HostBinaryPath,
@@ -668,7 +687,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
         string stateFilePath,
         string logFilePath,
         string dataDirectory,
-        bool relayUrlMigrated,
         DateTimeOffset startedAt,
         List<string> warnings,
         CancellationToken cancellationToken)
@@ -911,7 +929,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                 ToVersion: staged.Version,
                 Changed: true,
                 ScheduledDetached: true,
-                RelayUrlMigrated: relayUrlMigrated,
                 RestartTriggered: true,
                 RolledBack: false,
                 HostBinaryPath: targetHostBinary,
@@ -946,7 +963,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
             ToVersion: staged.Version,
             Changed: true,
             ScheduledDetached: false,
-            RelayUrlMigrated: relayUrlMigrated,
             RestartTriggered: false,
             RolledBack: false,
             HostBinaryPath: targetHostBinary,
@@ -969,7 +985,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
         string stateFilePath,
         string logFilePath,
         string dataDirectory,
-        bool relayUrlMigrated,
         DateTimeOffset startedAt,
         List<string> warnings,
         CancellationToken cancellationToken)
@@ -1178,7 +1193,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                 ToVersion: staged.Version,
                 Changed: true,
                 ScheduledDetached: true,
-                RelayUrlMigrated: relayUrlMigrated,
                 RestartTriggered: true,
                 RolledBack: false,
                 HostBinaryPath: targetHostBinary,
@@ -1213,7 +1227,6 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
             ToVersion: staged.Version,
             Changed: true,
             ScheduledDetached: false,
-            RelayUrlMigrated: relayUrlMigrated,
             RestartTriggered: false,
             RolledBack: false,
             HostBinaryPath: targetHostBinary,
@@ -1225,66 +1238,101 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
             Warnings: warnings);
     }
 
-    private async Task<bool> MigrateRelayUrlIfNeededAsync(
+    private async Task ScheduleDetachedServiceRestartAsync(
         MirrorInstallInfo install,
-        string dataDirectory,
+        AgentControlPlaneStatus controlStatus,
+        AgentServiceSpec serviceSpec,
         string updateId,
+        string? toVersion,
+        string stateFilePath,
+        string logFilePath,
+        string dataDirectory,
+        DateTimeOffset startedAt,
         CancellationToken cancellationToken)
     {
-        if (!install.RelayUrlNeedsMigration || string.IsNullOrWhiteSpace(install.DefaultsRelayUrl))
-        {
-            return false;
-        }
+        var updateWorkDir = Path.Combine(dataDirectory, "mirror", "update");
+        Directory.CreateDirectory(updateWorkDir);
+        Directory.CreateDirectory(Path.GetDirectoryName(logFilePath)!);
 
-        var args = new[]
-        {
-            "config",
-            "set",
-            MirrorConfigurationKeys.RelayUrl,
-            install.DefaultsRelayUrl,
-            "--base",
-        };
-
-        var result = await _processRunner
-            .RunAsync(install.HostBinaryPath, args, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (result.ExitCode != 0)
-        {
-            var errMsg = $"Failed to persist '{MirrorConfigurationKeys.RelayUrl}' from defaults/config.json to user base config: {FormatProcessFailure(result)}";
-            SaveFailedState(dataDirectory, updateId, install, null, null, null, DateTimeOffset.UtcNow, MirrorErrorCodes.UpdateFailed, errMsg);
-            throw new MirrorUpdateException(MirrorErrorCodes.UpdateFailed, errMsg);
-        }
-
-        return true;
-    }
-
-    private async Task RestartServiceInlineAsync(AgentServiceSpec spec, CancellationToken cancellationToken)
-    {
-        switch (spec.Platform)
+        switch (serviceSpec.Platform)
         {
             case ServicePlatformKind.Windows:
-                _ = await _processRunner.RunAsync("schtasks", ["/End", "/TN", spec.ServiceName], cancellationToken).ConfigureAwait(false);
-                _ = await _processRunner.RunAsync("schtasks", ["/Run", "/TN", spec.ServiceName], cancellationToken).ConfigureAwait(false);
-                break;
+            {
+                var scriptPath = Path.Combine(updateWorkDir, $"restart-{updateId}.ps1");
+                var xmlPath = Path.Combine(updateWorkDir, $"task-restart-{updateId}.xml");
+                var tempTaskName = $"DotrackMirrorRestart-{updateId}";
+                var scriptContent = RenderWindowsServiceRestartScript(new WindowsServiceRestartScriptModel(
+                    UpdateId: updateId,
+                    TempTaskName: tempTaskName,
+                    ScriptPath: scriptPath,
+                    XmlPath: xmlPath,
+                    LogFilePath: logFilePath,
+                    StateFilePath: stateFilePath,
+                    HostBinaryPath: install.HostBinaryPath,
+                    Profile: serviceSpec.Profile,
+                    ServiceName: serviceSpec.ServiceName,
+                    CallerPid: _currentPidProvider(),
+                    AgentPid: controlStatus.RuntimeState?.Pid ?? 0,
+                    DotrackHomeOverride: _platformProvider.DotrackHomeOverride,
+                    InstallKind: install.InstallKind.ToWireName(),
+                    FromHostVersion: install.HostVersion,
+                    FromVersion: install.PluginVersion,
+                    ToVersion: toVersion,
+                    StartedAtUtc: startedAt));
 
-            case ServicePlatformKind.MacOS:
-                var uidResult = await _processRunner.RunAsync("id", ["-u"], cancellationToken).ConfigureAwait(false);
-                var uid = uidResult.ExitCode == 0 && !string.IsNullOrWhiteSpace(uidResult.StandardOutput)
-                    ? uidResult.StandardOutput.Trim()
-                    : "501";
-                var kick = await _processRunner.RunAsync("launchctl", ["kickstart", "-k", $"gui/{uid}/{spec.ServiceName}"], cancellationToken).ConfigureAwait(false);
-                if (kick.ExitCode != 0 && File.Exists(spec.DefinitionPath))
+                var taskXml = RenderWindowsUpdaterTaskXml(
+                    updateId,
+                    scriptPath,
+                    _platformProvider.WindowsUserId);
+
+                File.WriteAllText(scriptPath, scriptContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+                File.WriteAllText(xmlPath, taskXml, Encoding.Unicode);
+
+                var createResult = await _processRunner
+                    .RunAsync("schtasks", ["/Create", "/F", "/TN", tempTaskName, "/XML", xmlPath], cancellationToken)
+                    .ConfigureAwait(false);
+                if (createResult.ExitCode != 0)
                 {
-                    _ = await _processRunner.RunAsync("launchctl", ["unload", "-w", spec.DefinitionPath], cancellationToken).ConfigureAwait(false);
-                    _ = await _processRunner.RunAsync("launchctl", ["load", "-w", spec.DefinitionPath], cancellationToken).ConfigureAwait(false);
+                    var errMsg = $"Failed to create temporary Windows service restart task '{tempTaskName}': {FormatProcessFailure(createResult)}";
+                    SaveFailedState(dataDirectory, updateId, install, null, toVersion ?? string.Empty, logFilePath, startedAt, MirrorErrorCodes.UpdateFailed, errMsg);
+                    throw new MirrorUpdateException(MirrorErrorCodes.UpdateFailed, errMsg);
+                }
+
+                var runResult = await _processRunner
+                    .RunAsync("schtasks", ["/Run", "/TN", tempTaskName], cancellationToken)
+                    .ConfigureAwait(false);
+                if (runResult.ExitCode != 0)
+                {
+                    _ = await _processRunner.RunAsync("schtasks", ["/Delete", "/F", "/TN", tempTaskName], cancellationToken).ConfigureAwait(false);
+                    var errMsg = $"Failed to trigger temporary Windows service restart task '{tempTaskName}': {FormatProcessFailure(runResult)}";
+                    SaveFailedState(dataDirectory, updateId, install, null, toVersion ?? string.Empty, logFilePath, startedAt, MirrorErrorCodes.UpdateFailed, errMsg);
+                    throw new MirrorUpdateException(MirrorErrorCodes.UpdateFailed, errMsg);
                 }
 
                 break;
+            }
+
+            case ServicePlatformKind.MacOS:
+            {
+                var scriptPath = Path.Combine(updateWorkDir, $"restart-{updateId}.sh");
+                var restartScript = RenderMacOsLaunchdRestartScript(serviceSpec, logFilePath, scriptPath, stateFilePath);
+                WritePosixScript(scriptPath, restartScript);
+                await _detachedUpdaterLauncher(
+                    new DetachedUpdaterLaunchRequest(ServicePlatformKind.MacOS, scriptPath, logFilePath, install.AppDirectory),
+                    cancellationToken).ConfigureAwait(false);
+                break;
+            }
 
             default:
-                _ = await _processRunner.RunAsync("systemctl", ["--user", "restart", spec.ServiceName], cancellationToken).ConfigureAwait(false);
+            {
+                var scriptPath = Path.Combine(updateWorkDir, $"restart-{updateId}.sh");
+                var restartScript = RenderLinuxSystemdRestartScript(serviceSpec.ServiceName, logFilePath, scriptPath, stateFilePath);
+                WritePosixScript(scriptPath, restartScript);
+                await _detachedUpdaterLauncher(
+                    new DetachedUpdaterLaunchRequest(ServicePlatformKind.Linux, scriptPath, logFilePath, install.AppDirectory),
+                    cancellationToken).ConfigureAwait(false);
                 break;
+            }
         }
     }
 
@@ -1640,6 +1688,38 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
                 ["FROM_VERSION"] = PsEscape(model.FromVersion ?? string.Empty),
                 ["TO_HOST_VERSION"] = PsEscape(model.ToHostVersion ?? string.Empty),
                 ["TO_VERSION"] = PsEscape(model.ToVersion),
+                ["STARTED_AT_UTC"] = PsEscape(model.StartedAtUtc.ToString("O")),
+                ["STATE_SCHEMA_VERSION"] = MirrorUpdateConstants.StateSchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            },
+            TemplateLineEnding.CrLf);
+    }
+
+    internal static string RenderWindowsServiceRestartScript(WindowsServiceRestartScriptModel model)
+    {
+        var dotrackHomeBlock = string.IsNullOrWhiteSpace(model.DotrackHomeOverride)
+            ? string.Empty
+            : $"$env:DOTRACK_HOME = '{PsEscape(model.DotrackHomeOverride)}'\n";
+
+        return EmbeddedTemplateRenderer.Render(
+            "Update/Templates/windows-service-restart.ps1",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["UPDATE_ID"] = PsEscape(model.UpdateId),
+                ["TEMP_TASK_NAME"] = PsEscape(model.TempTaskName),
+                ["SCRIPT_PATH"] = PsEscape(model.ScriptPath),
+                ["XML_PATH"] = PsEscape(model.XmlPath),
+                ["LOG_FILE_PATH"] = PsEscape(model.LogFilePath),
+                ["STATE_FILE_PATH"] = PsEscape(model.StateFilePath),
+                ["HOST_BIN"] = PsEscape(model.HostBinaryPath),
+                ["PROFILE"] = PsEscape(model.Profile),
+                ["SERVICE_NAME"] = PsEscape(model.ServiceName),
+                ["CALLER_PID"] = model.CallerPid.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ["AGENT_PID"] = model.AgentPid.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ["DOTRACK_HOME_BLOCK"] = dotrackHomeBlock,
+                ["INSTALL_KIND"] = PsEscape(model.InstallKind),
+                ["FROM_HOST_VERSION"] = PsEscape(model.FromHostVersion ?? string.Empty),
+                ["FROM_VERSION"] = PsEscape(model.FromVersion ?? string.Empty),
+                ["TO_VERSION"] = PsEscape(model.ToVersion ?? string.Empty),
                 ["STARTED_AT_UTC"] = PsEscape(model.StartedAtUtc.ToString("O")),
                 ["STATE_SCHEMA_VERSION"] = MirrorUpdateConstants.StateSchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture),
             },
@@ -2061,5 +2141,24 @@ public sealed class MirrorSelfUpdater : IMirrorSelfUpdater
         bool RestartService,
         int CallerPid,
         string? DotrackHomeOverride,
+        DateTimeOffset StartedAtUtc);
+
+    internal sealed record WindowsServiceRestartScriptModel(
+        string UpdateId,
+        string TempTaskName,
+        string ScriptPath,
+        string XmlPath,
+        string LogFilePath,
+        string StateFilePath,
+        string HostBinaryPath,
+        string Profile,
+        string ServiceName,
+        int CallerPid,
+        int AgentPid,
+        string? DotrackHomeOverride,
+        string InstallKind,
+        string? FromHostVersion,
+        string? FromVersion,
+        string? ToVersion,
         DateTimeOffset StartedAtUtc);
 }

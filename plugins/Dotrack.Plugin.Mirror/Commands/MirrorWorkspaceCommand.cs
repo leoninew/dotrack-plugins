@@ -2,7 +2,6 @@ using Dotrack.Abstractions.Commands;
 using Dotrack.Abstractions.Output;
 using Dotrack.Plugin.Mirror.Configuration;
 using Dotrack.Plugin.Mirror.ControlPlane;
-using Dotrack.Plugin.Mirror.Service;
 using Dotrack.Plugin.Mirror.Workspace;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -114,28 +113,6 @@ public sealed class MirrorWorkspaceCleanCommand : CommandBase<MirrorWorkspaceCom
 
 internal static class MirrorWorkspaceCommandHelpers
 {
-    public static MirrorWorkspaceResolver ResolveEffectiveResolver(
-        MirrorWorkspaceResolver? injected,
-        ICommandContext context)
-    {
-        if (injected is not null)
-        {
-            return injected;
-        }
-
-        if (context.Services?.GetService(typeof(MirrorWorkspaceResolver)) is MirrorWorkspaceResolver fromDi)
-        {
-            return fromDi;
-        }
-
-        if (context.Services?.GetService(typeof(IServicePlatformProvider)) is IServicePlatformProvider platformProvider)
-        {
-            return new MirrorWorkspaceResolver(platformProvider);
-        }
-
-        return new MirrorWorkspaceResolver();
-    }
-
     public static void EmitOverlapWarnings(
         ICommandContext context,
         MirrorWorkspaceResolver resolver,
@@ -153,11 +130,10 @@ internal static class MirrorWorkspaceCommandHelpers
 
     public static int ExecuteShow(
         ICommandContext context,
-        MirrorWorkspaceResolver injectedResolver,
+        MirrorWorkspaceResolver resolver,
         MirrorProfileSettingsStore profileStore,
         string commandName)
     {
-        var resolver = ResolveEffectiveResolver(injectedResolver, context);
         var resolved = resolver.Resolve(context, cliWorkDir: null, profileStore, commandName: commandName);
         var settings = MirrorSettings.FromContext(context, profileStore);
         var exists = Directory.Exists(resolved.Path);
@@ -222,11 +198,10 @@ internal static class MirrorWorkspaceCommandHelpers
 
     public static int ExecuteClean(
         ICommandContext context,
-        MirrorWorkspaceResolver injectedResolver,
+        MirrorWorkspaceResolver resolver,
         MirrorProfileSettingsStore profileStore,
         bool dryRun)
     {
-        var resolver = ResolveEffectiveResolver(injectedResolver, context);
         var resolved = resolver.Resolve(context, cliWorkDir: null, profileStore, commandName: "mirror workspace clean");
         EmitOverlapWarnings(context, resolver, resolved.Path);
 

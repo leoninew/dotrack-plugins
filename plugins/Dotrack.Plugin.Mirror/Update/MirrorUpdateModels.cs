@@ -569,9 +569,6 @@ public sealed record MirrorInstallInfo(
     string? LoadedPluginPath,
     string? BundledPluginDirectory,
     string? BundledPluginVersion,
-    string? DefaultsConfigPath,
-    string? DefaultsRelayUrl,
-    bool RelayUrlNeedsMigration,
     MirrorPluginShadowKind ShadowKind,
     string? ShadowPluginPath,
     string? ShadowPluginVersion,
@@ -675,7 +672,6 @@ public sealed record MirrorSelfUpdateResult(
     string? ToVersion,
     bool Changed,
     bool ScheduledDetached,
-    bool RelayUrlMigrated,
     bool RestartTriggered,
     bool RolledBack,
     string? HostBinaryPath,
@@ -716,13 +712,10 @@ public sealed record RemoteProbeInfo(
     string? AppDirectory,
     string? SymlinkPath,
     string? VersionRootDirectory,
-    string? DefaultsRelayUrl,
-    bool RelayUrlNeedsMigration,
     bool SupportsMirrorUpdate,
     MirrorPluginShadowKind ShadowKind,
     long GenerationBefore,
-    IReadOnlyList<string> Warnings,
-    string? WindowsPowerShellExecutable = null);
+    IReadOnlyList<string> Warnings);
 
 /// <summary>
 /// Request parameters for remote single-host (<c>-t</c>) or fleet (<c>--all</c>) updates.
@@ -822,7 +815,7 @@ public sealed record RemoteHostUpdateResult
     /// <summary>Whether the remote host already supported <c>dotrack mirror update</c>.</summary>
     public bool SupportsMirrorUpdate { get; init; }
 
-    /// <summary>Distribution path used or planned (<c>direct_pull</c>, <c>controller_push</c>, <c>legacy_push</c>, or <c>none</c>).</summary>
+    /// <summary>Distribution path used or planned (<c>direct_pull</c>, <c>controller_push</c>, or <c>none</c>).</summary>
     public string? DistributionMode { get; init; }
 
     /// <summary>Whether files were modified or an update was triggered on the host.</summary>

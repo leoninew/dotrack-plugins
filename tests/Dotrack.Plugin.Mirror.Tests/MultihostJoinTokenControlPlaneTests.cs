@@ -228,7 +228,8 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
             controlPlane,
             runtimeStore,
             serviceManager,
-            joinCodeStore)
+            joinCodeStore,
+            new MirrorWorkspaceResolver(new FakePlatformProvider(Path.Combine(_tempRoot, "fake-home"))))
         {
             AgentId = "dev-workstation",
         };
@@ -290,7 +291,8 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
             controlPlane,
             runtimeStore,
             serviceManager,
-            joinCodeStore)
+            joinCodeStore,
+            new MirrorWorkspaceResolver(new FakePlatformProvider(Path.Combine(_tempRoot, "fake-home"))))
         {
             Relay = "http://127.0.0.1:18080",
             AgentId = "hotkey-box",
@@ -327,7 +329,8 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
             controlPlane,
             runtimeStore,
             serviceManager,
-            joinCodeStore)
+            joinCodeStore,
+            new MirrorWorkspaceResolver(new FakePlatformProvider(Path.Combine(_tempRoot, "fake-home"))))
         {
             Relay = "http://127.0.0.1:18080",
             AgentId = "eof-box",
