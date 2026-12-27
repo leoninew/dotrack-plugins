@@ -77,7 +77,7 @@ public sealed partial class MirrorShortcutManager
         "cp", "push", "pull", "exec", "x", "ping",
         "trust", "device", "relay", "auth", "alias", "run",
         "targets", "capabilities", "caps", "jobs",
-        "service", "shortcut", "update",
+        "service", "shortcut", "update", "workspace",
     ];
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);

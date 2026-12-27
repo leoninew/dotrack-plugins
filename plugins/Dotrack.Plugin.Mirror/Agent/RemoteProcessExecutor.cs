@@ -9,6 +9,7 @@ using Dotrack.Plugin.Mirror.ControlPlane;
 using Dotrack.Plugin.Mirror.Policy;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Security;
+using Dotrack.Plugin.Mirror.Workspace;
 
 namespace Dotrack.Plugin.Mirror.Agent;
 
@@ -70,6 +71,9 @@ public sealed record AgentExecutionOptions
 
     /// <summary>Optional test hook overriding available free disk space checks for file uploads.</summary>
     internal Func<string, long?>? FreeSpaceProvider { get; init; }
+
+    /// <summary>Optional test hook overriding the user home directory used when expanding remote <c>~</c> paths.</summary>
+    internal string? UserHomeDirectoryOverride { get; init; }
 
     /// <summary>Optional callback invoked when an authenticated stream enters active execution.</summary>
     internal Action<ActiveSessionSnapshot>? OnSessionStarted { get; init; }
@@ -423,9 +427,12 @@ public sealed class RemoteProcessExecutor : IAsyncDisposable
             return;
         }
 
+        var userHomeDirectory = string.IsNullOrWhiteSpace(_options.UserHomeDirectoryOverride)
+            ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+            : _options.UserHomeDirectoryOverride;
         var effectiveWorkDir = string.IsNullOrWhiteSpace(open.Cwd)
             ? _options.DefaultWorkDir
-            : open.Cwd.Trim();
+            : MirrorWorkspaceResolver.ExpandUserHome(open.Cwd.Trim(), userHomeDirectory);
 
         // 2.5. Stage 3 remote policy evaluation (commands, cwds, shell, dangerous env, E2EE requirement, per-device overrides)
         if (_options.PolicyEvaluator is not null)

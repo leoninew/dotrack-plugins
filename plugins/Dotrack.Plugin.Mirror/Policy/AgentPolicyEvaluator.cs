@@ -1,4 +1,5 @@
 using Dotrack.Plugin.Mirror.Protocol;
+using Dotrack.Plugin.Mirror.Workspace;
 
 namespace Dotrack.Plugin.Mirror.Policy;
 
@@ -59,15 +60,25 @@ public sealed class AgentPolicyEvaluator
 
     private readonly AgentPolicyConfig _basePolicy;
     private readonly bool _isWindows;
+    private readonly string? _userHomeDirectoryOverride;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AgentPolicyEvaluator"/> class.
     /// </summary>
-    public AgentPolicyEvaluator(AgentPolicyConfig? basePolicy = null, bool? isWindowsOverride = null)
+    public AgentPolicyEvaluator(
+        AgentPolicyConfig? basePolicy = null,
+        bool? isWindowsOverride = null,
+        string? userHomeDirectoryOverride = null)
     {
         _basePolicy = basePolicy ?? AgentPolicyConfig.Unrestricted;
         _isWindows = isWindowsOverride ?? OperatingSystem.IsWindows();
+        _userHomeDirectoryOverride = string.IsNullOrWhiteSpace(userHomeDirectoryOverride)
+            ? null
+            : userHomeDirectoryOverride;
     }
+
+    private string EffectiveUserHomeDirectory =>
+        _userHomeDirectoryOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
     /// <summary>Gets the base policy configured for this evaluator.</summary>
     public AgentPolicyConfig BasePolicy => _basePolicy;
@@ -273,10 +284,13 @@ public sealed class AgentPolicyEvaluator
         string candidateFullPath;
         try
         {
-            var trimmed = open.RemotePath.Trim();
-            var combined = Path.IsPathRooted(trimmed)
-                ? trimmed
-                : Path.Combine(defaultWorkDir, trimmed);
+            var expandedRemote = MirrorWorkspaceResolver.ExpandUserHome(open.RemotePath.Trim(), EffectiveUserHomeDirectory);
+            var expandedDefaultWorkDir = string.IsNullOrWhiteSpace(defaultWorkDir)
+                ? defaultWorkDir
+                : MirrorWorkspaceResolver.ExpandUserHome(defaultWorkDir, EffectiveUserHomeDirectory);
+            var combined = Path.IsPathRooted(expandedRemote)
+                ? expandedRemote
+                : Path.Combine(expandedDefaultWorkDir, expandedRemote);
             candidateFullPath = Path.GetFullPath(combined);
         }
         catch (Exception ex)
@@ -439,7 +453,8 @@ public sealed class AgentPolicyEvaluator
             string normalizedRoot;
             try
             {
-                normalizedRoot = NormalizeDirectoryPath(ResolvePathWithSymlinks(Path.GetFullPath(rawAllowed.Trim())));
+                var expandedAllowed = MirrorWorkspaceResolver.ExpandUserHome(rawAllowed.Trim(), EffectiveUserHomeDirectory);
+                normalizedRoot = NormalizeDirectoryPath(ResolvePathWithSymlinks(Path.GetFullPath(expandedAllowed)));
             }
             catch
             {
@@ -576,7 +591,8 @@ public sealed class AgentPolicyEvaluator
         string normalizedCandidate;
         try
         {
-            normalizedCandidate = NormalizeDirectoryPath(Path.GetFullPath(candidateDir));
+            var expandedCandidate = MirrorWorkspaceResolver.ExpandUserHome(candidateDir.Trim(), EffectiveUserHomeDirectory);
+            normalizedCandidate = NormalizeDirectoryPath(ResolvePathWithSymlinks(Path.GetFullPath(expandedCandidate)));
         }
         catch
         {
@@ -595,7 +611,8 @@ public sealed class AgentPolicyEvaluator
             string normalizedRoot;
             try
             {
-                normalizedRoot = NormalizeDirectoryPath(Path.GetFullPath(rawAllowed.Trim()));
+                var expandedAllowed = MirrorWorkspaceResolver.ExpandUserHome(rawAllowed.Trim(), EffectiveUserHomeDirectory);
+                normalizedRoot = NormalizeDirectoryPath(ResolvePathWithSymlinks(Path.GetFullPath(expandedAllowed)));
             }
             catch
             {

@@ -74,17 +74,19 @@ Load via `dotrack mirror up --policy-file <path>` (CLI flags `--allow`/`--deny`/
 
 - In `allowlist` mode, `allowShell` defaults to `false` and dangerous injection env vars (`PATH`, `PATHEXT`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `DYLD_FRAMEWORK_PATH`, `NODE_OPTIONS`, `PYTHONSTARTUP`, `PYTHONPATH`, `PYTHONHOME`, `DOTNET_STARTUP_HOOKS`, `COMPLUS_StartupHooks`, `CORECLR_PROFILER`, `CORECLR_PROFILER_PATH`, `BASH_ENV`, `ENV`, `IFS`, `GIT_SSH_COMMAND`, `GIT_EXEC_PATH`, `PERL5OPT`, `RUBYOPT`, `JAVA_TOOL_OPTIONS`) are blocked unless explicitly listed in `allowedEnvKeys`.
 - `allowedTransferRoots` defaults to `allowedCwds` and resolves symlinks component-by-component to prevent `..` or symlink escape.
+- Both `EXEC_OPEN.Cwd` and `FILE_OPEN.RemotePath` expand `~`, `~/`, and `~\` (never `~otheruser`) **before** canonicalization, symlink resolution, and policy boundary enforcement.
+- Enabling `--workspace-only` or `mirror:restrictToWorkspace=true` locks `allowedCwds` (and fallback `allowedTransferRoots`) to the active workspace, rejects out-of-workspace base or `devicePolicies` overrides with exit code `2`, and normalizes empty per-device root arrays to `null` so overrides cannot silently bypass the sandbox.
 
 ## 4. Configuration Precedence, Secrets & Local Files
 
 ### Non-Secret Precedence (Highest → Lowest)
 
 1. CLI options (`-r`, `-t`, `--workdir`, etc.)
-2. Environment variables (`DOTRACK_MIRROR__RELAYURL`, `DOTRACK_MIRROR__DEFAULTTARGET`, `DOTRACK_MIRROR__AGENTID`, `DOTRACK_MIRROR__ALLOWCLEARTEXTSECRETFALLBACK`, `DOTRACK_MIRROR__UPDATEBASEURL`)
+2. Environment variables (`DOTRACK_MIRROR__RELAYURL`, `DOTRACK_MIRROR__DEFAULTTARGET`, `DOTRACK_MIRROR__AGENTID`, `DOTRACK_MIRROR__WORKDIR`, `DOTRACK_MIRROR__RESTRICTTOWORKSPACE`, `DOTRACK_MIRROR__ALLOWCLEARTEXTSECRETFALLBACK`, `DOTRACK_MIRROR__UPDATEBASEURL`)
 3. Paired host inventory (`<DataDir>/mirror/paired-targets.json`, per-host `relayUrl` and pinned public key)
-4. Plugin profile (`<DataDir>/mirror/profiles/<profile>.json`)
-5. Host `IConfiguration` (user `config.json` > archive `<AppDir>/defaults/config.json`)
-6. Code defaults (no built-in hardcoded relay URL)
+4. Plugin profile (`<DataDir>/mirror/profiles/<profile>.json`, including `workDir`, `restrictToWorkspace`)
+5. Host `IConfiguration` (user `config.json` > archive `<AppDir>/defaults/config.json`, including `mirror:workDir`, `mirror:restrictToWorkspace`)
+6. Code defaults (no built-in hardcoded relay URL; default workspace `~/.dotrack/workspace`, default `restrictToWorkspace=false`)
 
 ### Secret Store (`ISecretStore`, scope `dotrack.mirror`)
 
@@ -101,6 +103,7 @@ Load via `dotrack mirror up --policy-file <path>` (CLI flags `--allow`/`--deny`/
 | macOS | `~/Library/Application Support/dotrack/data` | `~/Library/Application Support/dotrack/config` |
 
 Key files under `<DataDir>/mirror/`: `device.json`, `profiles/<profile>.json`, `paired-targets.json`, `aliases.json`, `trusted-devices.json`, `join-codes.json` (`0600`), `runtime-state.json`, `control-commands.json`, `update-state.json`, `audit.jsonl` (`0600`), `logs/agent-<profile>.log`, `logs/update-<updateId>.log`.
+Default business workspace: `~/.dotrack/workspace` (physically isolated from `<ConfigDir>` / `<DataDir>`; overlapping paths emit `[mirror:workspace_overlap]` warnings on `stderr`).
 
 ### Identifier Constraints
 

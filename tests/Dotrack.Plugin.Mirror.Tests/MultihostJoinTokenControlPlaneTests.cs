@@ -14,6 +14,7 @@ using Dotrack.Plugin.Mirror.Relay;
 using Dotrack.Plugin.Mirror.Security;
 using Dotrack.Plugin.Mirror.Service;
 using Dotrack.Plugin.Mirror.Tests.TestHelpers;
+using Dotrack.Plugin.Mirror.Workspace;
 using Dotrack.Plugin.Mirror.Transfer;
 using Xunit;
 
@@ -293,6 +294,7 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         {
             Relay = "http://127.0.0.1:18080",
             AgentId = "hotkey-box",
+            WorkDir = _tempRoot,
             SkipProbe = true,
             AllowCleartextFallback = true,
         };
@@ -329,6 +331,7 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         {
             Relay = "http://127.0.0.1:18080",
             AgentId = "eof-box",
+            WorkDir = _tempRoot,
             SkipProbe = true,
             AllowCleartextFallback = true,
         };
@@ -691,7 +694,12 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
 
         // 2. Verify dotrack mirror status --output json
         var statusCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot);
-        var statusCmd = new MirrorStatusCommand(agentControlPlane, clientControlPlane, identityStore, profileStore);
+        var statusCmd = new MirrorStatusCommand(
+            agentControlPlane,
+            clientControlPlane,
+            identityStore,
+            profileStore,
+            new MirrorWorkspaceResolver(new FakePlatformProvider(Path.Combine(_tempRoot, "fake-home"))));
         Assert.Equal(ExitCodes.Success, await statusCmd.ExecuteAsync(statusCtx));
         using (var statusDoc = JsonDocument.Parse(statusCtx.OutputWriter.StdoutText))
         {
@@ -885,5 +893,20 @@ public sealed class MultihostJoinTokenControlPlaneTests : IDisposable
         }
 
         return null;
+    }
+
+    private sealed class FakePlatformProvider(string userHomeDirectory) : IServicePlatformProvider
+    {
+        public ServicePlatformKind Platform => ServicePlatformKind.Linux;
+
+        public string UserHomeDirectory => userHomeDirectory;
+
+        public string? XdgConfigHome => null;
+
+        public string? LocalAppDataDirectory => null;
+
+        public string? CurrentProcessPath => null;
+
+        public string? DotrackHomeOverride => null;
     }
 }

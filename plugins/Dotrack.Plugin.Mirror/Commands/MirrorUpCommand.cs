@@ -10,6 +10,7 @@ using Dotrack.Plugin.Mirror.Policy;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Relay;
 using Dotrack.Plugin.Mirror.Service;
+using Dotrack.Plugin.Mirror.Workspace;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Dotrack.Plugin.Mirror.Commands;
@@ -38,6 +39,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
     private readonly AgentRuntimeStateStore _runtimeStateStore;
     private readonly AgentServiceManager _serviceManager;
     private readonly JoinCodeStore _joinCodeStore;
+    private readonly MirrorWorkspaceResolver? _workspaceResolver;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorUpCommand"/> class for DI activation.
@@ -52,7 +54,8 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         IAgentControlPlane agentControlPlane,
         AgentRuntimeStateStore runtimeStateStore,
         AgentServiceManager serviceManager,
-        JoinCodeStore joinCodeStore)
+        JoinCodeStore joinCodeStore,
+        MirrorWorkspaceResolver? workspaceResolver = null)
     {
         _relayHttpClient = relayHttpClient ?? throw new ArgumentNullException(nameof(relayHttpClient));
         _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
@@ -63,6 +66,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         _runtimeStateStore = runtimeStateStore ?? throw new ArgumentNullException(nameof(runtimeStateStore));
         _serviceManager = serviceManager ?? throw new ArgumentNullException(nameof(serviceManager));
         _joinCodeStore = joinCodeStore ?? throw new ArgumentNullException(nameof(joinCodeStore));
+        _workspaceResolver = workspaceResolver;
     }
 
     [Option("-r|--relay", Description = "Relay base URL (persisted to the active profile; inherits existing config if omitted).")]
@@ -71,8 +75,11 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
     [Option("-a|--agent-id", Description = "Optional agent ID matching ^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$ (defaults to profile setting or this machine's device ID).")]
     public string? AgentId { get; set; }
 
-    [Option("--workdir", Description = "Default working directory persisted for mirror executions.")]
+    [Option("--workdir", Description = "Default working directory persisted for mirror executions (defaults to ~/.dotrack/workspace).")]
     public string? WorkDir { get; set; }
+
+    [Option("--workspace-only", Description = "Restrict remote command execution and file transfers to the active workspace directory.")]
+    public bool WorkspaceOnly { get; set; }
 
     [Option("--label", Description = "Human-friendly device label stored in device.json when initializing identity.")]
     public string? Label { get; set; }
@@ -201,6 +208,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         }
 
         var settings = MirrorSettings.FromContext(context, _profileStore);
+        var effectiveRestrictToWorkspace = WorkspaceOnly || settings.RestrictToWorkspace;
         var pluginVersion = ResolveCurrentPluginVersion();
         var existingIdentity = _identityStore.TryGet(context.Paths.DataDirectory);
         string? preResolvedAgentId = !string.IsNullOrWhiteSpace(AgentId)
@@ -251,6 +259,8 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                     existingState.HostingMode,
                     AgentId = preResolvedAgentId,
                     RelayUrl = runningRelay,
+                    WorkDir = existingState.WorkDir,
+                    RestrictToWorkspace = effectiveRestrictToWorkspace,
                     existingState.State,
                     existingState.Generation,
                     AgentFingerprint = fingerprint,
@@ -265,6 +275,12 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             {
                 context.Output.WriteResultLine(
                     $"Mirror agent '{preResolvedAgentId}' (v{pluginVersion}) is already running (pid={existingState.Pid}, state={existingState.State}, generation={existingState.Generation}). Reusing existing tunnel.");
+                if (!string.IsNullOrWhiteSpace(existingState.WorkDir))
+                {
+                    context.Output.WriteResultLine($"  WorkDir    : {existingState.WorkDir}");
+                }
+
+                context.Output.WriteResultLine($"  Restrict   : {effectiveRestrictToWorkspace.ToString().ToLowerInvariant()}");
                 if (freshToken is not null)
                 {
                     context.Output.WriteResultLine($"  Expires At : {freshToken.ExpiresAt} ({JoinCodeTtlSeconds}s, uses={JoinCodeUses})");
@@ -279,19 +295,42 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         var relayBaseUri = MirrorRelayEndpoint.ResolveBaseUri(Relay, settings, "mirror up");
         var normalizedRelayUrl = relayBaseUri.ToString().TrimEnd('/');
 
-        string? explicitWorkDir = null;
-        if (!string.IsNullOrWhiteSpace(WorkDir))
-        {
-            explicitWorkDir = Path.GetFullPath(WorkDir.Trim());
-            if (!Directory.Exists(explicitWorkDir))
-            {
-                throw new CommandUsageException($"Working directory does not exist: '{explicitWorkDir}'.", "mirror up", "--workdir");
-            }
-        }
+        var workspaceResolver = MirrorWorkspaceCommandHelpers.ResolveEffectiveResolver(_workspaceResolver, context);
+        var resolvedWorkspace = workspaceResolver.Resolve(context, WorkDir, _profileStore, commandName: "mirror up");
+        var effectiveWorkDir = workspaceResolver.EnsureReady(resolvedWorkspace, "mirror up");
+        string? explicitWorkDir = !string.IsNullOrWhiteSpace(WorkDir) ? effectiveWorkDir : null;
 
         var basePolicy = string.IsNullOrWhiteSpace(PolicyFile)
             ? AgentPolicyConfig.Unrestricted
             : AgentPolicyFileLoader.LoadFromFile(PolicyFile, "mirror up");
+
+        var explicitTags = NormalizeOrNull(Tags);
+        var explicitExposeTools = NormalizeOrNull(ExposeTools);
+        var explicitAllowCommands = NormalizeOrNull(AllowCommands);
+        var explicitDenyCommands = NormalizeOrNull(DenyCommands);
+        var explicitAllowCwds = NormalizeOrNull(AllowCwds);
+        var explicitAllowEnvKeys = NormalizeOrNull(AllowEnvKeys);
+        var effectiveRequireE2ee = RequireE2ee || settings.RequireE2ee;
+        var effectiveExposeTools = explicitExposeTools ?? (settings.ExposeTools.Count > 0 ? settings.ExposeTools : null);
+        var effectiveTags = explicitTags ?? (settings.Tags.Count > 0 ? settings.Tags : null);
+
+        // Validate policy + workspace sandbox BEFORE persisting profile settings or installing a background service.
+        var mergedPolicy = AgentPolicyFileLoader.MergeCliOverrides(
+            basePolicy,
+            allowCommands: explicitAllowCommands,
+            denyCommands: explicitDenyCommands,
+            allowCwds: explicitAllowCwds,
+            allowShell: NoShell ? false : null,
+            allowEnvKeys: explicitAllowEnvKeys,
+            exposeTools: effectiveExposeTools,
+            requireE2ee: effectiveRequireE2ee ? true : null);
+        mergedPolicy = workspaceResolver.ApplyWorkspaceSandbox(
+            mergedPolicy,
+            effectiveWorkDir,
+            effectiveRestrictToWorkspace,
+            "mirror up");
+
+        MirrorWorkspaceCommandHelpers.EmitOverlapWarnings(context, workspaceResolver, effectiveWorkDir);
 
         var allowFallback = AllowCleartextFallback || settings.AllowCleartextSecretFallback;
         DeviceInitResult initResult;
@@ -328,16 +367,9 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             return MirrorProtocolConstants.ExitCodeTransportError;
         }
 
-        var explicitTags = NormalizeOrNull(Tags);
-        var explicitExposeTools = NormalizeOrNull(ExposeTools);
-        var explicitAllowCommands = NormalizeOrNull(AllowCommands);
-        var explicitDenyCommands = NormalizeOrNull(DenyCommands);
-        var explicitAllowCwds = NormalizeOrNull(AllowCwds);
-        var explicitAllowEnvKeys = NormalizeOrNull(AllowEnvKeys);
-        var effectiveRequireE2ee = RequireE2ee || settings.RequireE2ee;
         var profileName = MirrorProfileSettingsStore.SanitizeProfileName(context.ActiveProfile);
 
-        var persistedProfile = _profileStore.Update(context.Paths.DataDirectory, context.ActiveProfile, current => current with
+        _ = _profileStore.Update(context.Paths.DataDirectory, context.ActiveProfile, current => current with
         {
             RelayUrl = normalizedRelayUrl,
             AgentId = validatedAgentId,
@@ -345,6 +377,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             Tags = explicitTags ?? current.Tags,
             ExposeTools = explicitExposeTools ?? current.ExposeTools,
             RequireE2ee = RequireE2ee ? true : current.RequireE2ee,
+            RestrictToWorkspace = WorkspaceOnly ? true : current.RestrictToWorkspace,
             AllowCleartextSecretFallback = AllowCleartextFallback ? true : current.AllowCleartextSecretFallback,
         });
 
@@ -375,16 +408,6 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
             }
         }
 
-        var effectiveWorkDir = explicitWorkDir
-            ?? (!string.IsNullOrWhiteSpace(persistedProfile.WorkDir)
-                ? Path.GetFullPath(persistedProfile.WorkDir.Trim())
-                : Environment.CurrentDirectory);
-
-        if (!Directory.Exists(effectiveWorkDir))
-        {
-            throw new CommandUsageException($"Working directory does not exist: '{effectiveWorkDir}'.", "mirror up", "--workdir");
-        }
-
         var configWarnings = MirrorConfigShadowDetector.DetectOverrides(
             context,
             profileName,
@@ -395,9 +418,6 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         {
             context.Output.WriteDiagnostic($"[mirror:config_shadowed] {warning}");
         }
-
-        var effectiveExposeTools = explicitExposeTools ?? (persistedProfile.ExposeTools is { Count: > 0 } ? persistedProfile.ExposeTools : null);
-        var effectiveTags = explicitTags ?? (persistedProfile.Tags is { Count: > 0 } ? persistedProfile.Tags : null);
 
         // Background mode (-b|--background): install/start user-level service (or detached fallback on Linux without systemd/D-Bus).
         if (Background)
@@ -411,6 +431,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                     RelayUrl = normalizedRelayUrl,
                     AgentId = validatedAgentId,
                     WorkDir = effectiveWorkDir,
+                    RestrictToWorkspace = effectiveRestrictToWorkspace,
                     PolicyFile = string.IsNullOrWhiteSpace(PolicyFile) ? null : Path.GetFullPath(PolicyFile.Trim()),
                     RequireE2ee = effectiveRequireE2ee,
                     NoShell = NoShell,
@@ -440,6 +461,8 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                         AlreadyRunning = false,
                         AgentId = validatedAgentId,
                         RelayUrl = normalizedRelayUrl,
+                        WorkDir = effectiveWorkDir,
+                        RestrictToWorkspace = effectiveRestrictToWorkspace,
                         serviceResult.ServiceName,
                         serviceResult.Platform,
                         serviceResult.HostingMode,
@@ -480,6 +503,8 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                     AlreadyRunning = false,
                     AgentId = validatedAgentId,
                     RelayUrl = normalizedRelayUrl,
+                    WorkDir = effectiveWorkDir,
+                    RestrictToWorkspace = effectiveRestrictToWorkspace,
                     AgentDeviceId = identity.DeviceId,
                     AgentFingerprint = identity.Fingerprint,
                     serviceResult.Platform,
@@ -512,6 +537,8 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
                 context.Output.WriteResultLine($"  Version     : {pluginVersion}");
                 context.Output.WriteResultLine($"  Agent ID    : {validatedAgentId}");
                 context.Output.WriteResultLine($"  Relay       : {normalizedRelayUrl}");
+                context.Output.WriteResultLine($"  WorkDir     : {effectiveWorkDir}");
+                context.Output.WriteResultLine($"  Restrict    : {effectiveRestrictToWorkspace.ToString().ToLowerInvariant()}");
                 context.Output.WriteResultLine($"  Fingerprint : {identity.Fingerprint}");
                 context.Output.WriteResultLine($"  Log File    : {serviceResult.LogFilePath}");
                 if (serviceResult.FallbackUsed)
@@ -545,7 +572,7 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         }
 
         var stderr = context.Output.StandardError;
-        stderr.WriteLine($"Mirror agent starting in foreground (v{pluginVersion}): agentId={validatedAgentId} relay={normalizedRelayUrl} fingerprint={identity.Fingerprint}");
+        stderr.WriteLine($"Mirror agent starting in foreground (v{pluginVersion}): agentId={validatedAgentId} relay={normalizedRelayUrl} workDir={effectiveWorkDir} restrictToWorkspace={effectiveRestrictToWorkspace.ToString().ToLowerInvariant()} fingerprint={identity.Fingerprint}");
         if (initialToken is not null)
         {
             stderr.WriteLine($"  Expires At : {initialToken.ExpiresAt} ({JoinCodeTtlSeconds}s, uses={JoinCodeUses})");
@@ -556,15 +583,6 @@ public sealed class MirrorUpCommand : CommandBase<MirrorRootCommand>
         stderr.WriteLine("  Interactive commands (type line + Enter): [i] new join token | [s] status | [q] stop");
         stderr.Flush();
 
-        var mergedPolicy = AgentPolicyFileLoader.MergeCliOverrides(
-            basePolicy,
-            allowCommands: explicitAllowCommands,
-            denyCommands: explicitDenyCommands,
-            allowCwds: explicitAllowCwds,
-            allowShell: NoShell ? false : null,
-            allowEnvKeys: explicitAllowEnvKeys,
-            exposeTools: effectiveExposeTools,
-            requireE2ee: effectiveRequireE2ee ? true : null);
         var capabilities = _capabilityProber.BuildCapabilities(mergedPolicy);
 
         using var hotkeyStopCts = new CancellationTokenSource();

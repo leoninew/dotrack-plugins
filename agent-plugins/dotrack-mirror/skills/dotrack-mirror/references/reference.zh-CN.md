@@ -74,17 +74,19 @@
 
 - `allowlist` 模式下未显式配置 `allowShell` 时默认 `false`；同时自动拦截高危注入环境变量（`PATH`、`PATHEXT`、`LD_PRELOAD`、`LD_LIBRARY_PATH`、`LD_AUDIT`、`DYLD_INSERT_LIBRARIES`、`DYLD_LIBRARY_PATH`、`DYLD_FRAMEWORK_PATH`、`NODE_OPTIONS`、`PYTHONSTARTUP`、`PYTHONPATH`、`PYTHONHOME`、`DOTNET_STARTUP_HOOKS`、`COMPLUS_StartupHooks`、`CORECLR_PROFILER`、`CORECLR_PROFILER_PATH`、`BASH_ENV`、`ENV`、`IFS`、`GIT_SSH_COMMAND`、`GIT_EXEC_PATH`、`PERL5OPT`、`RUBYOPT`、`JAVA_TOOL_OPTIONS`），除非显式列入 `allowedEnvKeys`。
 - `allowedTransferRoots` 未配置时回退至 `allowedCwds`，并逐级解析符号链接防止 `..` 或 symlink 逃逸。
+- `EXEC_OPEN.Cwd` 与 `FILE_OPEN.RemotePath` 均在规范化、符号链接解析与策略边界校验之前展开 `~`、`~/`、`~\`（不展开 `~otheruser`）。
+- 启用 `--workspace-only` 或 `mirror:restrictToWorkspace=true` 时，自动将 `allowedCwds`（及默认 `allowedTransferRoots`）锁定在工作区内；基线或 `devicePolicies` 含越界路径时抛用法错误（退出码 `2`），空的 per-device 数组会归一化为 `null` 防止覆盖基线绕过沙箱。
 
 ## 4. 配置优先级、凭据与本地文件清册
 
 ### 非机密配置优先级（高 → 低）
 
 1. CLI 选项（`-r`、`-t`、`--workdir` 等）
-2. 环境变量（`DOTRACK_MIRROR__RELAYURL`、`DOTRACK_MIRROR__DEFAULTTARGET`、`DOTRACK_MIRROR__AGENTID`、`DOTRACK_MIRROR__ALLOWCLEARTEXTSECRETFALLBACK`、`DOTRACK_MIRROR__UPDATEBASEURL`）
+2. 环境变量（`DOTRACK_MIRROR__RELAYURL`、`DOTRACK_MIRROR__DEFAULTTARGET`、`DOTRACK_MIRROR__AGENTID`、`DOTRACK_MIRROR__WORKDIR`、`DOTRACK_MIRROR__RESTRICTTOWORKSPACE`、`DOTRACK_MIRROR__ALLOWCLEARTEXTSECRETFALLBACK`、`DOTRACK_MIRROR__UPDATEBASEURL`）
 3. 已配对目标清册（`<DataDir>/mirror/paired-targets.json`，逐主机独立 `relayUrl` 与钉扎公钥）
-4. 插件 Profile（`<DataDir>/mirror/profiles/<profile>.json`）
-5. 宿主 `IConfiguration`（用户 `config.json` > 压缩包 `<AppDir>/defaults/config.json`）
-6. 代码默认值（无硬编码默认中继地址）
+4. 插件 Profile（`<DataDir>/mirror/profiles/<profile>.json`，含 `workDir`、`restrictToWorkspace`）
+5. 宿主 `IConfiguration`（用户 `config.json` > 压缩包 `<AppDir>/defaults/config.json`，含 `mirror:workDir`、`mirror:restrictToWorkspace`）
+6. 代码默认值（无硬编码默认中继地址；默认工作区 `~/.dotrack/workspace`，默认 `restrictToWorkspace=false`）
 
 ### 凭据托管（`ISecretStore`，scope `dotrack.mirror`）
 
@@ -101,6 +103,7 @@
 | macOS | `~/Library/Application Support/dotrack/data` | `~/Library/Application Support/dotrack/config` |
 
 `<DataDir>/mirror/` 下核心文件：`device.json`、`profiles/<profile>.json`、`paired-targets.json`、`aliases.json`、`trusted-devices.json`、`join-codes.json`（`0600`）、`runtime-state.json`、`control-commands.json`、`update-state.json`、`audit.jsonl`（`0600`）、`logs/agent-<profile>.log`、`logs/update-<updateId>.log`。
+默认业务工作区：`~/.dotrack/workspace`（与 `<ConfigDir>` / `<DataDir>` 物理隔离；配置重叠时向 `stderr` 输出 `[mirror:workspace_overlap]` 告警）。
 
 ### 标识符约束
 

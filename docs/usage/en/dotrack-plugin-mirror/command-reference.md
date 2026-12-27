@@ -24,8 +24,9 @@ Regardless of installation route, `dotrack` is always the primary entry point:
 | | `hosts` (alias `ls`) | List paired hosts; subcommands `rename`, `remove`/`rm`, `--probe` |
 | | `use <selector>` | Set the default target host (alias or device ID) for the active profile |
 | | `ping [target]` | End-to-end reachability and RTT probe |
-| | `status` | Show local device ID, agent runtime state, active streams, and paired host summary |
+| | `status` | Show local device ID, agent runtime state, active streams, workspace info, and paired host summary |
 | | `disconnect` | Cancel a stream, kick/revoke a controller, stop the local agent, or unbind a remote host |
+| | `workspace` | Inspect workspace (`show`, read-only) or clean stale `.dotrack-mirror-update-*` staging directories (`clean [--dry-run]`) |
 | Remote Exec & Jobs | `exec` (alias `x`) | Run a remote command (place remote command & args after `--`) |
 | | `jobs` | Manage `--detach` jobs: `list`/`ls`, `status`, `logs`, `cancel` |
 | | `alias` / `run <name>` | Manage (`set`/`list`/`show`/`remove`/`export-shims`) and run saved remote command aliases |
@@ -67,7 +68,8 @@ Regardless of installation route, `dotrack` is always the primary entry point:
 | --- | --- | --- |
 | `-r, --relay <url>` | Relay base URL (persisted to active profile) | Inherited by precedence (required) |
 | `-a, --agent-id <id>` | Explicit agent ID (`^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$`) | Profile value or local device ID |
-| `--workdir <dir>` | Default remote working directory for commands and relative file transfers | Profile value or current directory |
+| `--workdir <dir>` | Default remote working directory (supports `~`/`~/`/`~\`; persisted only when passed explicitly; defaults to auto-created `~/.dotrack/workspace`) | `~/.dotrack/workspace` |
+| `--workspace-only` | Enable workspace sandbox restricting commands and file transfers to the active workspace (exit code `2` on conflict with out-of-workspace `--allow-cwd`/`--policy-file`) | `mirror:restrictToWorkspace` (default off) |
 | `--label <label>` | Display label stored when initializing `device.json` | System hostname |
 | `--tag <tag>` | Capability/routing tag announced to relay (repeatable or comma-separated) | None |
 | `--expose <tool>` | Tool name probed and advertised to clients (repeatable or comma-separated) | None |
@@ -92,7 +94,7 @@ Regardless of installation route, `dotrack` is always the primary entry point:
 | `--policy-file <path>` | Load full execution and file-transfer policy JSON | None (unrestricted) |
 | `--allow <cmd>` | Command allowlist (repeatable/CSV; switches agent to allowlist mode) | None |
 | `--deny <cmd>` | Command denylist (repeatable/CSV; overrides `--allow`) | None |
-| `--allow-cwd <dir>` | Allowed working directory roots (repeatable/CSV) | None |
+| `--allow-cwd <dir>` | Allowed working directory roots (repeatable/CSV) | None (locked to workspace with `--workspace-only`) |
 | `--no-shell` | Unconditionally disallow `--shell` | Off (disabled in allowlist mode) |
 | `--allow-env <key>` | Allowed controller-supplied environment variable names (repeatable/CSV) | None |
 | `--allow-cleartext-fallback` | Permit user-only `0600` secret file on headless Unix without a keyring | Config (on in archives) |
@@ -109,7 +111,8 @@ Regardless of installation route, `dotrack` is always the primary entry point:
 | `dotrack mirror hosts` | `--tag <tag>`, `--probe`, `--timeout <sec>` (default `5`) | Alias `ls`; subcommands `rename <old> <new>`, `remove\|rm <target>` |
 | `dotrack mirror use <selector>` | — | Set active profile's default target |
 | `dotrack mirror ping [target]` | `-t/--target`, `-r/--relay`, `--timeout <sec>` (default `10`) | End-to-end RTT probe |
-| `dotrack mirror status` | — | Local agent + controller runtime summary |
+| `dotrack mirror status` | — | Local agent + controller runtime summary and `workspace` block (`path`, `source`, `exists`, `isDefault`, `restrictToWorkspace`) |
+| `dotrack mirror workspace [show\|clean]` | `clean --dry-run` | Defaults to read-only `show` (path, source, free disk space, sandbox flag, overlap warnings, stale update dirs); `clean` removes only direct non-symlink `.dotrack-mirror-update-*` directories |
 | `dotrack mirror disconnect` | `--stream <id>`, `--device <id> [--revoke]`, `--agent`, `--host <target> [--timeout 10]` | Mutually exclusive targeted disconnect actions |
 
 ### Execution & Background Jobs
@@ -140,7 +143,7 @@ Regardless of installation route, `dotrack` is always the primary entry point:
 
 | Command | Subcommands | Notes |
 | --- | --- | --- |
-| `dotrack mirror service` | `install`, `uninstall`, `start`, `stop`, `status`, `logs [--lines <n>]` | Manage user-level background agent service |
+| `dotrack mirror service` | `install [--workdir <dir>] [--workspace-only]`, `uninstall`, `start`, `stop`, `status`, `logs [--lines <n>]` | Manage user-level background agent service (writes `--workdir ~/.dotrack/workspace` by default) |
 | `dotrack mirror trust` | `list [--include-revoked]`, `revoke <deviceId>` | Inspect or permanently revoke trusted controllers |
 | `dotrack mirror device` | `init`, `show`, `rotate [--label <name>]` | Manage local Ed25519 device identity |
 | `dotrack mirror shortcut` | `install [--dir <dir>]`, `uninstall`, `status` | Manage optional `dm` shortcut shim |

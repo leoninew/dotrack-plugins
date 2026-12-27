@@ -16,6 +16,7 @@ using Dotrack.Plugin.Mirror.Security;
 using Dotrack.Plugin.Mirror.Service;
 using Dotrack.Plugin.Mirror.Shortcuts;
 using Dotrack.Plugin.Mirror.Tests.TestHelpers;
+using Dotrack.Plugin.Mirror.Workspace;
 using Xunit;
 
 namespace Dotrack.Plugin.Mirror.Tests;
@@ -96,7 +97,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         var manager = new AgentServiceManager(runner, platform, controlPlane);
 
         // 1. Install
-        var installCmd = new MirrorServiceInstallCommand(manager, profileStore)
+        var installCmd = new MirrorServiceInstallCommand(manager, profileStore, new MirrorWorkspaceResolver(platform))
         {
             Relay = "https://relay.example.com",
             AgentId = "win-office",
@@ -524,6 +525,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             runtimeStateStore: runtimeStore,
             controlCommandStore: controlStore);
 
+        var workspaceResolver = new MirrorWorkspaceResolver(platform);
         using var httpClient = new HttpClient();
         var cmd = new MirrorUpCommand(
             new RelayHttpClient(httpClient),
@@ -534,7 +536,8 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             controlPlane,
             runtimeStore,
             serviceManager,
-            joinCodeStore)
+            joinCodeStore,
+            workspaceResolver)
         {
             Relay = "https://relay.example.com",
             AgentId = "bg-agent-01",
@@ -576,7 +579,8 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             controlPlane,
             runtimeStore,
             serviceManager,
-            joinCodeStore)
+            joinCodeStore,
+            workspaceResolver)
         {
             Relay = "https://relay.example.com",
             AgentId = "bg-agent-01",
@@ -606,7 +610,8 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             controlPlane,
             runtimeStore,
             serviceManager,
-            joinCodeStore)
+            joinCodeStore,
+            workspaceResolver)
         {
             Relay = "https://relay.example.com",
             AgentId = "bg-agent-01",
@@ -1028,7 +1033,8 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             controlPlane,
             runtimeStore,
             serviceManager,
-            joinCodeStore)
+            joinCodeStore,
+            new MirrorWorkspaceResolver(platform))
         {
             Relay = "https://relay.example.com",
             AgentId = "df-node",
@@ -1175,7 +1181,7 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         var profileStore = new MirrorProfileSettingsStore();
         var installCtx = new FakeCommandContext(OutputFormat.Json, tempRoot: _tempRoot) { ActiveProfile = "headless" };
         profileStore.Update(installCtx.Paths.DataDirectory, "headless", static p => p with { AllowCleartextSecretFallback = true });
-        var installCmd = new MirrorServiceInstallCommand(linuxManager, profileStore) { NoStart = true };
+        var installCmd = new MirrorServiceInstallCommand(linuxManager, profileStore, new MirrorWorkspaceResolver(linuxPlatform)) { NoStart = true };
         Assert.Equal(ExitCodes.Success, await installCmd.ExecuteAsync(installCtx));
         var headlessSpec = linuxManager.ResolveSpec(installCtx.Paths.DataDirectory, "headless");
         Assert.Contains("--allow-cleartext-fallback", File.ReadAllText(headlessSpec.DefinitionPath), StringComparison.Ordinal);
@@ -1245,7 +1251,8 @@ public sealed class ServiceAndShortcutsTests : IDisposable
             controlPlane,
             runtimeStore,
             serviceManager,
-            joinCodeStore)
+            joinCodeStore,
+            new MirrorWorkspaceResolver(platform))
         {
             Relay = "https://relay.example.com",
             AgentId = "mac-crash-node",

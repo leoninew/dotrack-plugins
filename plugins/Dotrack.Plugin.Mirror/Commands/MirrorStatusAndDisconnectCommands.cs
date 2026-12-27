@@ -4,6 +4,7 @@ using Dotrack.Plugin.Mirror.Configuration;
 using Dotrack.Plugin.Mirror.ControlPlane;
 using Dotrack.Plugin.Mirror.Device;
 using Dotrack.Plugin.Mirror.Protocol;
+using Dotrack.Plugin.Mirror.Workspace;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Dotrack.Plugin.Mirror.Commands;
@@ -19,6 +20,7 @@ public sealed class MirrorStatusCommand : CommandBase<MirrorRootCommand>
     private readonly IClientControlPlane _clientControlPlane;
     private readonly DeviceIdentityStore _identityStore;
     private readonly MirrorProfileSettingsStore _profileStore;
+    private readonly MirrorWorkspaceResolver? _workspaceResolver;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorStatusCommand"/> class for DI activation.
@@ -28,12 +30,14 @@ public sealed class MirrorStatusCommand : CommandBase<MirrorRootCommand>
         IAgentControlPlane agentControlPlane,
         IClientControlPlane clientControlPlane,
         DeviceIdentityStore identityStore,
-        MirrorProfileSettingsStore profileStore)
+        MirrorProfileSettingsStore profileStore,
+        MirrorWorkspaceResolver? workspaceResolver = null)
     {
         _agentControlPlane = agentControlPlane ?? throw new ArgumentNullException(nameof(agentControlPlane));
         _clientControlPlane = clientControlPlane ?? throw new ArgumentNullException(nameof(clientControlPlane));
         _identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
         _profileStore = profileStore ?? throw new ArgumentNullException(nameof(profileStore));
+        _workspaceResolver = workspaceResolver;
     }
 
     /// <inheritdoc />
@@ -46,6 +50,19 @@ public sealed class MirrorStatusCommand : CommandBase<MirrorRootCommand>
         var localDevice = _identityStore.TryGet(context.Paths.DataDirectory);
         var agentStatus = _agentControlPlane.GetStatus(context.Paths.DataDirectory);
         var hosts = _clientControlPlane.ListHosts(context.Paths.DataDirectory, settings.DefaultTarget);
+
+        var workspaceResolver = MirrorWorkspaceCommandHelpers.ResolveEffectiveResolver(_workspaceResolver, context);
+        var resolvedWorkspace = workspaceResolver.Resolve(context, cliWorkDir: null, _profileStore, commandName: "mirror status");
+        var runtimeWorkDir = agentStatus.IsAlive && !string.IsNullOrWhiteSpace(agentStatus.RuntimeState?.WorkDir)
+            ? TryNormalizePath(agentStatus.RuntimeState.WorkDir.Trim())
+            : null;
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var workspacePath = runtimeWorkDir ?? resolvedWorkspace.Path;
+        var differsFromConfigured = runtimeWorkDir is not null &&
+            !string.Equals(runtimeWorkDir, resolvedWorkspace.Path, pathComparison);
+        var workspaceSource = differsFromConfigured ? "runtime" : resolvedWorkspace.Source;
+        var workspaceIsDefault = !differsFromConfigured && resolvedWorkspace.IsDefault;
+        var workspaceExists = Directory.Exists(workspacePath);
 
         if (context.Format == OutputFormat.Json)
         {
@@ -89,6 +106,14 @@ public sealed class MirrorStatusCommand : CommandBase<MirrorRootCommand>
                     HostCount = hosts.Count,
                     Hosts = hosts,
                 },
+                Workspace = new
+                {
+                    Path = workspacePath,
+                    Source = workspaceSource,
+                    Exists = workspaceExists,
+                    IsDefault = workspaceIsDefault,
+                    RestrictToWorkspace = settings.RestrictToWorkspace,
+                },
             });
             return Task.FromResult(ExitCodes.Success);
         }
@@ -125,8 +150,22 @@ public sealed class MirrorStatusCommand : CommandBase<MirrorRootCommand>
 
         context.Output.WriteResultLine(
             $"  Client Hosts : {hosts.Count} paired (default={settings.DefaultTarget ?? "none"}, defaultE2ee={settings.DefaultE2ee.ToString().ToLowerInvariant()})");
+        context.Output.WriteResultLine(
+            $"  Workspace    : {workspacePath} (source={workspaceSource}, exists={workspaceExists.ToString().ToLowerInvariant()}, isDefault={workspaceIsDefault.ToString().ToLowerInvariant()}, restrictToWorkspace={settings.RestrictToWorkspace.ToString().ToLowerInvariant()})");
 
         return Task.FromResult(ExitCodes.Success);
+    }
+
+    private static string TryNormalizePath(string path)
+    {
+        try
+        {
+            return Path.GetFullPath(path);
+        }
+        catch
+        {
+            return path;
+        }
     }
 }
 

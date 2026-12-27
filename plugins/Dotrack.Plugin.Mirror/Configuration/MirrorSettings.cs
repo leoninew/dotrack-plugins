@@ -29,6 +29,9 @@ public sealed record MirrorSettings
     /// <summary>Configured default working directory for <c>mirror agent</c>, if set.</summary>
     public string? WorkDir { get; init; }
 
+    /// <summary>Whether <c>mirror agent</c> restricts allowed working directories and file transfers to its workspace directory.</summary>
+    public bool RestrictToWorkspace { get; init; }
+
     /// <summary>Configured default capability/routing tags for <c>mirror agent</c>.</summary>
     public IReadOnlyList<string> Tags { get; init; } = [];
 
@@ -180,6 +183,10 @@ public sealed record MirrorSettings
             TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.DefaultE2ee),
             profileSettings?.DefaultE2ee,
             configuration[MirrorConfigurationKeys.DefaultE2ee]);
+        var restrictToWorkspace = ResolveBool(
+            TryGetEnvironmentOverride(envProvider, MirrorConfigurationKeys.RestrictToWorkspace),
+            profileSettings?.RestrictToWorkspace,
+            configuration[MirrorConfigurationKeys.RestrictToWorkspace]);
 
         var tags = ResolveList(envProvider, profileSettings?.Tags, configuration, MirrorConfigurationKeys.Tags);
         var exposeTools = ResolveList(envProvider, profileSettings?.ExposeTools, configuration, MirrorConfigurationKeys.ExposeTools);
@@ -190,6 +197,7 @@ public sealed record MirrorSettings
             DefaultTarget = defaultTarget,
             AgentId = agentId,
             WorkDir = workDir,
+            RestrictToWorkspace = restrictToWorkspace,
             Tags = tags,
             ExposeTools = exposeTools,
             RequireE2ee = requireE2ee,

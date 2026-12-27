@@ -57,6 +57,9 @@ public sealed record AgentServiceInstallOptions
     /// <summary>Optional working directory explicitly passed to <c>mirror up</c>.</summary>
     public string? WorkDir { get; init; }
 
+    /// <summary>Whether to pass <c>--workspace-only</c> to the background agent.</summary>
+    public bool RestrictToWorkspace { get; init; }
+
     /// <summary>Optional Stage 3 execution policy file path.</summary>
     public string? PolicyFile { get; init; }
 

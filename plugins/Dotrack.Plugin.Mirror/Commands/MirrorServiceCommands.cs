@@ -3,6 +3,7 @@ using Dotrack.Abstractions.Output;
 using Dotrack.Plugin.Mirror.Configuration;
 using Dotrack.Plugin.Mirror.Protocol;
 using Dotrack.Plugin.Mirror.Service;
+using Dotrack.Plugin.Mirror.Workspace;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Dotrack.Plugin.Mirror.Commands;
@@ -24,6 +25,7 @@ public sealed class MirrorServiceInstallCommand : CommandBase<MirrorServiceComma
 {
     private readonly AgentServiceManager _serviceManager;
     private readonly MirrorProfileSettingsStore _profileStore;
+    private readonly MirrorWorkspaceResolver? _workspaceResolver;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MirrorServiceInstallCommand"/> class for DI activation.
@@ -31,10 +33,12 @@ public sealed class MirrorServiceInstallCommand : CommandBase<MirrorServiceComma
     [ActivatorUtilitiesConstructor]
     public MirrorServiceInstallCommand(
         AgentServiceManager serviceManager,
-        MirrorProfileSettingsStore profileStore)
+        MirrorProfileSettingsStore profileStore,
+        MirrorWorkspaceResolver? workspaceResolver = null)
     {
         _serviceManager = serviceManager ?? throw new ArgumentNullException(nameof(serviceManager));
         _profileStore = profileStore ?? throw new ArgumentNullException(nameof(profileStore));
+        _workspaceResolver = workspaceResolver;
     }
 
     [Option("-r|--relay", Description = "Optional relay base URL embedded in the service command.")]
@@ -43,8 +47,11 @@ public sealed class MirrorServiceInstallCommand : CommandBase<MirrorServiceComma
     [Option("-a|--agent-id", Description = "Optional agent ID embedded in the service command.")]
     public string? AgentId { get; set; }
 
-    [Option("--workdir", Description = "Optional default working directory embedded in the service command.")]
+    [Option("--workdir", Description = "Optional default working directory embedded in the service command (defaults to ~/.dotrack/workspace).")]
     public string? WorkDir { get; set; }
+
+    [Option("--workspace-only", Description = "Restrict remote command execution and file transfers to the active workspace directory.")]
+    public bool WorkspaceOnly { get; set; }
 
     [Option("--dotrack-path", Description = "Optional explicit path to the dotrack executable.")]
     public string? DotrackPath { get; set; }
@@ -78,19 +85,11 @@ public sealed class MirrorServiceInstallCommand : CommandBase<MirrorServiceComma
             validatedAgentId = AgentIdValidator.ValidateOrThrow(settings.AgentId, "mirror service install", "--agent-id");
         }
 
-        string? resolvedWorkDir = null;
-        if (!string.IsNullOrWhiteSpace(WorkDir))
-        {
-            resolvedWorkDir = Path.GetFullPath(WorkDir.Trim());
-            if (!Directory.Exists(resolvedWorkDir))
-            {
-                throw new CommandUsageException($"Working directory does not exist: '{resolvedWorkDir}'.", "mirror service install", "--workdir");
-            }
-        }
-        else if (!string.IsNullOrWhiteSpace(settings.WorkDir))
-        {
-            resolvedWorkDir = Path.GetFullPath(settings.WorkDir.Trim());
-        }
+        var workspaceResolver = MirrorWorkspaceCommandHelpers.ResolveEffectiveResolver(_workspaceResolver, context);
+        var resolvedWorkspace = workspaceResolver.Resolve(context, WorkDir, _profileStore, commandName: "mirror service install");
+        var effectiveWorkDir = workspaceResolver.EnsureReady(resolvedWorkspace, "mirror service install");
+        var effectiveRestrictToWorkspace = WorkspaceOnly || settings.RestrictToWorkspace;
+        MirrorWorkspaceCommandHelpers.EmitOverlapWarnings(context, workspaceResolver, effectiveWorkDir);
 
         var result = await _serviceManager.InstallAsync(
             new AgentServiceInstallOptions
@@ -100,7 +99,8 @@ public sealed class MirrorServiceInstallCommand : CommandBase<MirrorServiceComma
                 DotrackExecutableOverride = DotrackPath,
                 RelayUrl = normalizedRelay,
                 AgentId = validatedAgentId,
-                WorkDir = resolvedWorkDir,
+                WorkDir = effectiveWorkDir,
+                RestrictToWorkspace = effectiveRestrictToWorkspace,
                 AllowCleartextFallback = settings.AllowCleartextSecretFallback,
                 StartImmediately = !NoStart,
             },

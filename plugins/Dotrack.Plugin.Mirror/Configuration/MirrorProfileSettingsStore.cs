@@ -22,6 +22,9 @@ public sealed record MirrorProfileSettings
     /// <summary>Persisted working directory for <c>mirror agent</c>.</summary>
     public string? WorkDir { get; init; }
 
+    /// <summary>Persisted workspace sandbox restriction flag for <c>mirror agent</c>.</summary>
+    public bool? RestrictToWorkspace { get; init; }
+
     /// <summary>Persisted agent capability/routing tags.</summary>
     public IReadOnlyList<string>? Tags { get; init; }
 

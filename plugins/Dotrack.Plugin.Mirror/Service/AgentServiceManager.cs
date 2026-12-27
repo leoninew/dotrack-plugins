@@ -1274,6 +1274,11 @@ public sealed class AgentServiceManager
             args.Add(options.WorkDir.Trim());
         }
 
+        if (options.RestrictToWorkspace)
+        {
+            args.Add("--workspace-only");
+        }
+
         if (!string.IsNullOrWhiteSpace(options.PolicyFile))
         {
             args.Add("--policy-file");

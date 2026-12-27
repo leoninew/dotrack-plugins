@@ -6,11 +6,17 @@ This guide covers persistent background agent hosting, live status inspection, d
 
 ## Running the Agent in the Background
 
-Pass `-b` (`--background`) to host the agent persistently without administrator/`sudo` privileges. Passing `--workdir` is recommended so relative paths stay predictable after reboot:
+Pass `-b` (`--background`) to host the agent persistently without administrator/`sudo` privileges. When `--workdir` is omitted, Mirror automatically creates and uses **`~/.dotrack/workspace`** (avoiding ephemeral launch directories, Windows `System32`, or macOS `/`). Pass `--workdir` and/or `--workspace-only` to customize or lock down the workspace:
 
 ```bash
-dotrack mirror up --background --workdir /workspace
+# Persist in background using default ~/.dotrack/workspace
+dotrack mirror up --background
+
+# Custom workspace locked down with sandbox mode
+dotrack mirror up --background --workdir /workspace --workspace-only
 ```
+
+Workspace precedence (highest → lowest): CLI `--workdir` > env `DOTRACK_MIRROR__WORKDIR` > profile `workDir` > host config `mirror:workDir` > default `~/.dotrack/workspace` (expands `~`, `~/`, `~\`, never `~otheruser`; missing non-default directories exit with code `2`). If the workspace overlaps host config or data directories, a `[mirror:workspace_overlap]` security warning is emitted to `stderr`.
 
 The background agent automatically reconnects after network hiccups, Wi-Fi switches, or sleep/wake cycles.
 
@@ -39,13 +45,21 @@ dotrack mirror service uninstall
 
 > In Linux containers that fall back to a detached background process, `service status`, `service logs`, and `service stop` (or `disconnect --agent`) still work cleanly; however, the process does not auto-start after a container restart—re-run `dotrack mirror up --background`.
 
-## Live Status (`status`)
+## Live Status (`status`) & Workspace (`workspace`)
 
-Inspect local device ID, agent runtime state, active streams, and paired host count on any machine:
+Inspect local device ID, agent runtime state, active streams, workspace details (`workspace`: `path`, `source`, `exists`, `isDefault`, `restrictToWorkspace`; reflects live `RuntimeState.WorkDir` when the agent is running), and paired host count on any machine:
 
 ```bash
 dotrack mirror status
 dotrack mirror status --output json
+
+# Read-only workspace inspection (path, source, free disk space, sandbox flag, overlap warnings, stale update dirs)
+dotrack mirror workspace
+dotrack mirror workspace show --output json
+
+# Preview / remove direct non-symlink .dotrack-mirror-update-* staging dirs inside the workspace
+dotrack mirror workspace clean --dry-run
+dotrack mirror workspace clean --output json
 ```
 
 ## Disconnecting & Revoking Access
@@ -112,6 +126,7 @@ Key policy options:
 | `--allow <commands>` | Allow only these executables (comma-separated or repeatable) |
 | `--deny <commands>` | Explicitly block these executables (overrides `--allow`) |
 | `--allow-cwd <dirs>` | Restrict command working directories (and file transfer roots unless `allowedTransferRoots` is set) |
+| `--workspace-only` | Lock `allowedCwds` (and default `allowedTransferRoots`) to the active workspace; also configurable via `mirror:restrictToWorkspace=true` or `DOTRACK_MIRROR__RESTRICTTOWORKSPACE=true`. Rejects out-of-workspace base or `devicePolicies` overrides with exit code `2` and normalizes empty per-device lists to `null` |
 | `--no-shell` | Unconditionally disallow remote `--shell` execution |
 | `--allow-env <keys>` | Environment variable names permitted from controllers in allowlist mode |
 | `--require-e2ee` | Require end-to-end encryption for all commands and transfers (rejects `--detach`) |
@@ -188,6 +203,7 @@ Run `dotrack config path` at any time to see active directories (or override eve
 | Linux | `~/.config/dotrack` | `~/.local/share/dotrack` |
 
 - **Mirror data files**: Stored under `<DataDir>/mirror/` (paired hosts, trust store, aliases, `logs/agent-<profile>.log`, `audit.jsonl`).
+- **Mirror default workspace**: `~/.dotrack/workspace` (physically isolated from host config/data directories; avoid pointing `--workdir` at `<ConfigDir>` or `<DataDir>` or their parent/child directories).
 - **Private keys & short-lived tokens**: Never written in plaintext to `config.json`—protected by DPAPI on Windows, Login Keychain on macOS, or user-only `0600` files on headless Linux when enabled.
 
 ---

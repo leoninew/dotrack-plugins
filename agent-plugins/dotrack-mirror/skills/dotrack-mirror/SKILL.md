@@ -56,11 +56,12 @@ dotrack mirror up --background    # 短别名 -b
 dotrack mirror up
 dotrack mirror up --output json
 
-# 4. 常用参数：显式指定中继（自动持久化到当前 Profile）、自定义节点 ID、工作目录与多用/长效口令
+# 4. 常用参数：显式指定中继（自动持久化到当前 Profile）、自定义节点 ID、工作目录（默认 ~/.dotrack/workspace）、沙箱与多用/长效口令
 dotrack mirror up \
   -r https://relay.example.com \
   -a office-win \
   --workdir D:/work \
+  --workspace-only \
   --join-code-ttl 3600 \
   --join-code-uses 5
 
@@ -96,6 +97,8 @@ dotrack mirror up \
   --require-e2ee
 ```
 
+- **`--workspace-only` 与远端 `~` 展开**：`up`（含 `-b`）与 `service install` 缺省自动创建并使用 `~/.dotrack/workspace`；开启 `--workspace-only` 或 `mirror:restrictToWorkspace=true` 后自动锁定 `allowedCwds`/`allowedTransferRoots`（越界冲突返回退出码 `2`）。远端 `EXEC_OPEN.Cwd` 与 `FILE_OPEN.RemotePath` 均在规范化与符号链接逃逸校验前展开 `~`/`~/`/`~\`（不展开 `~otheruser`）。
+
 完整策略 JSON（含逐设备 `devicePolicies` 与文件传输白名单）见 [references/reference.zh-CN.md](references/reference.zh-CN.md#3-被控端策略文件与安全规则)。
 
 ### 2.3 用户级后台服务运维（免管理员 / 免 `sudo`）
@@ -107,7 +110,7 @@ dotrack mirror service status [--output json]  # 聚合系统服务状态与 run
 dotrack mirror service logs --lines 100        # 查看后台运行日志尾部（1–5000，默认 50）
 dotrack mirror service stop                    # 优先经控制面优雅停机并停止系统服务
 dotrack mirror service start                   # 启动已安装服务
-dotrack mirror service install [--no-start]    # 仅重装/刷新服务定义
+dotrack mirror service install [--workdir <dir>] [--workspace-only] [--no-start]    # 仅重装/刷新服务定义（默认写入 ~/.dotrack/workspace）
 dotrack mirror service uninstall               # 优雅停机并卸载用户级服务定义
 dotrack mirror update --check [--output json]  # 仅检查可用更新（零写入、零重启）
 dotrack mirror update [--local] [--version <ver|latest>] [--source <baseUrl|github>] [--archive <path> [--sha256 <hex>]] [--no-restart] [--allow-foreground-stop] [--prune] [--force]
@@ -118,7 +121,9 @@ dotrack mirror update --all [--tag <tag>] [--concurrency 2] [--check|--dry-run] 
 ### 2.4 被控端观测、信任治理与紧急断开
 
 ```bash
-dotrack mirror status [--output json]
+dotrack mirror status [--output json]          # 含 workspace（path/source/exists/isDefault/restrictToWorkspace）
+dotrack mirror workspace [show] [--output json] # 只读检视工作区路径、可用空间、重叠告警与遗留更新目录
+dotrack mirror workspace clean [--dry-run] [--output json] # 仅清理一级非符号链接 .dotrack-mirror-update-* 目录
 dotrack mirror device show [--output json]
 dotrack mirror device rotate --label "Host-2026"
 dotrack mirror trust list [--include-revoked] [--output json]
@@ -159,7 +164,7 @@ dotrack mirror targets [--tag <tag>]
 dotrack mirror capabilities [agentId]                # 别名：mirror caps
 ```
 
-> 顶层 `mirror` 简写为 `m`，`exec` 简写为 `x`。执行 `dotrack mirror shortcut install` 可生成跨平台 `dm` / `dm.cmd`：`dm hostname`、`dm @win whoami`、`dm hosts --probe`、`dm cp ./a win:a`。
+> 顶层 `mirror` 简写为 `m`，`exec` 简写为 `x`。执行 `dotrack mirror shortcut install` 可生成跨平台 `dm` / `dm.cmd`（已包含 `workspace` 子命令）：`dm hostname`、`dm @win whoami`、`dm hosts --probe`、`dm cp ./a win:a`、`dm workspace`。
 
 ### 3.3 远端命令执行（`mirror exec` / `mirror x`）
 

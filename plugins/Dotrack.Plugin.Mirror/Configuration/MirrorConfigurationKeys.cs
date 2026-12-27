@@ -18,6 +18,9 @@ public static class MirrorConfigurationKeys
     /// <summary>Default working directory used by <c>mirror agent</c>.</summary>
     public const string WorkDir = "mirror:workDir";
 
+    /// <summary>Whether <c>mirror agent</c> restricts allowed working directories and file transfers to its workspace directory.</summary>
+    public const string RestrictToWorkspace = "mirror:restrictToWorkspace";
+
     /// <summary>Default capability/routing tags advertised by <c>mirror agent</c>.</summary>
     public const string Tags = "mirror:tags";
 

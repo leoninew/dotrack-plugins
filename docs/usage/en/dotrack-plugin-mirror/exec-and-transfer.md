@@ -50,7 +50,7 @@ dotrack mirror exec --output json -- hostname
 | Option | Description | Default |
 | --- | --- | --- |
 | `-t, --target <alias\|ID>` | Target host for this run | Active default host |
-| `--cwd <path>` | Remote working directory | Agent startup dir (or `--workdir`) |
+| `--cwd <path>` | Remote working directory (expands `~`/`~/`/`~\` on the agent, never `~otheruser`; checked after expansion against policy and symlink escapes) | Agent workspace (default `~/.dotrack/workspace`) |
 | `-e, --env KEY=VALUE` | Inject environment variable into remote process (repeatable) | None |
 | `--shell` | Execute via remote shell (`cmd.exe` on Windows, `/bin/sh` on Unix) | Off |
 | `--timeout <sec>` | Execution timeout; kills remote process tree on expiry | Agent default |
@@ -91,7 +91,7 @@ dotrack mirror jobs cancel <jobId> -t build
 
 Transfers support chunked sliding-window streaming, automatic single-file resume, end-to-end encryption by default, and overwrite protection by default.
 
-Relative remote paths resolve against the agent's `--workdir` (or startup directory).
+Relative remote paths resolve against the agent's workspace (default `~/.dotrack/workspace`, or `--workdir`). Remote paths also expand `~`, `~/`, and `~\` against the agent user's home directory (never `~otheruser`) **before** canonicalization, symlink resolution, and `allowedTransferRoots` / `--workspace-only` enforcement.
 
 ### Using `cp` (`scp`-Style Syntax)
 

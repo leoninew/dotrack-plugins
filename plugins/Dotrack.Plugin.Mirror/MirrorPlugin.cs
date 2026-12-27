@@ -16,6 +16,7 @@ using Dotrack.Plugin.Mirror.Service;
 using Dotrack.Plugin.Mirror.Shortcuts;
 using Dotrack.Plugin.Mirror.Transfer;
 using Dotrack.Plugin.Mirror.Update;
+using Dotrack.Plugin.Mirror.Workspace;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -59,6 +60,8 @@ public sealed class MirrorPlugin : IDotrackPlugin
         builder.Services.TryAddSingleton<IServiceProcessRunner, SystemServiceProcessRunner>();
         builder.Services.TryAddSingleton<IServicePlatformProvider>(static sp =>
             new SystemServicePlatformProvider(sp.GetRequiredService<IEnvironmentVariableProvider>()));
+        builder.Services.TryAddSingleton<MirrorWorkspaceResolver>(static sp =>
+            new MirrorWorkspaceResolver(sp.GetRequiredService<IServicePlatformProvider>()));
         builder.Services.TryAddSingleton<AgentServiceManager>();
         builder.Services.TryAddSingleton<MirrorShortcutManager>();
         builder.Services.TryAddSingleton<IUpdatePrecheckProcessRunner, SystemUpdatePrecheckProcessRunner>();
@@ -118,6 +121,10 @@ public sealed class MirrorPlugin : IDotrackPlugin
         builder.AddCommand<MirrorUseCommand>();
         builder.AddCommand<MirrorStatusCommand>();
         builder.AddCommand<MirrorDisconnectCommand>();
+
+        builder.AddCommand<MirrorWorkspaceCommand>();
+        builder.AddCommand<MirrorWorkspaceShowCommand>();
+        builder.AddCommand<MirrorWorkspaceCleanCommand>();
 
         builder.AddCommand<MirrorServiceCommand>();
         builder.AddCommand<MirrorServiceInstallCommand>();
