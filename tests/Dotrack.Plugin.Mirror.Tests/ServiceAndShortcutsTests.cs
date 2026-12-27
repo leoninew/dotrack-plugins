@@ -426,6 +426,43 @@ public sealed class ServiceAndShortcutsTests : IDisposable
     }
 
     [Fact]
+    public async Task MacOs_InstallNoStart_WritesPlistWithoutCallingLaunchctlUnload()
+    {
+        var dataDir = Path.Combine(_tempRoot, "mac-nostart-data");
+        var calls = new List<(string FileName, IReadOnlyList<string> Args)>();
+        var runner = new FakeServiceProcessRunner((file, args) =>
+        {
+            calls.Add((file, args.ToArray()));
+            return new ServiceProcessResult(0, string.Empty, string.Empty);
+        });
+        var macHome = Path.Combine(_tempRoot, "mac-nostart-home");
+        var platform = new FakeServicePlatformProvider
+        {
+            Platform = ServicePlatformKind.MacOS,
+            UserHomeDirectory = macHome,
+            CurrentProcessPath = "/opt/dotrack/dotrack",
+        };
+        var controlPlane = new AgentControlPlane(new AgentRuntimeStateStore(isPidAlive: static _ => false), new AgentControlCommandStore(), new TrustedDeviceStore(), new JoinCodeStore());
+        var manager = new AgentServiceManager(runner, platform, controlPlane);
+
+        var installRes = await manager.InstallAsync(new AgentServiceInstallOptions
+        {
+            DataDirectory = dataDir,
+            ProfileName = "default",
+            AgentId = "mac-agent",
+            WorkDir = Path.Combine(macHome, ".dotrack", "workspace"),
+            StartImmediately = false,
+        });
+
+        Assert.True(installRes.Ok);
+        Assert.True(installRes.Installed);
+        Assert.False(installRes.Running);
+        Assert.True(File.Exists(installRes.DefinitionPath));
+        Assert.Contains(Path.Combine(macHome, ".dotrack", "workspace"), File.ReadAllText(installRes.DefinitionPath), StringComparison.Ordinal);
+        Assert.DoesNotContain(calls, static c => c.FileName == "launchctl");
+    }
+
+    [Fact]
     public async Task MirrorServiceLogsCommand_ReadsTailLinesWithSharedFileAccess()
     {
         var runtimeStore = new AgentRuntimeStateStore(isPidAlive: static _ => false);

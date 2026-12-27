@@ -311,16 +311,16 @@ public sealed class AgentServiceManager
 
             case ServicePlatformKind.MacOS:
             {
-                // Unload any stale registration best-effort before loading updated plist.
-                _ = await _processRunner.RunAsync(
-                    "launchctl",
-                    ["unload", "-w", spec.DefinitionPath],
-                    cancellationToken).ConfigureAwait(false);
-
                 var running = false;
                 int? readyPid = null;
                 if (options.StartImmediately)
                 {
+                    // Unload any stale registration best-effort only when immediately loading the updated plist.
+                    _ = await _processRunner.RunAsync(
+                        "launchctl",
+                        ["unload", "-w", spec.DefinitionPath],
+                        cancellationToken).ConfigureAwait(false);
+
                     var load = await _processRunner.RunAsync(
                         "launchctl",
                         ["load", "-w", spec.DefinitionPath],
