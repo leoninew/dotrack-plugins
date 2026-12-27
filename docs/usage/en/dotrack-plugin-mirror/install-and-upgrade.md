@@ -41,7 +41,7 @@ Download the latest release for your platform from [GitHub Releases (`dotrack-pl
 | Linux x64 (`uname -m` = `x86_64`) | `linux-x64` | `dotrack-plugin-mirror-<ver>-linux-x64.tar.gz` |
 | Linux ARM64 (`uname -m` = `aarch64`) | `linux-arm64` | `dotrack-plugin-mirror-<ver>-linux-arm64.tar.gz` |
 
-Download and extract example (replace `<ver>` with the release version, e.g. `0.2.8`):
+Download and extract example (replace `<ver>` with the release version, e.g. `0.2.9`):
 
 ```bash
 # Windows (replace win-x64 with win-arm64 for ARM64)
@@ -188,7 +188,7 @@ dotrack mirror update --archive ./dotrack-plugin-mirror-<ver>-<rid>.zip [--sha25
 - **Route 2 (Host + Plugin)**:
   - `dotrack mirror update` delegates the plugin-layer update (`dotrack plugin upgrade` or offline `.nupkg`) and prints the host upgrade hint (e.g. `dotnet tool update -g Dotrack.Host`) without modifying global tools automatically.
 - **Custom source configuration (no hardcoded private endpoints)**: `dotrack config set mirror:updateBaseUrl https://releases.example.com/dotrack/bundles --base` (or env `DOTRACK_MIRROR__UPDATEBASEURL`).
-- Remote single-host and fleet updates (direct pull first, automatic `mirror push` fallback for `--archive`, network failures, or legacy agents, followed by `generation` + `doctor` verification):
+- Remote single-host and fleet updates (requires remote hosts running `dotrack-plugin-mirror 0.2.8+`; direct pull first, automatic `mirror push` fallback for `--archive` or network failures, followed by `generation` + `doctor` verification):
   ```bash
   # Remote single-host update, check, or dry-run
   dotrack mirror update -t <alias|agentId> [--version <ver|latest>] [--source <baseUrl|github>] [--check|--dry-run] [--output json]

@@ -32,7 +32,7 @@ dotrack mirror up --background -r https://relay.example.com
 Sample output (send the final line to your controller):
 
 ```text
-  Version     : 0.2.8
+  Version     : 0.2.9
   Agent ID    : win-office-a3f9c2
   Relay       : https://relay.example.com
   Fingerprint : 0123456789abcdef
