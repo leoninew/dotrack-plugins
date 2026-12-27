@@ -167,19 +167,33 @@ public sealed class AgentExecutionTests : IDisposable
         var lines = auditContent.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(2, lines.Length);
 
-        using var firstAudit = JsonDocument.Parse(lines[0]);
-        Assert.Equal("req_bad_auth", firstAudit.RootElement.GetProperty("requestId").GetString());
-        Assert.Equal(MirrorErrorCodes.DeviceTokenExpired, firstAudit.RootElement.GetProperty("outcome").GetString());
+        var docs = lines.Select(static line => JsonDocument.Parse(line)).ToArray();
+        try
+        {
+            var byRequestId = docs.ToDictionary(
+                static d => d.RootElement.GetProperty("requestId").GetString() ?? string.Empty,
+                static d => d.RootElement,
+                StringComparer.Ordinal);
 
-        using var secondAudit = JsonDocument.Parse(lines[1]);
-        Assert.Equal("req_good_auth", secondAudit.RootElement.GetProperty("requestId").GetString());
-        Assert.Equal("completed", secondAudit.RootElement.GetProperty("outcome").GetString());
-        Assert.Equal("device", secondAudit.RootElement.GetProperty("authMethod").GetString());
-        Assert.Equal(auth.ClientDeviceId, secondAudit.RootElement.GetProperty("clientDeviceId").GetString());
-        Assert.Equal(auth.GrantId, secondAudit.RootElement.GetProperty("grantId").GetString());
-        Assert.Equal(0, secondAudit.RootElement.GetProperty("exitCode").GetInt32());
-        var envKeys = secondAudit.RootElement.GetProperty("envKeys").EnumerateArray().Select(static e => e.GetString()).ToArray();
-        Assert.Contains("MY_SECRET_KEY", envKeys);
+            Assert.True(byRequestId.TryGetValue("req_bad_auth", out var firstAudit));
+            Assert.Equal(MirrorErrorCodes.DeviceTokenExpired, firstAudit.GetProperty("outcome").GetString());
+
+            Assert.True(byRequestId.TryGetValue("req_good_auth", out var secondAudit));
+            Assert.Equal("completed", secondAudit.GetProperty("outcome").GetString());
+            Assert.Equal("device", secondAudit.GetProperty("authMethod").GetString());
+            Assert.Equal(auth.ClientDeviceId, secondAudit.GetProperty("clientDeviceId").GetString());
+            Assert.Equal(auth.GrantId, secondAudit.GetProperty("grantId").GetString());
+            Assert.Equal(0, secondAudit.GetProperty("exitCode").GetInt32());
+            var envKeys = secondAudit.GetProperty("envKeys").EnumerateArray().Select(static e => e.GetString()).ToArray();
+            Assert.Contains("MY_SECRET_KEY", envKeys);
+        }
+        finally
+        {
+            foreach (var doc in docs)
+            {
+                doc.Dispose();
+            }
+        }
     }
 
     [Fact]

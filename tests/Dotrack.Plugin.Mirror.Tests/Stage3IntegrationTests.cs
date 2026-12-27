@@ -112,16 +112,33 @@ public sealed class Stage3IntegrationTests : IDisposable
         Assert.Equal(MirrorErrorCodes.PolicyDenied, payload2.Code);
 
         var lines = await WaitForFileLinesAsync(auditPath, expectedLines: 2);
+        Assert.Equal(2, lines.Length);
         var allText = string.Join('\n', lines);
         Assert.DoesNotContain(auth.DeviceToken, allText, StringComparison.Ordinal);
 
-        using var doc1 = JsonDocument.Parse(lines[0]);
-        Assert.Equal(MirrorErrorCodes.E2eeRequired, doc1.RootElement.GetProperty("outcome").GetString());
-        Assert.False(string.IsNullOrWhiteSpace(doc1.RootElement.GetProperty("policyReason").GetString()));
+        var docs = lines.Select(static line => JsonDocument.Parse(line)).ToArray();
+        try
+        {
+            var byRequestId = docs.ToDictionary(
+                static d => d.RootElement.GetProperty("requestId").GetString() ?? string.Empty,
+                static d => d.RootElement,
+                StringComparer.Ordinal);
 
-        using var doc2 = JsonDocument.Parse(lines[1]);
-        Assert.Equal(MirrorErrorCodes.PolicyDenied, doc2.RootElement.GetProperty("outcome").GetString());
-        Assert.Contains("curl", doc2.RootElement.GetProperty("policyReason").GetString(), StringComparison.Ordinal);
+            Assert.True(byRequestId.TryGetValue("req_no_e2ee", out var doc1));
+            Assert.Equal(MirrorErrorCodes.E2eeRequired, doc1.GetProperty("outcome").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(doc1.GetProperty("policyReason").GetString()));
+
+            Assert.True(byRequestId.TryGetValue("req_disallowed_cmd", out var doc2));
+            Assert.Equal(MirrorErrorCodes.PolicyDenied, doc2.GetProperty("outcome").GetString());
+            Assert.Contains("curl", doc2.GetProperty("policyReason").GetString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            foreach (var doc in docs)
+            {
+                doc.Dispose();
+            }
+        }
     }
 
     [Fact]
