@@ -251,7 +251,7 @@ public sealed class MirrorWorkspaceResolverTests : IDisposable
         var sandboxed = resolver.ApplyWorkspaceSandbox(unrestricted, workspace, restrictToWorkspace: true);
         Assert.NotNull(sandboxed.AllowedCwds);
         Assert.Single(sandboxed.AllowedCwds!);
-        Assert.Equal(Path.GetFullPath(workspace), sandboxed.AllowedCwds[0]);
+        Assert.Equal(AgentPolicyEvaluator.ResolvePathWithSymlinks(Path.GetFullPath(workspace)), sandboxed.AllowedCwds[0]);
         Assert.Equal(sandboxed.AllowedCwds, sandboxed.EffectiveAllowedTransferRoots);
 
         // Narrower subpaths + empty DevicePolicies arrays (must normalize to null to prevent bypass)
@@ -283,8 +283,9 @@ public sealed class MirrorWorkspaceResolverTests : IDisposable
         Assert.Null(normalized.DevicePolicies["dev-whitespace"].AllowedTransferRoots);
 
         var resolvedForDev = normalized.ResolveForDevice("dev-empty");
-        Assert.Equal([Path.GetFullPath(insideSub)], resolvedForDev.AllowedCwds);
-        Assert.Equal([Path.GetFullPath(insideSub)], resolvedForDev.EffectiveAllowedTransferRoots);
+        var canonicalInsideSub = AgentPolicyEvaluator.ResolvePathWithSymlinks(Path.GetFullPath(insideSub));
+        Assert.Equal([canonicalInsideSub], resolvedForDev.AllowedCwds);
+        Assert.Equal([canonicalInsideSub], resolvedForDev.EffectiveAllowedTransferRoots);
 
         // Base AllowedCwds outside workspace -> rejected
         Assert.Throws<CommandUsageException>(() =>
@@ -371,7 +372,7 @@ public sealed class MirrorWorkspaceResolverTests : IDisposable
             workspace,
             out var insideResolved);
         Assert.True(insideRes.Allowed, insideRes.Reason);
-        Assert.Equal(Path.GetFullPath(Path.Combine(insideSub, "a.txt")), insideResolved);
+        Assert.Equal(AgentPolicyEvaluator.ResolvePathWithSymlinks(Path.GetFullPath(Path.Combine(insideSub, "a.txt"))), insideResolved);
 
         // File transfer: ~\ws\sub\b.txt allowed
         var backslashRes = evaluator.EvaluateFileTransfer(
@@ -385,7 +386,7 @@ public sealed class MirrorWorkspaceResolverTests : IDisposable
             workspace,
             out var backslashResolved);
         Assert.True(backslashRes.Allowed, backslashRes.Reason);
-        Assert.Equal(Path.GetFullPath(Path.Combine(insideSub, "b.txt")), backslashResolved);
+        Assert.Equal(AgentPolicyEvaluator.ResolvePathWithSymlinks(Path.GetFullPath(Path.Combine(insideSub, "b.txt"))), backslashResolved);
 
         // File transfer: ~/outside/secret.txt denied
         var outsideRes = evaluator.EvaluateFileTransfer(
@@ -413,7 +414,7 @@ public sealed class MirrorWorkspaceResolverTests : IDisposable
             workspace,
             out var otherUserResolved);
         Assert.True(otherUserRes.Allowed, otherUserRes.Reason);
-        Assert.Equal(Path.GetFullPath(Path.Combine(workspace, "~otheruser", "file.txt")), otherUserResolved);
+        Assert.Equal(AgentPolicyEvaluator.ResolvePathWithSymlinks(Path.GetFullPath(Path.Combine(workspace, "~otheruser", "file.txt"))), otherUserResolved);
 
         // Exec CWD: ~/ws/sub allowed, ~/outside denied
         Assert.True(evaluator.Evaluate(new ExecOpenPayload { AgentId = "a", RequestId = "e1", Argv = ["echo"] }, "~/ws/sub").Allowed);
