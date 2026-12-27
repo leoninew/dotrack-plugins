@@ -720,6 +720,51 @@ public sealed class RemoteUpdateOrchestratorTests : IDisposable
             orchestrator.ExecuteAsync(new RemoteUpdateRequest { All = true, Concurrency = 9 }, ctx));
     }
 
+    [Fact]
+    public async Task ExecuteAsync_DetectsRolledBackRemoteUpdateStateAfterReconnect_EvenOnForceSameVersion()
+    {
+        var (ctx, trustStore) = SetupControllerWithHosts(("win-box", "winbox", "https://relay.example.com", []));
+        var transport = new FakeRemoteTransport();
+        var pingCount = 0;
+        transport.OnPing = (_, _) =>
+        {
+            pingCount++;
+            return new RemotePingOutcome(true, true, pingCount == 1 ? 14 : 15, null, null);
+        };
+        transport.OnExec = (_, argv) =>
+        {
+            if (argv is ["dotrack", "mirror", "update", "--local", ..])
+            {
+                return new RemoteExecOutcome(true, 0, """{"ok":true,"status":"scheduled","updateId":"upd-bom-1","restartTriggered":true,"message":"scheduled"}""", string.Empty, null, null);
+            }
+
+            if (argv is ["/bin/sh", "-c", var script] && script.Contains("update-state.json", StringComparison.Ordinal))
+            {
+                return new RemoteExecOutcome(true, 0, "\uFEFF{\"updateId\":\"upd-bom-1\",\"stage\":\"rolled_back\",\"rolledBack\":true,\"errorCode\":\"update_failed\",\"errorMessage\":\"path too long\"}", string.Empty, null, null);
+            }
+
+            return HandleStandardModernHost(argv, "0.2.8", "0.2.8", restarted: pingCount > 1, directPullOk: true);
+        };
+
+        var orchestrator = CreateOrchestrator(
+            transport,
+            new FakeBundleManager(),
+            new FakeClientControlPlane(trustStore, ctx.Paths.DataDirectory),
+            trustStore);
+
+        var res = await orchestrator.ExecuteAsync(
+            new RemoteUpdateRequest { TargetSelector = "winbox", Version = "0.2.8", Force = true, VerifyTimeoutSeconds = 10 },
+            ctx);
+
+        Assert.False(res.Ok);
+        var item = Assert.Single(res.Results);
+        Assert.Equal("failed", item.Status);
+        Assert.True(item.RolledBack);
+        Assert.Equal(15, item.GenerationAfter);
+        Assert.Equal(MirrorErrorCodes.UpdateFailed, item.ErrorCode);
+        Assert.Contains("path too long", item.ErrorMessage, StringComparison.Ordinal);
+    }
+
     private RemoteUpdateOrchestrator CreateOrchestrator(
         IRemoteUpdateTransport transport,
         IMirrorBundleUpdateManager bundleManager,

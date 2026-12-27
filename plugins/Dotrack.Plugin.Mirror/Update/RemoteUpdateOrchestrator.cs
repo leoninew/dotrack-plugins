@@ -394,6 +394,7 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
         var status = "scheduled";
         string? hostUpgradeHint = null;
         string? triggerMessage = null;
+        string? remoteUpdateId = null;
         bool rolledBack = false;
 
         try
@@ -559,6 +560,7 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
                         status = parsedDirect.Status ?? "scheduled";
                         hostUpgradeHint = parsedDirect.HostUpgradeHint;
                         triggerMessage = parsedDirect.Message;
+                        remoteUpdateId = parsedDirect.UpdateId;
                         restartExpected = parsedDirect.RestartTriggered && !request.NoRestart;
                         distributionUsed = "direct_pull";
                         dispatched = true;
@@ -707,6 +709,7 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
                         status = parsed.Status ?? "scheduled";
                         hostUpgradeHint = parsed.HostUpgradeHint;
                         triggerMessage = parsed.Message;
+                        remoteUpdateId = parsed.UpdateId;
                         restartExpected = parsed.RestartTriggered && !request.NoRestart;
                     }
                     else
@@ -804,6 +807,49 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
                 }
 
                 generationAfter = reconnect.Generation;
+
+                // Inspect remote update-state.json even after reconnect: a rollback also restarts
+                // the service and increments generation, which would otherwise mask a failed --force update.
+                var postState = await TryReadRemoteUpdateStateAsync(target, context, probe.Os, cancellationToken)
+                    .ConfigureAwait(false);
+                if (postState is not null &&
+                    (string.IsNullOrWhiteSpace(remoteUpdateId) ||
+                     string.Equals(postState.UpdateId, remoteUpdateId, StringComparison.Ordinal)) &&
+                    (postState.RolledBack ||
+                     string.Equals(postState.Stage, "rolled_back", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(postState.Stage, "failed", StringComparison.OrdinalIgnoreCase)))
+                {
+                    rolledBack = postState.RolledBack ||
+                        string.Equals(postState.Stage, "rolled_back", StringComparison.OrdinalIgnoreCase);
+                    var stateErrCode = postState.ErrorCode ?? MirrorErrorCodes.UpdateFailed;
+                    var stateErrMsg = rolledBack
+                        ? $"Remote host '{display}' rolled back after failing update ({postState.ErrorMessage ?? "unknown error"})."
+                        : $"Remote host '{display}' reported failed update state ({postState.ErrorMessage ?? "unknown error"}).";
+
+                    return new RemoteHostUpdateResult
+                    {
+                        Target = display,
+                        AgentId = target.AgentId,
+                        Alias = target.Alias,
+                        Ok = false,
+                        Status = "failed",
+                        Rid = probe.Rid,
+                        FromVersion = probe.PluginVersion,
+                        ToVersion = probe.PluginVersion ?? targetVersion,
+                        FromHostVersion = probe.HostVersion,
+                        InstallKind = probe.InstallKind,
+                        SupportsMirrorUpdate = probe.SupportsMirrorUpdate,
+                        DistributionMode = distributionUsed,
+                        Changed = false,
+                        RestartTriggered = true,
+                        RolledBack = rolledBack,
+                        GenerationBefore = probe.GenerationBefore,
+                        GenerationAfter = generationAfter,
+                        ErrorCode = stateErrCode,
+                        ErrorMessage = stateErrMsg,
+                        Warnings = warnings,
+                    };
+                }
 
                 var verifyOutcome = await VerifyPostUpdateHealthAsync(
                     target,
@@ -1475,7 +1521,8 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
 
             if (res.TransportOk && !string.IsNullOrWhiteSpace(res.Stdout))
             {
-                return JsonSerializer.Deserialize<MirrorUpdateStateRecord>(res.Stdout.Trim(), new JsonSerializerOptions(JsonSerializerDefaults.Web)
+                var json = res.Stdout.Trim().TrimStart('\uFEFF');
+                return JsonSerializer.Deserialize<MirrorUpdateStateRecord>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web)
                 {
                     PropertyNameCaseInsensitive = true,
                 });
@@ -1594,6 +1641,7 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
                 return new RemoteUpdateCommandOutput(
                     Ok: ok,
                     Status: GetString(root, "status"),
+                    UpdateId: GetString(root, "updateId"),
                     RestartTriggered: TryGetBool(root, "restartTriggered") ?? false,
                     HostUpgradeHint: GetString(root, "hostUpgradeHint"),
                     ErrorCode: GetString(root, "errorCode"),
@@ -1609,6 +1657,7 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
         return new RemoteUpdateCommandOutput(
             Ok: false,
             Status: null,
+            UpdateId: null,
             RestartTriggered: false,
             HostUpgradeHint: null,
             ErrorCode: errorCode,
@@ -2100,6 +2149,7 @@ public sealed partial class RemoteUpdateOrchestrator : IRemoteUpdateOrchestrator
     private sealed record RemoteUpdateCommandOutput(
         bool Ok,
         string? Status,
+        string? UpdateId,
         bool RestartTriggered,
         string? HostUpgradeHint,
         string? ErrorCode,

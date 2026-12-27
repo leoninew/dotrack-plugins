@@ -51,8 +51,26 @@ function Write-State([string]$stage, [bool]$rolledBack, [string]$errorCode, [str
   $dir = Split-Path -Parent $stateFile
   if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
   $tmp = "$stateFile.tmp"
-  $obj | ConvertTo-Json -Depth 4 | Set-Content -Path $tmp -Encoding UTF8
+  $json = ($obj | ConvertTo-Json -Depth 4)
+  [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
   Move-Item -Path $tmp -Destination $stateFile -Force
+}
+
+function Copy-DirectorySafe([string]$sourceDir, [string]$destDir) {
+  if (-not (Test-Path $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
+  $robocopy = Get-Command robocopy.exe -ErrorAction SilentlyContinue
+  if ($robocopy) {
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $rcOut = (& $robocopy.Source $sourceDir $destDir /E /NFL /NDL /NJH /NJS /NC /NS /NP 2>&1 | Out-String)
+    $rcCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
+    if ($rcCode -ge 8) {
+      throw "robocopy failed copying '$sourceDir' to '$destDir' (exit $rcCode): $($rcOut.Trim())"
+    }
+    return
+  }
+  Copy-Item -Path $sourceDir -Destination $destDir -Recurse -Force
 }
 
 function Wait-FileUnlocked([string]$path, [int]$timeoutSec) {
@@ -79,7 +97,7 @@ function Restore-Backup {
     $dst = Join-Path $appDir $sub
     if (Test-Path $src) {
       if (Test-Path $dst) { Remove-Item -Path $dst -Recurse -Force }
-      Copy-Item -Path $src -Destination $dst -Recurse -Force
+      Copy-DirectorySafe $src $dst
     }
   }
 }
@@ -113,7 +131,7 @@ try {
   if (Test-Path $hostBin) { Copy-Item -Path $hostBin -Destination (Join-Path $backupDir 'dotrack.exe') -Force }
   foreach ($sub in @('bundled-plugins', 'defaults')) {
     $src = Join-Path $appDir $sub
-    if (Test-Path $src) { Copy-Item -Path $src -Destination (Join-Path $backupDir $sub) -Recurse -Force }
+    if (Test-Path $src) { Copy-DirectorySafe $src (Join-Path $backupDir $sub) }
   }
   $swapped = $true
   Copy-Item -Path (Join-Path $stagedDir 'dotrack.exe') -Destination $hostBin -Force
@@ -122,7 +140,7 @@ try {
     $dst = Join-Path $appDir $sub
     if (Test-Path $src) {
       if (Test-Path $dst) { Remove-Item -Path $dst -Recurse -Force }
-      Copy-Item -Path $src -Destination $dst -Recurse -Force
+      Copy-DirectorySafe $src $dst
     }
   }
   if ($restartService) {

@@ -215,7 +215,7 @@ public sealed partial class MirrorBundleUpdateManager : IMirrorBundleUpdateManag
         Directory.CreateDirectory(request.StagingRootDirectory);
         var stagingDir = Path.Combine(
             Path.GetFullPath(request.StagingRootDirectory),
-            $"stage-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}");
+            $"s-{Guid.NewGuid().ToString("N")[..12]}");
         Directory.CreateDirectory(stagingDir);
 
         try
@@ -432,7 +432,7 @@ public sealed partial class MirrorBundleUpdateManager : IMirrorBundleUpdateManag
             shaVerified = true;
         }
 
-        var extractDir = Path.Combine(stagingDir, "extracted");
+        var extractDir = Path.Combine(stagingDir, "x");
         ExtractArchiveSafely(fullArchivePath, archiveKind, extractDir);
 
         if (archiveKind == MirrorUpdateArchiveKind.Nupkg)
@@ -555,7 +555,7 @@ public sealed partial class MirrorBundleUpdateManager : IMirrorBundleUpdateManag
 
             File.Move(tempDownloadPath, downloadPath, overwrite: true);
 
-            var extractDir = Path.Combine(stagingDir, "extracted");
+            var extractDir = Path.Combine(stagingDir, "x");
             ExtractArchiveSafely(downloadPath, archiveKind, extractDir);
 
             var (bundleRoot, hostBinaryPath) = LocateExtractedBundle(extractDir, rid);
