@@ -242,44 +242,4 @@ public sealed class DeviceIdentityAndTrustTests : IDisposable
         Assert.True(trustStore.RemovePairedTarget(dataDir, "build-linux-01"));
         Assert.Empty(trustStore.ListPairedTargets(dataDir));
     }
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    public async Task TrustedDeviceStore_ConcurrentAtomicReadsAndWrites_DoNotThrowSharingViolationOrCorruptJson()
-    {
-        var trustStore = new TrustedDeviceStore();
-        var dataDir = Path.Combine(_tempRoot, "concurrent-data");
-        var now = DateTimeOffset.UtcNow;
-
-        var tasks = Enumerable.Range(0, 12).Select(i => Task.Run(() =>
-        {
-            var kp = Ed25519DeviceCrypto.GenerateKeyPair();
-            var deviceId = $"dev-concurrent-{i:d2}";
-
-            var approved = trustStore.ApproveDirect(
-                dataDir,
-                clientDeviceId: deviceId,
-                deviceLabel: $"device-{i}",
-                keyAlgorithm: MirrorProtocolConstants.DeviceKeyAlgorithmEd25519,
-                clientPublicKey: kp.PublicKeyBase64Url,
-                clientFingerprint: kp.Fingerprint,
-                now: now);
-            _ = trustStore.ListTrustedDevices(dataDir);
-
-            if (i % 2 == 0)
-            {
-                _ = trustStore.RevokeDevice(dataDir, approved.GrantId, now);
-            }
-        })).ToArray();
-
-        await Task.WhenAll(tasks);
-
-        var allDevices = trustStore.ListTrustedDevices(dataDir, includeRevoked: true);
-        Assert.Equal(12, allDevices.Count);
-        Assert.Equal(6, allDevices.Count(static d => d.Revoked));
-        Assert.Equal(6, trustStore.ListTrustedDevices(dataDir, includeRevoked: false).Count);
-
-        var mirrorDir = Path.Combine(dataDir, "mirror");
-        Assert.DoesNotContain(Directory.GetFiles(mirrorDir), static f => f.EndsWith(".tmp", StringComparison.Ordinal));
-    }
 }

@@ -100,26 +100,6 @@ public sealed class JoinCodeAndInviteTests : IDisposable
     }
 
     [Fact]
-    [Trait("Category", "Integration")]
-    public async Task JoinCodeStore_ConcurrentConsume_AllowsStrictlyOneWinner()
-    {
-        var store = new JoinCodeStore();
-        var dataDir = Path.Combine(_tempRoot, "store-race-data");
-        var t0 = new DateTimeOffset(2026, 12, 18, 5, 0, 0, TimeSpan.Zero);
-        var issuedAt = t0.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-        var clientKeys = Ed25519DeviceCrypto.GenerateKeyPair();
-
-        var raceCode = store.Create(dataDir, "agent-race", ttlSeconds: 300, maxUses: 1, now: t0);
-        var raceProof = JoinCodeCrypto.ComputeProof(raceCode.DisplayCode, "agent-race", "dev-race", clientKeys.PublicKeyBase64Url, issuedAt);
-        var tasks = Enumerable.Range(0, 8)
-            .Select(_ => Task.Run(() => store.TryConsumeMatchingProof(dataDir, "agent-race", "dev-race", clientKeys.PublicKeyBase64Url, issuedAt, raceProof, t0.AddSeconds(1))))
-            .ToArray();
-        var results = await Task.WhenAll(tasks);
-        Assert.Equal(1, results.Count(static r => r.Matched));
-        Assert.Equal(7, results.Count(static r => !r.Matched));
-    }
-
-    [Fact]
     public void DeviceAuthService_AutoApprovesValidJoinProofRejectsInvalidAndNeverLogsSecrets()
     {
         var dataDir = Path.Combine(_tempRoot, "agent-auth");

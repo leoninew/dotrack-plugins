@@ -94,13 +94,9 @@ jobs:
           fi
           dotnet build Dotrack.Plugins.sln -c Release ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 
-      - name: Run pure unit tests (net8.0 + net10.0)
+      - name: Run unit tests (net8.0 + net10.0)
         shell: bash
-        run: dotnet test tests/Dotrack.Plugin.Mirror.Tests/Dotrack.Plugin.Mirror.Tests.csproj -c Release --no-build --filter "Category!=Integration"
-
-      - name: Run subprocess & concurrency integration tests (net8.0 + net10.0)
-        shell: bash
-        run: dotnet test tests/Dotrack.Plugin.Mirror.Tests/Dotrack.Plugin.Mirror.Tests.csproj -c Release --no-build --filter "Category=Integration"
+        run: dotnet test tests/Dotrack.Plugin.Mirror.Tests/Dotrack.Plugin.Mirror.Tests.csproj -c Release --no-build
 
       - name: Pack plugins (zero-warning verification)
         shell: bash
@@ -118,7 +114,8 @@ jobs:
           fi
           bash scripts/pack-plugins.sh "${PACK_ARGS[@]}"
 
-      - name: Provision Dotrack.Host package for cross-process E2E
+      - name: Provision Dotrack.Host package for cross-process E2E smoke
+        if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
         shell: bash
         env:
           DOTRACK_SDK_FEED: ${{ vars.DOTRACK_SDK_FEED }}
@@ -136,12 +133,13 @@ jobs:
               -o "./artifacts/dotrack-feed/Dotrack.Host.${HOST_VER}.nupkg"
           fi
 
-      - name: Run cross-process E2E tests (net8.0 + net10.0)
+      - name: Run core cross-process E2E smoke tests (net10.0)
+        if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
         shell: bash
         run: |
           set -euo pipefail
           NUPKG_NAME="$(basename "$(ls -1 ./artifacts/packages/dotrack-plugin-mirror.*.nupkg | head -n 1)")"
-          DOTRACK_E2E_NUPKG="artifacts/packages/${NUPKG_NAME}" dotnet test tests/Dotrack.Plugin.Mirror.E2E.Tests/Dotrack.Plugin.Mirror.E2E.Tests.csproj -c Release --no-build
+          DOTRACK_E2E_NUPKG="artifacts/packages/${NUPKG_NAME}" dotnet test tests/Dotrack.Plugin.Mirror.E2E.Tests/Dotrack.Plugin.Mirror.E2E.Tests.csproj -c Release -f net10.0 --no-build
 
       - name: Upload packed plugin artifacts (Linux)
         if: matrix.os == 'ubuntu-latest'

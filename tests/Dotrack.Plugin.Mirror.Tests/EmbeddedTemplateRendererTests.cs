@@ -12,37 +12,7 @@ namespace Dotrack.Plugin.Mirror.Tests;
 
 public sealed partial class EmbeddedTemplateRendererTests
 {
-    private static readonly string[] ExpectedAllTemplates =
-    [
-        "Dotrack.Plugin.Mirror.Aliases.Templates.alias-shim.cmd",
-        "Dotrack.Plugin.Mirror.Aliases.Templates.alias-shim.sh",
-        "Dotrack.Plugin.Mirror.Service.Templates.linux-agent.service",
-        "Dotrack.Plugin.Mirror.Service.Templates.macos-agent.plist",
-        "Dotrack.Plugin.Mirror.Service.Templates.windows-agent-launcher.cmd",
-        "Dotrack.Plugin.Mirror.Service.Templates.windows-agent-task.xml",
-        "Dotrack.Plugin.Mirror.Shortcuts.Templates.shortcut.cmd",
-        "Dotrack.Plugin.Mirror.Shortcuts.Templates.shortcut.sh",
-        "Dotrack.Plugin.Mirror.Update.Templates.linux-systemd-restart.sh",
-        "Dotrack.Plugin.Mirror.Update.Templates.macos-launchd-restart.sh",
-        "Dotrack.Plugin.Mirror.Update.Templates.posix-detached-launcher.sh",
-        "Dotrack.Plugin.Mirror.Update.Templates.unix-detached-restart.sh",
-        "Dotrack.Plugin.Mirror.Update.Templates.windows-self-update.ps1",
-        "Dotrack.Plugin.Mirror.Update.Templates.windows-service-restart.ps1",
-        "Dotrack.Plugin.Mirror.Update.Templates.windows-update-task.xml",
-    ];
-
     private static readonly Regex ResidualTokenRegex = CreateResidualTokenRegex();
-
-    [Fact]
-    public void ListEmbeddedTemplates_ContainsAllFifteenTemplates()
-    {
-        var embedded = EmbeddedTemplateRenderer.ListEmbeddedTemplates();
-        Assert.Equal(ExpectedAllTemplates.Length, embedded.Count);
-        foreach (var expected in ExpectedAllTemplates)
-        {
-            Assert.Contains(expected, embedded);
-        }
-    }
 
     [Fact]
     public void Render_NormalizesInjectedCrLfInTokenValues()

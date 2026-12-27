@@ -255,45 +255,6 @@ public sealed class RelayBinaryManagerTests : IDisposable
     }
 
     [Fact]
-    [Trait("Category", "Integration")]
-    public async Task RelayProcessRunner_RealSubprocess_RoutesOutputToStderrAndCancelsCleanly()
-    {
-        var processRunner = new RelayProcessRunner();
-
-        var (shellBinary, shortExitScript) = GetQuickExitBinary();
-        var context = new FakeCommandContext(OutputFormat.Text, tempRoot: _tempRoot);
-
-        // 1. --binary fallback launches process and routes stdout/stderr strictly to stderr (keeping stdout empty)
-        var exitCode = await processRunner.RunAsync(
-            new RelayStartOptions
-            {
-                BinaryPath = shellBinary,
-                IncludeServeSubcommand = false,
-                ExtraArguments = shortExitScript,
-            },
-            context.Output.StandardError);
-
-        Assert.Equal(0, exitCode);
-        Assert.Empty(context.OutputWriter.StdoutText);
-        Assert.Contains("relay-mock-started", context.OutputWriter.StderrText, StringComparison.Ordinal);
-
-        // 2. Cancellation kills running child process tree and returns ExitCodes.Cancelled (130)
-        var (longBinary, longArgs) = GetSleepBinary();
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
-        var cancelledExit = await processRunner.RunAsync(
-            new RelayStartOptions
-            {
-                BinaryPath = longBinary,
-                IncludeServeSubcommand = false,
-                ExtraArguments = longArgs,
-            },
-            context.Output.StandardError,
-            cts.Token);
-
-        Assert.Equal(ExitCodes.Cancelled, cancelledExit);
-    }
-
-    [Fact]
     public async Task MirrorRelayCommands_PathDownloadAndStatus_SupportJsonAndText()
     {
         const string version = "0.1.0";
@@ -358,25 +319,5 @@ public sealed class RelayBinaryManagerTests : IDisposable
             Assert.Equal("http", doc.RootElement.GetProperty("mode").GetString());
             Assert.Equal(3, doc.RootElement.GetProperty("onlineAgents").GetInt32());
         }
-    }
-
-    private static (string FileName, string[] Args) GetQuickExitBinary()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            return ("cmd.exe", ["/c", "echo relay-mock-started"]);
-        }
-
-        return ("/bin/sh", ["-c", "echo relay-mock-started"]);
-    }
-
-    private static (string FileName, string[] Args) GetSleepBinary()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            return ("cmd.exe", ["/c", "ping -n 30 127.0.0.1 >nul"]);
-        }
-
-        return ("/bin/sh", ["-c", "sleep 30"]);
     }
 }

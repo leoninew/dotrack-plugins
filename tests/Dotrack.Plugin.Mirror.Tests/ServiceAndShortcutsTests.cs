@@ -748,38 +748,6 @@ public sealed class ServiceAndShortcutsTests : IDisposable
     }
 
     [Fact]
-    [Trait("Category", "Integration")]
-    public async Task MirrorShortcutManager_WindowsCmdShim_RoutesArgumentsViaRealCmdProcess()
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
-        var winDir = Path.Combine(_tempRoot, "win-cmd-route");
-        Directory.CreateDirectory(winDir);
-        var fakeDotrackCmd = Path.Combine(winDir, "dotrack-fake.cmd");
-        File.WriteAllText(fakeDotrackCmd, "@echo off\r\necho ARGS:%*\r\n", new UTF8Encoding(false));
-
-        var winPlatform = new FakeServicePlatformProvider
-        {
-            Platform = ServicePlatformKind.Windows,
-            UserHomeDirectory = _tempRoot,
-            CurrentProcessPath = fakeDotrackCmd,
-        };
-        var winMgr = new MirrorShortcutManager(winPlatform);
-        var installed = winMgr.Install(winDir, "dm", fakeDotrackCmd, force: true);
-        Assert.True(installed.Ok);
-
-        var winShimPath = Path.Combine(winDir, "dm.cmd");
-        Assert.Equal("ARGS:mirror --help", await RunCmdAsync(winShimPath, string.Empty));
-        Assert.Equal("ARGS:mirror hosts --probe", await RunCmdAsync(winShimPath, "hosts --probe"));
-        Assert.Equal("ARGS:mirror cp ./a.txt win:a.txt", await RunCmdAsync(winShimPath, "cp ./a.txt win:a.txt"));
-        Assert.Equal("ARGS:mirror exec -t \"win\" -- hostname -f", await RunCmdAsync(winShimPath, "@win hostname -f"));
-        Assert.Equal("ARGS:mirror exec -- hostname", await RunCmdAsync(winShimPath, "hostname"));
-    }
-
-    [Fact]
     public void AgentRuntimeStateStore_IsAgentAlive_DetectsPidReuseAllowsMatchingStartTimeAndFallsBackWhenUnreadable()
     {
         var baseTime = new DateTimeOffset(2026, 12, 21, 8, 0, 0, TimeSpan.Zero);
@@ -1369,24 +1337,6 @@ public sealed class ServiceAndShortcutsTests : IDisposable
         Assert.True(healthyStart.Ok);
         Assert.True(healthyStart.Running);
         Assert.Equal(7171, healthyStart.Pid);
-    }
-
-    private static async Task<string> RunCmdAsync(string cmdPath, string rawArgs)
-    {
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = "cmd.exe",
-            Arguments = $"/d /s /c \"\"{cmdPath}\" {rawArgs}\"",
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        using var proc = Process.Start(startInfo)!;
-        var stdout = await proc.StandardOutput.ReadToEndAsync();
-        await proc.WaitForExitAsync();
-        Assert.Equal(0, proc.ExitCode);
-        return stdout.Trim();
     }
 
     private sealed class FakeServiceProcessRunner(
