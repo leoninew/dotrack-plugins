@@ -10,10 +10,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   go-relay:
     name: Go Relay Vet & Race Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
@@ -33,21 +38,55 @@ jobs:
           go vet ./...
           go test -race -count=1 ./...
 
+  repo-scripts:
+    name: Agent Manifest & Script Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Verify agent manifest & derived assets
+        shell: bash
+        run: python scripts/agent.py check
+
+      - name: Run Python script unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --no-cache-dir pytest
+          python -m pytest scripts/test_slim_bundled_plugin.py scripts/test_agent.py -q
+
   dotnet-plugins:
     name: .NET Build, Test, E2E & Pack (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: ubuntu-latest
             os: ubuntu-latest
+            run_e2e: true
+          - name: ubuntu-24.04-arm64
+            os: ubuntu-24.04-arm
+            run_e2e: false
           - name: windows-latest
             os: windows-latest
-          - name: macos-15-arm64
-            os: macos-15
+            run_e2e: true
+          # GitHub-hosted macOS arm64 pools (macos-15 / macos-26 / macos-latest) currently suffer
+          # frequent 15m runner-acquisition timeouts on public repos; use macos-15-intel (supported
+          # until Nov 2027) for reliable macOS coverage and ubuntu-24.04-arm for native ARM64
+          # coverage (osx-arm64 release archives are cross-built on Linux).
           - name: macos-15-amd64
             os: macos-15-intel
+            run_e2e: false
 
     steps:
       - name: Checkout repository
@@ -64,23 +103,29 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Setup Go
+        if: matrix.run_e2e
         uses: actions/setup-go@v7
         with:
           go-version-file: relays/dotrack-plugin-mirror-relay/go.mod
           cache-dependency-path: relays/dotrack-plugin-mirror-relay/go.sum
 
       - name: Setup Python
+        if: matrix.run_e2e
         uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
       - name: Verify toolchains
         shell: bash
+        env:
+          RUN_E2E: ${{ matrix.run_e2e }}
         run: |
           set -euo pipefail
           dotnet --info
-          go version
-          python3 --version || python --version
+          if [[ "${RUN_E2E}" == "true" ]]; then
+            go version
+            python3 --version || python --version
+          fi
 
       - name: Build Dotrack.Plugins.sln (Release, net8.0 + net10.0)
         shell: bash
@@ -115,7 +160,7 @@ jobs:
           bash scripts/pack-plugins.sh "${PACK_ARGS[@]}"
 
       - name: Provision Dotrack.Host package for cross-process E2E smoke
-        if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
+        if: matrix.run_e2e
         shell: bash
         env:
           DOTRACK_SDK_FEED: ${{ vars.DOTRACK_SDK_FEED }}
@@ -129,12 +174,12 @@ jobs:
           fi
           if ! compgen -G "./artifacts/dotrack-feed/Dotrack.Host.*.nupkg" >/dev/null; then
             HOST_VER_LOWER="$(printf '%s' "${HOST_VER}" | tr '[:upper:]' '[:lower:]')"
-            curl -fsSL "https://api.nuget.org/v3-flatcontainer/dotrack.host/${HOST_VER_LOWER}/dotrack.host.${HOST_VER_LOWER}.nupkg" \
+            curl -fsSL --retry 3 --retry-delay 2 "https://api.nuget.org/v3-flatcontainer/dotrack.host/${HOST_VER_LOWER}/dotrack.host.${HOST_VER_LOWER}.nupkg" \
               -o "./artifacts/dotrack-feed/Dotrack.Host.${HOST_VER}.nupkg"
           fi
 
       - name: Run core cross-process E2E smoke tests (net10.0)
-        if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
+        if: matrix.run_e2e
         shell: bash
         run: |
           set -euo pipefail

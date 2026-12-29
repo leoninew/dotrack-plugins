@@ -43,6 +43,7 @@ jobs:
   release-plugin:
     name: Build, Test & Pack Plugin NuGet
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag_name: ${{ steps.meta.outputs.tag_name }}
@@ -151,7 +152,7 @@ jobs:
           fi
           if ! compgen -G "./artifacts/dotrack-feed/Dotrack.Host.*.nupkg" >/dev/null; then
             HOST_VER_LOWER="$(printf '%s' "${HOST_VER}" | tr '[:upper:]' '[:lower:]')"
-            curl -fsSL "https://api.nuget.org/v3-flatcontainer/dotrack.host/${HOST_VER_LOWER}/dotrack.host.${HOST_VER_LOWER}.nupkg" \
+            curl -fsSL --retry 3 --retry-delay 2 "https://api.nuget.org/v3-flatcontainer/dotrack.host/${HOST_VER_LOWER}/dotrack.host.${HOST_VER_LOWER}.nupkg" \
               -o "./artifacts/dotrack-feed/Dotrack.Host.${HOST_VER}.nupkg"
           fi
 
@@ -265,6 +266,7 @@ jobs:
     name: Build Self-Contained Archive (${{ matrix.rid }})
     needs: release-plugin
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -378,6 +380,7 @@ jobs:
     name: Assemble Release Checksums & Publish GitHub Release
     needs: [release-plugin, build-portable-bundles]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
