@@ -9,7 +9,7 @@
 目录结构（保持原目录不移动）：
 - `.github/workflows/`：CI 与发布工作流（插件 `.nupkg` 推送至 `nuget.org` 并同步附加到 GitHub Releases `dotrack-plugin-mirror-v*`，同时发布 6 平台内置 `dotrack` 压缩包；不制作中继二进制与容器镜像发布流水线）
 - `agent.json`、`agent-plugins/`、`.agents/`、`.claude-plugin/`：Agent 无关本地技能插件清单（`agent.json` 为单一事实源）、插件源码（`agent-plugins/dotrack-mirror`）与各端派生市场索引；变更后须通过 `python scripts/agent.py check` 校验
-- `docs/`：分阶段 SpecFlow 文档（`intent/`、`plan/`、`task/`、`verification/`）、运维指南（`guides/`）与双语使用手册（`usage/`）
+- `docs/`：分阶段 SpecFlow 文档（`intent/`、`plan/`、`task/`、`verification/`）、发布说明（`releases/`）与双语使用手册（`usage/`）
 - `protocol/mirror-v1/`：跨语言二进制帧协议规范与 JSON/二进制契约测试夹具（Go 中继与 .NET 插件共用）
 - `relays/dotrack-plugin-mirror-relay/`：独立 Go module 中继服务（`github.com/leoninew/dotrack-plugins/relays/dotrack-plugin-mirror-relay`，多平台单二进制 + 多架构 Dockerfile）
 - `plugins/`：Dotrack 插件工程集合（首个插件 `plugins/Dotrack.Plugin.Mirror/`，NuGet `PackageId=dotrack-plugin-mirror`，各插件自身 `.csproj` 独立声明 `<VersionPrefix>`，根 `Directory.Build.props` 不定义 `<VersionPrefix>`）

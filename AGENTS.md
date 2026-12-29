@@ -9,7 +9,7 @@ English | [简体中文](AGENTS.zh-CN.md)
 Directory layout (do not relocate existing directories):
 - `.github/workflows/`: CI and release workflows (publishes plugin `.nupkg` to `nuget.org` and attaches it to GitHub Releases `dotrack-plugin-mirror-v*` alongside 6-platform self-contained `dotrack` archives; does not produce Go relay binaries or container image release pipelines).
 - `agent.json`, `agent-plugins/`, `.agents/`, `.claude-plugin/`: agent-neutral local skill manifest (`agent.json` is the single source of truth), skill source (`agent-plugins/dotrack-mirror`), and derived client marketplace indexes; validate changes with `python scripts/agent.py check`.
-- `docs/`: phased SpecFlow records (`intent/`, `plan/`, `task/`, `verification/`), technical operations guides (`guides/`), and bilingual user manuals (`usage/`).
+- `docs/`: phased SpecFlow records (`intent/`, `plan/`, `task/`, `verification/`), release notes (`releases/`), and bilingual user manuals (`usage/`).
 - `protocol/mirror-v1/`: cross-language binary frame protocol specification and shared JSON/binary contract fixtures (verified by both Go relay and .NET plugin test suites).
 - `relays/dotrack-plugin-mirror-relay/`: standalone Go module (`github.com/leoninew/dotrack-plugins/relays/dotrack-plugin-mirror-relay`, single binary + multi-arch Dockerfile).
 - `plugins/`: Dotrack plugin projects (starting with `plugins/Dotrack.Plugin.Mirror/`, NuGet `PackageId=dotrack-plugin-mirror`; each plugin declares its own `<VersionPrefix>` in its `.csproj`; root `Directory.Build.props` must never define `<VersionPrefix>`).

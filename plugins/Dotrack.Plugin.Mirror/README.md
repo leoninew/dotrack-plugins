@@ -1,73 +1,61 @@
-English | [简体中文](README.zh-CN.md)
-
 # dotrack-plugin-mirror
 
 [![CI](https://github.com/leoninew/dotrack-plugins/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/leoninew/dotrack-plugins/actions/workflows/ci.yml)
 [![Release Mirror Plugin](https://github.com/leoninew/dotrack-plugins/actions/workflows/release-mirror-plugin.yml/badge.svg)](https://github.com/leoninew/dotrack-plugins/actions/workflows/release-mirror-plugin.yml)
 
-Cross-network CLI command mirroring plugin for [Dotrack](https://github.com/leoninew/dotrack) (`HostApiVersion 0.2`, dual-target `net8.0` / `net10.0`).
+Cross-network CLI command mirroring and streaming file transfer plugin for [Dotrack](https://github.com/leoninew/dotrack) (`HostApiVersion 0.2`, dual-target `net8.0` / `net10.0`, command `dotrack mirror` / `dotrack m`).
 
-Execute CLI tools and stream files/directories across NAT and firewalls via your own lightweight Go relay (`dotrack-plugin-mirror-relay`) with unified Ed25519 device identity, self-contained one-time `dmj1_...` join tokens, instant revocation, command allowlist policies, end-to-end encryption (`--e2ee`, enabled by default after `join`), 1-to-N multi-host inventory (`hosts`/`use`), user-level background services (`service`), cross-platform `dm` shortcuts (`shortcut`), and detached background jobs.
+- **No public IP or inbound ports**: Agents connect outbound to your self-hosted Go relay (`dotrack-plugin-mirror-relay`). No public relay is hardcoded.
+- **Zero-trust & E2EE by default**: Unified Ed25519 device identity, one-time `dmj1_...` pairing tokens with fingerprint pinning, and X25519 + AES-256-GCM payload encryption.
+- **Daily & ops ready**: Multi-host management across relays, resumable/compressed file & directory transfer, detached background jobs, user-level background services, allowlist policies, and detached self/fleet updates.
 
 ## Installation
 
+Both routes share the same `dotrack` entry point:
+
+### Option 1: All-in-One Archive (`.zip` / `.tar.gz`, no `.NET SDK` required)
+
+Download the platform archive (`win-x64`, `win-arm64`, `osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`) from [GitHub Releases](https://github.com/leoninew/dotrack-plugins/releases), extract it, and run directly (`dotrack` + `dotrack-plugin-mirror` are bundled):
+
+```bash
+# Windows (dotrack-plugin-mirror-<ver>-win-x64.zip)
+tar.exe -xf dotrack-plugin-mirror-<ver>-win-x64.zip && cd dotrack-plugin-mirror-<ver>-win-x64
+./dotrack.exe plugin list
+
+# macOS / Linux (dotrack-plugin-mirror-<ver>-<rid>.tar.gz)
+tar -xzf dotrack-plugin-mirror-<ver>-linux-x64.tar.gz && cd dotrack-plugin-mirror-<ver>-linux-x64
+./dotrack plugin list
+```
+
+Add the extracted directory to `PATH` to invoke `dotrack` from anywhere (before adding to `PATH`, prefix commands below with `./dotrack.exe` on Windows or `./dotrack` on macOS/Linux).
+
+### Option 2: Existing `dotrack` Host (NuGet / Offline `.nupkg`)
+
 ```bash
 dotrack plugin install dotrack-plugin-mirror
-dotrack plugin info dotrack-plugin-mirror
+# Or offline from a downloaded .nupkg
+dotrack plugin install ./dotrack-plugin-mirror.<ver>.nupkg
 ```
 
-Or download a self-contained platform archive (`dotrack` + `dotrack-plugin-mirror`, no `.NET SDK` required) or offline `.nupkg` from [GitHub Releases](https://github.com/leoninew/dotrack-plugins/releases).
+## Minimal Workflow
 
-## Quick Start
-
-`dotrack-plugin-mirror` has no hardcoded public relay. Deploy your own [`dotrack-plugin-mirror-relay`](../../relays/dotrack-plugin-mirror-relay/README.md) (or use your team's relay URL) first.
-
-1. **Configure the relay and bring a remote host online (Agent / Environment A)**:
+After deploying or obtaining your relay URL:
 
 ```bash
-# Option A: save relay URL globally once across all profiles
-dotrack config set mirror:relayUrl https://relay.example.com --base
-dotrack m up
+# Agent host: come online and print a 15-minute dmj1_... join token
+dotrack mirror up -r https://relay.example.com
 
-# Option B: pass --relay on first run (auto-saved to active profile)
-# Runs in foreground by default (interactive hotkeys: i / s / q) and prints a 15-minute dmj1_... join token
-dotrack m up --relay https://relay.example.com
-
-# Background mode: installs & starts a user-level service (or detached fallback on Linux without systemd/D-Bus)
-dotrack m up --background --relay https://relay.example.com
-
-# Reconnect without issuing a new join token, or manage active codes
-dotrack m up --no-join-code
-dotrack m up --list-codes
-dotrack m up --clear-codes
+# Controller host: pair with fingerprint pinning, then run commands or copy files
+dotrack mirror join <dmj1_...> --as prod
+dotrack mirror exec -- hostname
+dotrack mirror cp ./dist prod:./dist -R -z
 ```
 
-2. **Join from a controller machine (Client / Environment B)**:
+## Documentation
 
-```bash
-# The relay URL is embedded in the dmj1_... join token
-dotrack m join <dmj1_...> --as prod
-```
-
-3. **Execute commands, transfer files/directories, or manage multiple hosts**:
-
-```bash
-dotrack m hosts --probe
-dotrack m use prod
-dotrack m x -- uname -a
-dotrack m cp ./dist prod:./dist -R -z
-dotrack m status
-dotrack m shortcut install   # installs dm / dm.cmd -> dm uname -a | dm @prod hostname
-```
-
-## Command Groups (`dotrack mirror` / `dotrack m`)
-
-- **Core**: `up` (`-r|--relay`, `-b|--background`, `--no-join-code`, `--list-codes`, `--clear-codes`, `--events-json`) / `join` / `hosts` (`ls`, `rename`, `remove`/`rm`) / `use` / `exec` (`x`) / `cp` / `push` / `pull` / `ping`
-- **Control Plane & Operations**: `status` / `disconnect` / `update` (`--check`, `--local`, `-t|--target`, `--all`, `--source`, `--archive`) / `service <install|uninstall|start|stop|status|logs>` / `shortcut <install|uninstall|status>`
-- **Security & Administration**: `trust <list|revoke>` / `device <init|show|rotate>` / `auth <set|show|clear>` (`relay-api-token`) / `alias <set|list|show|remove|export-shims>` / `run` / `jobs <list|status|logs|cancel>` / `targets` / `capabilities` (`caps`) / `relay <download|path|start|status>`
-
-## Source & Documentation
-
-- Repository: <https://github.com/leoninew/dotrack-plugins>
-- User Manuals: [docs/usage/en/dotrack-plugin-mirror/README.md](../../docs/usage/en/dotrack-plugin-mirror/README.md)
-- Self-Hosted Relay Guide: [relays/dotrack-plugin-mirror-relay/README.md](../../relays/dotrack-plugin-mirror-relay/README.md)
+- [End-to-End Quick Start](https://github.com/leoninew/dotrack-plugins/blob/develop/docs/usage/en/dotrack-plugin-mirror/quickstart.md)
+- [Daily Usage](https://github.com/leoninew/dotrack-plugins/blob/develop/docs/usage/en/dotrack-plugin-mirror/daily-usage.md)
+- [Advanced, Security & Operations](https://github.com/leoninew/dotrack-plugins/blob/develop/docs/usage/en/dotrack-plugin-mirror/advanced.md)
+- [Self-Hosted Go Relay Guide](https://github.com/leoninew/dotrack-plugins/blob/develop/docs/usage/en/dotrack-plugin-mirror/relay.md)
+- [Command Reference & Troubleshooting](https://github.com/leoninew/dotrack-plugins/blob/develop/docs/usage/en/dotrack-plugin-mirror/reference-and-troubleshooting.md)
+- [Source Repository](https://github.com/leoninew/dotrack-plugins)

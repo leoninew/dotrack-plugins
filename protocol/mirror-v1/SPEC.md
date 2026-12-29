@@ -6,7 +6,7 @@ Last updated: 2026-12-22
 
 This specification is the **authoritative cross-language wire protocol contract** shared by the Go relay (`relays/dotrack-plugin-mirror-relay`) and the .NET plugin (`plugins/Dotrack.Plugin.Mirror`, NuGet package `dotrack-plugin-mirror`) in `dotrack-plugins`. All constants, frame header encodings, payload schemas, and edge-case samples are pinned in [fixtures/frames.json](fixtures/frames.json); both test suites MUST load the same fixtures to verify bidirectional encode/decode parity.
 
-Related docs: [Dotrack Mirror Usage & Operations Guide](../../docs/guides/mirror-usage.md) · [Go Relay Self-Hosting README](../../relays/dotrack-plugin-mirror-relay/README.md)
+Related docs: [Dotrack Mirror User Manual](../../docs/usage/en/dotrack-plugin-mirror/quickstart.md) · [Self-Hosted Go Relay Guide](../../docs/usage/en/dotrack-plugin-mirror/relay.md)
 
 ## 1. Transport and Binary Frame Format
 

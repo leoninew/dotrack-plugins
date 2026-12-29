@@ -6,7 +6,7 @@
 
 本规范是 `dotrack-plugins` 中 Go 中继（`relays/dotrack-plugin-mirror-relay`）与 .NET 插件（`plugins/Dotrack.Plugin.Mirror`，NuGet 包 `dotrack-plugin-mirror`）共同遵守的**跨语言权威线协议契约**。所有常量、帧头编码、载荷结构与边界样本同步固化在 [fixtures/frames.json](fixtures/frames.json)，双方测试套件必须同时读取同一夹具完成双向编解码核验。
 
-相关文档：[Dotrack Mirror 使用与运维指南](../../docs/guides/mirror-usage.zh-CN.md) · [Go 中继自建说明](../../relays/dotrack-plugin-mirror-relay/README.zh-CN.md)
+相关文档：[Dotrack Mirror 使用手册](../../docs/usage/zh-CN/dotrack-plugin-mirror/快速开始.md) · [自建 Go 中继指南](../../docs/usage/zh-CN/dotrack-plugin-mirror/中继部署.md)
 
 ## 1. 传输与二进制帧格式
 
